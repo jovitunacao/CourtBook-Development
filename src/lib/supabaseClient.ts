@@ -187,11 +187,16 @@ export async function checkCourtBookingStatus(
  * Available to anon and authenticated.
  * Returns busy and blocked time intervals using the facility's local IANA timezone.
  */
-export async function getCourtBusySlots(
+export async function fetchCourtBusySlotsStrict(
   courtId: string,
   dateStr: string
-): Promise<BusySlotRow[]> {
-  if (!supabase || !isValidUuid(courtId)) return [];
+): Promise<{ data: BusySlotRow[]; error: string | null }> {
+  if (!supabase) {
+    return { data: [], error: 'Supabase client is not configured.' };
+  }
+  if (!isValidUuid(courtId) || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return { data: [], error: 'Invalid court ID or booking date.' };
+  }
 
   try {
     const { data, error } = await supabase.rpc('get_court_busy_slots', {
@@ -201,14 +206,122 @@ export async function getCourtBusySlots(
 
     if (error) {
       console.warn('get_court_busy_slots RPC error:', error.message);
-      return [];
+      return { data: [], error: error.message };
     }
 
-    return (data as BusySlotRow[]) || [];
-  } catch (err) {
+    return { data: (data as BusySlotRow[]) || [], error: null };
+  } catch (err: any) {
     console.error('Failed to execute get_court_busy_slots:', err);
-    return [];
+    return { data: [], error: err?.message || 'Failed to load court availability.' };
   }
+}
+
+export async function getCourtBusySlots(
+  courtId: string,
+  dateStr: string
+): Promise<BusySlotRow[]> {
+  const res = await fetchCourtBusySlotsStrict(courtId, dateStr);
+  return res.data;
+}
+
+/**
+ * Adds a signed integer number of calendar days to a YYYY-MM-DD date string
+ * without depending on the host browser's local timezone.
+ */
+export function addDaysToDateString(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map((n) => parseInt(n, 10));
+  if (!y || !m || !d) return dateStr;
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const year = dt.getUTCFullYear();
+  const month = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(dt.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Computes exact UTC milliseconds for a local YYYY-MM-DD HH:MM date/time
+ * in a specific IANA timezone (e.g. Asia/Manila), robust regardless of host TZ.
+ */
+export function getLocalDateTimeUtcMs(
+  dateStr: string,
+  hour: number,
+  minute: number,
+  timeZone: string = 'Asia/Manila'
+): number {
+  const tz = timeZone || 'Asia/Manila';
+  const localIsoGuess = `${dateStr}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`;
+  const guess = new Date(localIsoGuess);
+
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hour12: false,
+  });
+
+  const parts = fmt.formatToParts(guess);
+  const m: Record<string, string> = {};
+  for (const p of parts) {
+    m[p.type] = p.value;
+  }
+  const hourVal = parseInt(m.hour, 10);
+  const asUtc = Date.UTC(
+    parseInt(m.year, 10),
+    parseInt(m.month, 10) - 1,
+    parseInt(m.day, 10),
+    hourVal === 24 ? 0 : hourVal,
+    parseInt(m.minute, 10),
+    parseInt(m.second, 10)
+  );
+  const offsetMs = asUtc - guess.getTime();
+  return guess.getTime() - offsetMs;
+}
+
+/**
+ * Formats an instant (ISO string or Date) as "HH:MM AM/PM" strictly in the given IANA timezone.
+ */
+export function formatTimeInTimezone(
+  isoOrDate: string | Date,
+  timeZone: string = 'Asia/Manila'
+): string {
+  const tz = timeZone || 'Asia/Manila';
+  const dateObj = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
+  if (isNaN(dateObj.getTime())) return '';
+
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(dateObj);
+
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+  const hour = (map.hour || '12').padStart(2, '0');
+  const minute = (map.minute || '00').padStart(2, '0');
+  const dayPeriod = (map.dayPeriod || 'AM').toUpperCase();
+  return `${hour}:${minute} ${dayPeriod}`;
+}
+
+/**
+ * Formats a booking start time + duration as "HH:MM AM – HH:MM AM" in the given IANA timezone.
+ */
+export function formatTimeRangeInTimezone(
+  startIsoOrDate: string | Date,
+  durationMinutes: number,
+  timeZone: string = 'Asia/Manila'
+): string {
+  const startDate = typeof startIsoOrDate === 'string' ? new Date(startIsoOrDate) : startIsoOrDate;
+  if (isNaN(startDate.getTime())) return '';
+  const safeDuration = durationMinutes > 0 ? durationMinutes : 60;
+  const endDate = new Date(startDate.getTime() + safeDuration * 60000);
+  return `${formatTimeInTimezone(startDate, timeZone)} – ${formatTimeInTimezone(endDate, timeZone)}`;
 }
 
 /**
@@ -222,47 +335,9 @@ export function getLocalSlotUtcBounds(
   timeZone: string
 ): { startUtcMs: number; endUtcMs: number } {
   const tz = timeZone || 'Asia/Manila';
-  const startLocalStr = `${dateStr}T${String(startHour).padStart(2, '0')}:00:00`;
-  const endLocalStr = `${dateStr}T${String(endHour).padStart(2, '0')}:00:00`;
-
-  const guessStart = new Date(`${startLocalStr}Z`);
-  const guessEnd = new Date(`${endLocalStr}Z`);
-
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: 'numeric',
-    second: 'numeric',
-    hour12: false,
-  });
-
-  function getOffsetMs(d: Date): number {
-    const parts = fmt.formatToParts(d);
-    const m: Record<string, string> = {};
-    for (const p of parts) {
-      m[p.type] = p.value;
-    }
-    const hourVal = parseInt(m.hour, 10);
-    const asUtc = Date.UTC(
-      parseInt(m.year, 10),
-      parseInt(m.month, 10) - 1,
-      parseInt(m.day, 10),
-      hourVal === 24 ? 0 : hourVal,
-      parseInt(m.minute, 10),
-      parseInt(m.second, 10)
-    );
-    return asUtc - d.getTime();
-  }
-
-  const offsetStart = getOffsetMs(guessStart);
-  const offsetEnd = getOffsetMs(guessEnd);
-
   return {
-    startUtcMs: guessStart.getTime() - offsetStart,
-    endUtcMs: guessEnd.getTime() - offsetEnd,
+    startUtcMs: getLocalDateTimeUtcMs(dateStr, startHour, 0, tz),
+    endUtcMs: getLocalDateTimeUtcMs(dateStr, endHour, 0, tz),
   };
 }
 
@@ -1176,6 +1251,7 @@ export interface CreateBookingCheckoutInput {
   hourly_rate?: number; // Used to calculate accurate amounts for demo checkout
   currency?: string;
   court_name?: string;
+  timezone?: string;
 }
 
 export interface CreateBookingCheckoutResult {
@@ -1235,14 +1311,11 @@ export async function createBookingCheckoutSession(
     const ownerGrossShare = Math.round((totalAmount - commissionAmount) * 100) / 100;
 
     const startDate = new Date(input.start_time || new Date().toISOString());
-    const startH = startDate.getHours() % 12 || 12;
-    const startM = String(startDate.getMinutes()).padStart(2, '0');
-    const ampm = startDate.getHours() < 12 ? 'AM' : 'PM';
-    const endDate = new Date(startDate.getTime() + duration * 60000);
-    const endH = endDate.getHours() % 12 || 12;
-    const endM = String(endDate.getMinutes()).padStart(2, '0');
-    const endAmpm = endDate.getHours() < 12 ? 'AM' : 'PM';
-    const timeSlotLabel = `${startH}:${startM} ${ampm} – ${endH}:${endM} ${endAmpm}`;
+    const timeSlotLabel = formatTimeRangeInTimezone(
+      startDate,
+      duration,
+      input.timezone || 'Asia/Manila'
+    );
 
     const nowUtc = new Date();
     const holdExpiry = new Date(nowUtc.getTime() + 15 * 60 * 1000).toISOString();

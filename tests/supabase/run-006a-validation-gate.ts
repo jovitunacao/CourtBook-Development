@@ -609,20 +609,29 @@ async function main() {
     assert.equal(staffAfterDeactivate.rows[0].is_active, false);
     console.log('  [PASS] 13. Catalog deactivation hides item from public while preserving staff/audit history');
 
-    // Check 14: Storage bucket & tenant-scoped RLS policy validation
+    // Check 14: Storage bucket & tenant-scoped RLS policy validation (private bucket + active item binding)
     const bucketCheck = await db.query<{ id: string; public: boolean; file_size_limit: string; allowed_mime_types: string[] }>(
       `SELECT id, public, file_size_limit::text, allowed_mime_types FROM storage.buckets WHERE id = 'equipment-images'`
     );
     assert.equal(bucketCheck.rows.length, 1);
-    assert.equal(bucketCheck.rows[0].public, true);
+    assert.equal(bucketCheck.rows[0].public, false, 'equipment-images bucket must be private (public = false)');
     assert.equal(Number(bucketCheck.rows[0].file_size_limit), 5242880);
     assert.deepEqual(bucketCheck.rows[0].allowed_mime_types, ['image/jpeg', 'image/png', 'image/webp']);
+
+    const validImagePath = `${orgA}/${facA1}/${paddleId}/photo.webp`;
 
     // Owner A uploads valid tenant path
     await asRole(db, 'authenticated', ownerA, () =>
       db.query(`INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('equipment-images', $1, $2)`, [
-        `${orgA}/${facA1}/${paddleId}/photo.webp`,
+        validImagePath,
         ownerA,
+      ])
+    );
+    // Attach image_path to active equipment item so public signed-URL eligibility evaluates to true
+    await asRole(db, 'authenticated', ownerA, () =>
+      db.query(`SELECT public.update_facility_equipment_item($1, NULL, NULL, NULL, NULL, NULL, NULL, $2)`, [
+        paddleId,
+        validImagePath,
       ])
     );
     // Staff A cannot upload
@@ -649,35 +658,69 @@ async function main() {
       /row-level security/i,
       'cross-org storage upload'
     );
-    // Owner A cannot upload path traversal or disallowed extension
-    await expectError(
-      () =>
-        asRole(db, 'authenticated', ownerA, () =>
-          db.query(`INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('equipment-images', $1, $2)`, [
-            `${orgA}/${facA1}/../evil.png`,
-            ownerA,
-          ])
-        ),
-      /row-level security/i,
-      'path traversal storage upload'
-    );
-    await expectError(
-      () =>
-        asRole(db, 'authenticated', ownerA, () =>
-          db.query(`INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('equipment-images', $1, $2)`, [
-            `${orgA}/${facA1}/${paddleId}/payload.svg`,
-            ownerA,
-          ])
-        ),
-      /row-level security/i,
-      'disallowed extension storage upload'
-    );
-    // Public anon can view active facility equipment image
+    // Owner A cannot upload path traversal, double-slash, leading slash, or disallowed extension
+    for (const badPath of [
+      `${orgA}/${facA1}/../evil.png`,
+      `${orgA}/${facA1}//nested.png`,
+      `/${orgA}/${facA1}/leading.png`,
+      `${orgA}/${facA1}/${paddleId}/payload.svg`,
+    ]) {
+      await expectError(
+        () =>
+          asRole(db, 'authenticated', ownerA, () =>
+            db.query(`INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('equipment-images', $1, $2)`, [
+              badPath,
+              ownerA,
+            ])
+          ),
+        /row-level security/i,
+        `disallowed storage path: ${badPath}`
+      );
+    }
+
+    // Anonymous direct SELECT sees 0 objects (private bucket)
     const anonImg = await asRole(db, 'anon', null, () =>
       db.query(`SELECT name FROM storage.objects WHERE bucket_id = 'equipment-images'`)
     );
-    assert.equal(anonImg.rows.length, 1);
-    console.log('  [PASS] 14. Storage bucket configuration & tenant-scoped RLS policies verified');
+    assert.equal(anonImg.rows.length, 0, 'Anon must NOT directly list or read private equipment-images');
+
+    // Org A staff can read their own tenant's images; Org B owner cannot
+    const staffImg = await asRole(db, 'authenticated', staffA, () =>
+      db.query(`SELECT name FROM storage.objects WHERE bucket_id = 'equipment-images'`)
+    );
+    assert.equal(staffImg.rows.length, 1);
+
+    const otherOrgImg = await asRole(db, 'authenticated', ownerB, () =>
+      db.query(`SELECT name FROM storage.objects WHERE bucket_id = 'equipment-images'`)
+    );
+    assert.equal(otherOrgImg.rows.length, 0);
+
+    // service_role signed-URL eligibility helper checks active item + exact image_path match
+    const activePubCheck = await asRole(db, 'service_role', null, () =>
+      db.query<{ ok: boolean }>(`SELECT public.is_public_equipment_image_path($1) AS ok`, [validImagePath])
+    );
+    assert.equal(activePubCheck.rows[0].ok, true);
+
+    const orphanPubCheck = await asRole(db, 'service_role', null, () =>
+      db.query<{ ok: boolean }>(`SELECT public.is_public_equipment_image_path($1) AS ok`, [
+        `${orgA}/${facA1}/${paddleId}/orphan.webp`,
+      ])
+    );
+    assert.equal(orphanPubCheck.rows[0].ok, false, 'Unattached orphan object must not pass public image check');
+
+    // Deactivating item immediately revokes signed-URL eligibility
+    await asRole(db, 'authenticated', ownerA, () =>
+      db.query(`SELECT public.set_facility_equipment_active($1, false)`, [paddleId])
+    );
+    const deactivatedPubCheck = await asRole(db, 'service_role', null, () =>
+      db.query<{ ok: boolean }>(`SELECT public.is_public_equipment_image_path($1) AS ok`, [validImagePath])
+    );
+    assert.equal(deactivatedPubCheck.rows[0].ok, false, 'Deactivated item image must be rejected');
+    // Re-activate item cleanly
+    await asRole(db, 'authenticated', ownerA, () =>
+      db.query(`SELECT public.set_facility_equipment_active($1, true)`, [paddleId])
+    );
+    console.log('  [PASS] 14. Private storage bucket, tenant-scoped RLS, and active-item binding verified');
 
     // Check 15: SECURITY DEFINER search_path & function privilege boundaries
     const definerCheck = await db.query<{ proname: string; proconfig: string[] | null; anon_exec: boolean }>(
@@ -702,10 +745,7 @@ async function main() {
         row.proconfig?.includes('search_path=public, pg_temp'),
         `${row.proname} must pin search_path = public, pg_temp`
       );
-      if (
-        row.proname !== 'get_public_facility_equipment_catalog' &&
-        row.proname !== 'is_public_equipment_image_path'
-      ) {
+      if (row.proname !== 'get_public_facility_equipment_catalog') {
         assert.equal(row.anon_exec, false, `${row.proname} must NOT be executable by anon`);
       }
     }

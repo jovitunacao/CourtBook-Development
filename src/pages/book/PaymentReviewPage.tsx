@@ -134,6 +134,7 @@ export const PaymentReviewPage: React.FC = () => {
         hourly_rate: Number(activeCourt!.hourly_rate),
         currency: activeFacility!.currency || '₱',
         court_name: activeCourt!.name,
+        timezone: activeFacility!.timezone || 'Asia/Manila',
       });
 
       inFlightRef.current = false;

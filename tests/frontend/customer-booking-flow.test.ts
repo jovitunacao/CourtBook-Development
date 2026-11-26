@@ -1206,6 +1206,240 @@ let passed = 0;
   console.log('✓ Test 28: Edge-Function-only checkout, zero RPC fallback, and zero fabricated URLs passed');
 }
 
+// Test 29: Stage 4.2.1 — Asia/Manila Timezone Helpers & GuestCheckoutForm Consistency
+{
+  const {
+    addDaysToDateString,
+    getLocalDateTimeUtcMs,
+    formatTimeInTimezone,
+    formatTimeRangeInTimezone,
+  } = await import('../../src/lib/supabaseClient');
+
+  assert.equal(addDaysToDateString('2026-11-30', 1), '2026-12-01', 'Month boundary must roll cleanly');
+  assert.equal(addDaysToDateString('2026-12-31', 1), '2027-01-01', 'Year boundary must roll cleanly');
+
+  const nineAmManilaMs = getLocalDateTimeUtcMs('2026-11-27', 9, 0, 'Asia/Manila');
+  assert.equal(
+    nineAmManilaMs,
+    Date.parse('2026-11-27T01:00:00.000Z'),
+    '09:00 AM Asia/Manila must equal 01:00 UTC'
+  );
+
+  const ninePmManilaMs = getLocalDateTimeUtcMs('2026-11-27', 21, 0, 'Asia/Manila');
+  assert.equal(
+    ninePmManilaMs,
+    Date.parse('2026-11-27T13:00:00.000Z'),
+    '09:00 PM Asia/Manila must equal 13:00 UTC'
+  );
+
+  assert.equal(
+    formatTimeInTimezone('2026-11-27T13:00:00.000Z', 'Asia/Manila'),
+    '09:00 PM',
+    'formatTimeInTimezone must render 09:00 PM in Asia/Manila regardless of host TZ'
+  );
+  assert.equal(
+    formatTimeRangeInTimezone('2026-11-27T01:00:00.000Z', 120, 'Asia/Manila'),
+    '09:00 AM – 11:00 AM',
+    'formatTimeRangeInTimezone must compute 2-hour window cleanly in Asia/Manila'
+  );
+
+  const guestHtml = renderToStaticMarkup(
+    React.createElement(GuestCheckoutForm, {
+      facility: {
+        id: 'f1111111-1111-4111-8111-111111111111',
+        organization_id: 'o1111111-1111-4111-8111-111111111111',
+        name: 'Manila Court',
+        slug: 'manila-court',
+        currency: '₱',
+        timezone: 'Asia/Manila',
+        open_hour: 7,
+        close_hour: 22,
+        default_hourly_rate: 400,
+        is_active: true,
+        app_type: 'lockacourt',
+        is_demo: false,
+      },
+      court: {
+        id: 'c1111111-1111-4111-8111-111111111111',
+        facility_id: 'f1111111-1111-4111-8111-111111111111',
+        name: 'Court 1',
+        sport_type: 'Tennis',
+        hourly_rate: 400,
+        is_enabled: true,
+        display_order: 1,
+      },
+      selectedDate: '2026-11-12',
+      startTimeIso: '2026-11-12T02:00:00.000Z',
+      durationMinutes: 60,
+      customerName: 'Juan Dela Cruz',
+      onNameChange: () => {},
+      customerPhone: '09171234567',
+      onPhoneChange: () => {},
+      customerEmail: 'juan@example.com',
+      onEmailChange: () => {},
+      onProceedToPayment: () => {},
+      onBack: () => {},
+    })
+  );
+
+  assert.ok(
+    guestHtml.includes('10:00 AM – 11:00 AM (60 mins)'),
+    'GuestCheckoutForm must display Asia/Manila 10:00 AM – 11:00 AM regardless of host OS timezone'
+  );
+
+  passed++;
+  console.log('✓ Test 29: Stage 4.2.1 Asia/Manila timezone boundary & GuestCheckoutForm consistency passed');
+}
+
+// Test 30: Stage 4.2.1 — Frontend Demo Checkout Time Slot Label Accuracy in Asia/Manila
+{
+  const { createBookingCheckoutSession } = await import('../../src/lib/supabaseClient');
+  const res = await createBookingCheckoutSession({
+    facility_id: 'd0000002-0000-4000-8000-000000000001',
+    court_id: 'd0000003-0000-4000-8000-000000000001',
+    customer_name: 'Night Slot Player',
+    customer_phone: '09171234567',
+    booking_date: '2026-11-27',
+    start_time: '2026-11-27T13:00:00.000Z', // 09:00 PM Asia/Manila
+    duration_minutes: 120,
+    hourly_rate: 420,
+    idempotency_key: 'idem_stage421_manila_demo_label_123456',
+    is_frontend_demo: true,
+    timezone: 'Asia/Manila',
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.expected_amount, 840);
+  assert.equal(
+    res.time_slot_label,
+    '09:00 PM – 11:00 PM',
+    'Demo time_slot_label must format cleanly in Asia/Manila'
+  );
+
+  passed++;
+  console.log('✓ Test 30: Stage 4.2.1 Demo time_slot_label Asia/Manila formatting passed');
+}
+
+// Test 31: Stage 4.2.1 — CourtSlotPicker Monthly Calendar, Multi-Slot Highlight & No Stale Closures
+{
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { CourtSlotPicker } = await import('../../src/components/booking/CourtSlotPicker');
+  const { addDaysToDateString, getTodayStringInTimezone, getLocalDateTimeUtcMs } = await import('../../src/lib/supabaseClient');
+
+  const futureDate = addDaysToDateString(getTodayStringInTimezone('Asia/Manila'), 40);
+  const startIso = new Date(getLocalDateTimeUtcMs(futureDate, 9, 0, 'Asia/Manila')).toISOString();
+
+  const fac: SupabaseFacility = {
+    id: 'd0000002-0000-4000-8000-000000000005',
+    organization_id: 'd0000001-0000-4000-8000-000000000005',
+    name: 'Hermosa Racquet Club',
+    slug: 'demo-hermosa-racquet-club',
+    address: 'Santa Rosa City, Laguna',
+    currency: '₱',
+    timezone: 'Asia/Manila',
+    open_hour: 9,
+    close_hour: 12,
+    default_hourly_rate: 420,
+    is_active: true,
+    app_type: 'lockacourt',
+    is_demo: true,
+  };
+  const court: SupabaseCourt = {
+    id: 'd0000003-0000-4000-8000-000000000013',
+    facility_id: fac.id,
+    name: 'Hermosa Tennis Court',
+    sport_type: 'Tennis',
+    hourly_rate: 420,
+    is_enabled: true,
+    display_order: 1,
+  };
+
+  const pickerHtml = renderToStaticMarkup(
+    React.createElement(CourtSlotPicker, {
+      facility: fac,
+      courts: [court],
+      selectedCourtId: court.id,
+      onSelectCourt: () => {},
+      selectedDate: futureDate,
+      onSelectDate: () => {},
+      selectedStartTime: startIso,
+      onSelectStartTime: () => {},
+      durationMinutes: 120,
+      onSelectDuration: () => {},
+      isFrontendDemo: true,
+      onProceed: () => {},
+      onBack: () => {},
+    })
+  );
+
+  assert.ok(pickerHtml.includes('aria-label="Previous month"'), 'Monthly calendar must render Previous month button');
+  assert.ok(pickerHtml.includes('aria-label="Next month"'), 'Monthly calendar must render Next month button');
+  assert.ok(pickerHtml.includes(futureDate), 'Selected future date > 7 days away must render cleanly');
+  assert.ok(pickerHtml.includes('09:00 AM'), 'Opening hour 09:00 AM must render');
+  assert.ok(pickerHtml.includes('10:00 AM'), '10:00 AM ending at close_hour 12:00 PM must render');
+  assert.ok(!pickerHtml.includes('10:30 AM'), '10:30 AM (ending 12:30 PM > close_hour 12) must be excluded');
+  assert.ok(pickerHtml.includes('Selected'), 'Start slot 09:00 AM must show Selected');
+  assert.ok(pickerHtml.includes('Included'), 'Consecutive spanned slots (09:30 AM..10:30 AM) must show Included');
+  assert.ok(pickerHtml.includes('₱840.00'), '2-hour total must calculate ₱840.00');
+  assert.ok(pickerHtml.includes('09:00 AM – 11:00 AM'), 'Selected time range summary must reflect Asia/Manila window');
+
+  const schedulePageSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/book/ScheduleSelectionPage.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    !schedulePageSrc.includes('setSchedule(selectedDate,'),
+    'ScheduleSelectionPage must NOT pass stale-closure setSchedule wrappers'
+  );
+  assert.ok(
+    schedulePageSrc.includes('onSelectDate={setSelectedDate}') &&
+      schedulePageSrc.includes('onSelectDuration={setDurationMinutes}'),
+    'ScheduleSelectionPage must wire atomic date and duration setters'
+  );
+
+  passed++;
+  console.log('✓ Test 31: Stage 4.2.1 CourtSlotPicker calendar, multi-slot range, operating hours, and atomic wiring passed');
+}
+
+// Test 32: Stage 4.2.1 — fetchCourtBusySlotsStrict Fail-Closed Availability Error Handling
+{
+  const prevUrl = process.env.VITE_SUPABASE_URL;
+  const prevKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  process.env.VITE_SUPABASE_URL = 'https://stage421-avail-test.supabase.co';
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.stage421_publishable_test_key_value';
+
+  try {
+    const mod = await import('../../src/lib/supabaseClient?stage421=' + Date.now());
+    assert.ok(mod.supabase);
+
+    const origRpc = mod.supabase.rpc.bind(mod.supabase);
+    (mod.supabase as any).rpc = async () => ({
+      data: null,
+      error: { message: 'database unavailable' },
+    });
+
+    try {
+      const errRes = await mod.fetchCourtBusySlotsStrict(
+        'd0000003-0000-4000-8000-000000000001',
+        '2026-11-27'
+      );
+      assert.equal(errRes.data.length, 0);
+      assert.equal(errRes.error, 'database unavailable', 'fetchCourtBusySlotsStrict must expose RPC errors to fail closed');
+    } finally {
+      (mod.supabase as any).rpc = origRpc;
+    }
+  } finally {
+    if (prevUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+    else process.env.VITE_SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+    else process.env.VITE_SUPABASE_PUBLISHABLE_KEY = prevKey;
+  }
+
+  passed++;
+  console.log('✓ Test 32: Stage 4.2.1 fetchCourtBusySlotsStrict fail-closed error propagation passed');
+}
+
 console.log(`\n======================================================`);
 console.log(`ALL ${passed} CUSTOMER BOOKING UNIT TESTS PASSED!`);
 console.log(`======================================================`);

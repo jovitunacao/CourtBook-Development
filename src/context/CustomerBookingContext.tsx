@@ -70,6 +70,9 @@ export interface CustomerBookingContextType {
   setSelectedLocation: (loc: PhilippineLocation | null) => void;
   setSelectedFacilityId: (facilityId: string | null) => void;
   setSelectedCourtId: (courtId: string | null) => void;
+  setSelectedDate: (date: string) => void;
+  setSelectedStartTimeIso: (startTimeIso: string | null) => void;
+  setDurationMinutes: (durationMinutes: number) => void;
   setSchedule: (date: string, startTimeIso: string | null, durationMinutes: number) => void;
   setGuestDetails: (name: string, phone: string, email: string) => void;
   setCheckoutResult: (result: CreateBookingCheckoutResult | null) => void;
@@ -84,6 +87,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     isConfigured,
     publicFacilities,
     publicCourts,
+    directoryCourts,
     publicFacilitiesLoading,
     publicFacilitiesError,
   } = useSupabaseAuth();
@@ -114,9 +118,12 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     if (inventorySource === 'demo') {
       return DEMO_COURTS;
     }
-    // Live mode: return genuine Supabase courts
+    // Live mode: return genuine Supabase directory courts (fallback to facility-scoped publicCourts)
+    if (directoryCourts && directoryCourts.length > 0) {
+      return directoryCourts;
+    }
     return publicCourts || [];
-  }, [inventorySource, publicCourts]);
+  }, [inventorySource, directoryCourts, publicCourts]);
 
   // Read initial draft from sessionStorage
   const [selectedSport, setSelectedSportState] = useState<string | null>(() => {
@@ -164,14 +171,22 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
   });
 
   const [selectedDate, setSelectedDateState] = useState<string>(() => {
+    const todayDefault = getTodayStringInTimezone('Asia/Manila');
     try {
       const stored = sessionStorage.getItem(STORAGE_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (parsed.selectedDate) return parsed.selectedDate;
+        if (
+          parsed.selectedDate &&
+          typeof parsed.selectedDate === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(parsed.selectedDate) &&
+          parsed.selectedDate >= todayDefault
+        ) {
+          return parsed.selectedDate;
+        }
       }
     } catch {}
-    return getTodayStringInTimezone('Asia/Manila');
+    return todayDefault;
   });
 
   const [selectedStartTimeIso, setSelectedStartTimeIsoState] = useState<string | null>(() => {
@@ -179,7 +194,19 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
       const stored = sessionStorage.getItem(STORAGE_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        return parsed.selectedStartTimeIso || null;
+        const todayDefault = getTodayStringInTimezone('Asia/Manila');
+        const storedDateValid =
+          parsed.selectedDate &&
+          typeof parsed.selectedDate === 'string' &&
+          parsed.selectedDate >= todayDefault;
+        if (
+          storedDateValid &&
+          parsed.selectedStartTimeIso &&
+          typeof parsed.selectedStartTimeIso === 'string' &&
+          new Date(parsed.selectedStartTimeIso).getTime() > Date.now()
+        ) {
+          return parsed.selectedStartTimeIso;
+        }
       }
     } catch {}
     return null;
@@ -471,16 +498,31 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     }
   }, [selectedFacilityId, facilities]);
 
+  // Ensure selectedDate never lags behind the active facility's current local date
+  useEffect(() => {
+    const tz = activeFacility?.timezone || 'Asia/Manila';
+    const minDate = getTodayStringInTimezone(tz);
+    setSelectedDateState((prev) => {
+      if (!prev || !/^\d{4}-\d{2}-\d{2}$/.test(prev) || prev < minDate) {
+        return minDate;
+      }
+      return prev;
+    });
+  }, [activeFacility?.id, activeFacility?.timezone]);
+
   // Cascading Invalidation on Venue Change:
-  // Changing venue MUST reset selected court, schedule, and payment state.
+  // Changing venue MUST reset selected court, schedule slot, and payment state.
   const setSelectedFacilityId = useCallback((facilityId: string | null) => {
     setSelectedFacilityIdState(facilityId);
+    const targetFac = facilityId ? facilities.find((f) => f.id === facilityId) : null;
+    const minDate = getTodayStringInTimezone(targetFac?.timezone || 'Asia/Manila');
+    setSelectedDateState((prev) => (!prev || prev < minDate ? minDate : prev));
     // Explicitly reset dependent selections (NO SILENT COURT SELECTION)
     setSelectedCourtIdState(null);
     setSelectedStartTimeIsoState(null);
     setCheckoutResult(null);
     setConfirmedPassDetails(null);
-  }, []);
+  }, [facilities]);
 
   // Cascading Invalidation on Court Change:
   // Changing court resets slot time, checkout, and confirmation state.
@@ -491,8 +533,29 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     setConfirmedPassDetails(null);
   }, []);
 
-  // Cascading Invalidation on Schedule Change:
-  // Changing date, slot time, or duration invalidates any active checkout session or previous confirmation.
+  // Atomic Date Updater: updates date and clears selected start time & checkout state
+  const setSelectedDate = useCallback((date: string) => {
+    setSelectedDateState(date);
+    setSelectedStartTimeIsoState(null);
+    setCheckoutResult(null);
+    setConfirmedPassDetails(null);
+  }, []);
+
+  // Atomic Start Time Updater: updates selected start slot only without altering date or duration
+  const setSelectedStartTimeIso = useCallback((startTimeIso: string | null) => {
+    setSelectedStartTimeIsoState(startTimeIso);
+    setCheckoutResult(null);
+    setConfirmedPassDetails(null);
+  }, []);
+
+  // Atomic Duration Updater: updates duration without resetting selected date
+  const setDurationMinutes = useCallback((newDurationMinutes: number) => {
+    setDurationMinutesState(newDurationMinutes);
+    setCheckoutResult(null);
+    setConfirmedPassDetails(null);
+  }, []);
+
+  // Combined Schedule Updater (kept for backward compatibility)
   const setSchedule = useCallback((date: string, startTimeIso: string | null, newDurationMinutes: number) => {
     setSelectedDateState(date);
     setSelectedStartTimeIsoState(startTimeIso);
@@ -555,6 +618,9 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
         setSelectedLocation,
         setSelectedFacilityId,
         setSelectedCourtId,
+        setSelectedDate,
+        setSelectedStartTimeIso,
+        setDurationMinutes,
         setSchedule,
         setGuestDetails,
         setCheckoutResult,

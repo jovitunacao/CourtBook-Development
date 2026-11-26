@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS public.facility_equipment_items (
         OR (
             char_length(trim(image_path)) BETWEEN 5 AND 500
             AND image_path !~ '\.\.'
+            AND image_path !~ '//'
+            AND image_path !~ '^/'
+            AND image_path !~ '\\'
             AND image_path LIKE (organization_id::text || '/' || facility_id::text || '/%')
             AND image_path ~* '\.(jpg|jpeg|png|webp)$'
         )
@@ -492,8 +495,9 @@ BEGIN
 
     v_clean_image := NULLIF(trim(COALESCE(p_image_path, '')), '');
     IF v_clean_image IS NOT NULL THEN
-        IF v_clean_image ~ '\.\.' OR v_clean_image NOT LIKE (v_facility.organization_id::text || '/' || p_facility_id::text || '/%') THEN
-            RAISE EXCEPTION 'Invalid image_path: must reside under tenant folder "%/%/".', v_facility.organization_id, p_facility_id;
+        IF v_clean_image ~ '\.\.' OR v_clean_image ~ '//' OR v_clean_image ~ '^/' OR v_clean_image ~ '\\'
+           OR v_clean_image NOT LIKE (v_facility.organization_id::text || '/' || p_facility_id::text || '/%') THEN
+            RAISE EXCEPTION 'Invalid image_path: must reside cleanly under tenant folder "%/%/".', v_facility.organization_id, p_facility_id;
         END IF;
         IF v_clean_image !~* '\.(jpg|jpeg|png|webp)$' THEN
             RAISE EXCEPTION 'Invalid image_path extension: only .jpg, .jpeg, .png, and .webp are supported.';
@@ -769,8 +773,9 @@ BEGIN
     ELSIF p_image_path IS NOT NULL THEN
         v_next_image := NULLIF(trim(p_image_path), '');
         IF v_next_image IS NOT NULL THEN
-            IF v_next_image ~ '\.\.' OR v_next_image NOT LIKE (v_item.organization_id::text || '/' || v_item.facility_id::text || '/%') THEN
-                RAISE EXCEPTION 'Invalid image_path: must reside under tenant folder "%/%/".', v_item.organization_id, v_item.facility_id;
+            IF v_next_image ~ '\.\.' OR v_next_image ~ '//' OR v_next_image ~ '^/' OR v_next_image ~ '\\'
+               OR v_next_image NOT LIKE (v_item.organization_id::text || '/' || v_item.facility_id::text || '/%') THEN
+                RAISE EXCEPTION 'Invalid image_path: must reside cleanly under tenant folder "%/%/".', v_item.organization_id, v_item.facility_id;
             END IF;
             IF v_next_image !~* '\.(jpg|jpeg|png|webp)$' THEN
                 RAISE EXCEPTION 'Invalid image_path extension: only .jpg, .jpeg, .png, and .webp are supported.';
@@ -1179,11 +1184,19 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_parts TEXT[];
+    v_seg TEXT;
     v_org_text TEXT;
     v_fac_text TEXT;
     v_filename TEXT;
 BEGIN
-    IF auth.uid() IS NULL OR p_object_name IS NULL OR p_object_name ~ '\.\.' THEN
+    IF auth.uid() IS NULL
+       OR p_object_name IS NULL
+       OR char_length(p_object_name) > 500
+       OR p_object_name ~ '\.\.'
+       OR p_object_name ~ '//'
+       OR p_object_name ~ '^/'
+       OR p_object_name ~ '/$'
+       OR p_object_name ~ '\\' THEN
         RETURN false;
     END IF;
 
@@ -1191,6 +1204,12 @@ BEGIN
     IF array_length(v_parts, 1) IS NULL OR array_length(v_parts, 1) < 3 THEN
         RETURN false;
     END IF;
+
+    FOREACH v_seg IN ARRAY v_parts LOOP
+        IF v_seg IS NULL OR trim(v_seg) = '' THEN
+            RETURN false;
+        END IF;
+    END LOOP;
 
     v_org_text := v_parts[1];
     v_fac_text := v_parts[2];
@@ -1232,10 +1251,17 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_parts TEXT[];
+    v_seg TEXT;
     v_org_text TEXT;
     v_fac_text TEXT;
 BEGIN
-    IF p_object_name IS NULL OR p_object_name ~ '\.\.' THEN
+    IF p_object_name IS NULL
+       OR char_length(p_object_name) > 500
+       OR p_object_name ~ '\.\.'
+       OR p_object_name ~ '//'
+       OR p_object_name ~ '^/'
+       OR p_object_name ~ '/$'
+       OR p_object_name ~ '\\' THEN
         RETURN false;
     END IF;
 
@@ -1243,6 +1269,12 @@ BEGIN
     IF array_length(v_parts, 1) IS NULL OR array_length(v_parts, 1) < 3 THEN
         RETURN false;
     END IF;
+
+    FOREACH v_seg IN ARRAY v_parts LOOP
+        IF v_seg IS NULL OR trim(v_seg) = '' THEN
+            RETURN false;
+        END IF;
+    END LOOP;
 
     v_org_text := v_parts[1];
     v_fac_text := v_parts[2];
@@ -1255,15 +1287,20 @@ BEGIN
     RETURN EXISTS (
         SELECT 1
         FROM public.facilities f
+        JOIN public.facility_equipment_items e
+          ON e.facility_id = f.id
+         AND e.organization_id = f.organization_id
         WHERE f.id = v_fac_text::uuid
           AND f.organization_id = v_org_text::uuid
           AND f.is_active = true
+          AND e.is_active = true
+          AND e.image_path = p_object_name
     );
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.is_public_equipment_image_path(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.is_public_equipment_image_path(TEXT) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_public_equipment_image_path(TEXT) TO service_role;
 
 
 DO $$
@@ -1271,11 +1308,13 @@ BEGIN
     IF to_regclass('storage.buckets') IS NOT NULL
        AND to_regclass('storage.objects') IS NOT NULL THEN
 
+        -- Private bucket (public = false): blocks direct /storage/v1/object/public/ URL bypass.
+        -- Public catalog views require short-lived signed URLs issued server-side strictly for active items.
         INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
         VALUES (
             'equipment-images',
             'equipment-images',
-            true,
+            false,
             5242880,
             ARRAY['image/jpeg', 'image/png', 'image/webp']::text[]
         )
@@ -1285,14 +1324,15 @@ BEGIN
             allowed_mime_types = EXCLUDED.allowed_mime_types;
 
         EXECUTE 'DROP POLICY IF EXISTS "public_can_view_active_equipment_images" ON storage.objects';
+        EXECUTE 'DROP POLICY IF EXISTS "facility_staff_can_view_equipment_images" ON storage.objects';
         EXECUTE $pol$
-            CREATE POLICY "public_can_view_active_equipment_images"
+            CREATE POLICY "facility_staff_can_view_equipment_images"
                 ON storage.objects
                 FOR SELECT
-                TO anon, authenticated
+                TO authenticated
                 USING (
                     bucket_id = 'equipment-images'
-                    AND public.is_public_equipment_image_path(name)
+                    AND public.is_equipment_image_path_authorized(name, ARRAY['owner', 'admin', 'staff'])
                 )
         $pol$;
 

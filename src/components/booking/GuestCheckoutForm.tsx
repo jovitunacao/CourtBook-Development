@@ -12,7 +12,7 @@ import {
   CheckCircle2,
   Tag,
 } from 'lucide-react';
-import { SupabaseFacility, SupabaseCourt } from '../../lib/supabaseClient';
+import { SupabaseFacility, SupabaseCourt, formatTimeRangeInTimezone } from '../../lib/supabaseClient';
 
 interface GuestCheckoutFormProps {
   facility: SupabaseFacility;
@@ -47,21 +47,12 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
 }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Compute friendly time slot label
-  const startDate = new Date(startTimeIso);
-  const startHour = startDate.getHours();
-  const startMin = startDate.getMinutes();
-  const h12 = startHour % 12 === 0 ? 12 : startHour % 12;
-  const ampm = startHour < 12 ? 'AM' : 'PM';
-  const startLabel = `${String(h12).padStart(2, '0')}:${String(startMin).padStart(2, '0')} ${ampm}`;
-
-  const endDate = new Date(startDate.getTime() + durationMinutes * 60 * 1000);
-  const endHour = endDate.getHours();
-  const endMin = endDate.getMinutes();
-  const endH12 = endHour % 12 === 0 ? 12 : endHour % 12;
-  const endAmpm = endHour < 12 ? 'AM' : 'PM';
-  const endLabel = `${String(endH12).padStart(2, '0')}:${String(endMin).padStart(2, '0')} ${endAmpm}`;
-  const slotRangeLabel = `${startLabel} – ${endLabel}`;
+  // Compute friendly time slot label strictly in facility timezone (defaults to Asia/Manila)
+  const slotRangeLabel = formatTimeRangeInTimezone(
+    startTimeIso,
+    durationMinutes,
+    facility.timezone || 'Asia/Manila'
+  );
 
   // Price calculations
   const hourlyRate = Number(court.hourly_rate);

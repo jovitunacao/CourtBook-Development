@@ -33,6 +33,7 @@ import {
   createBookingCheckoutSession,
   CreateBookingCheckoutResult,
   getTodayStringInTimezone,
+  formatTimeRangeInTimezone,
 } from '../../lib/supabaseClient';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
 
@@ -174,6 +175,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       start_time: selectedStartTimeIso,
       duration_minutes: durationMinutes,
       idempotency_key: idempotencyKey,
+      timezone: activeFacility.timezone || 'Asia/Manila',
     });
 
     setIsSubmittingCheckout(false);
@@ -189,10 +191,12 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   const handleCompletePaymentAndShowPass = () => {
     if (!activeFacility || !activeCourt || !checkoutResult) return;
 
-    const startDate = new Date(selectedStartTimeIso || new Date().toISOString());
-    const startH = startDate.getHours() % 12 || 12;
-    const startM = String(startDate.getMinutes()).padStart(2, '0');
-    const ampm = startDate.getHours() < 12 ? 'AM' : 'PM';
+    const tz = activeFacility.timezone || 'Asia/Manila';
+    const fallbackRangeLabel = formatTimeRangeInTimezone(
+      selectedStartTimeIso || new Date().toISOString(),
+      durationMinutes,
+      tz
+    );
 
     const details: CustomerConfirmationDetails = {
       reservationId: checkoutResult.reservation_id || crypto.randomUUID(),
@@ -202,7 +206,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       courtName: activeCourt.name,
       sportType: activeCourt.sport_type,
       bookingDate: selectedDate,
-      timeSlotLabel: checkoutResult.time_slot_label || `${startH}:${startM} ${ampm}`,
+      timeSlotLabel: checkoutResult.time_slot_label || fallbackRangeLabel,
       durationMinutes,
       totalPrice: Number(checkoutResult.expected_amount || activeCourt.hourly_rate),
       currency: activeFacility.currency || '₱',
@@ -421,13 +425,20 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
               facility={activeFacility}
               courts={publicCourts}
               selectedCourtId={selectedCourtId}
-              onSelectCourt={setSelectedCourtId}
+              onSelectCourt={(id) => {
+                setSelectedCourtId(id);
+                setSelectedStartTimeIso(null);
+              }}
               selectedDate={selectedDate}
-              onSelectDate={setSelectedDate}
+              onSelectDate={(d) => {
+                setSelectedDate(d);
+                setSelectedStartTimeIso(null);
+              }}
               selectedStartTime={selectedStartTimeIso}
               onSelectStartTime={setSelectedStartTimeIso}
               durationMinutes={durationMinutes}
               onSelectDuration={setDurationMinutes}
+              isFrontendDemo={Boolean(activeFacility.is_demo)}
               onProceed={handleProceedToGuestDetails}
               onBack={() => setCurrentStep(4)}
             />

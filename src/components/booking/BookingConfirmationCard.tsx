@@ -14,11 +14,27 @@ import {
   User,
 } from 'lucide-react';
 import { CustomerConfirmationDetails } from '../../types/customerBooking';
+import { getLocalDateTimeUtcMs } from '../../lib/supabaseClient';
 
 interface BookingConfirmationCardProps {
   details: CustomerConfirmationDetails;
   onBookAnother: () => void;
   onDone: () => void;
+}
+
+function toIcsUtcTimestamp(ms: number): string {
+  return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function parseStartTime12h(label: string): { hour: number; minute: number } | null {
+  const match = label.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+  if (!match) return null;
+  let hour = parseInt(match[1], 10);
+  const minute = parseInt(match[2], 10);
+  const period = match[3].toUpperCase();
+  if (period === 'AM' && hour === 12) hour = 0;
+  if (period === 'PM' && hour < 12) hour += 12;
+  return { hour, minute };
 }
 
 export const BookingConfirmationCard: React.FC<BookingConfirmationCardProps> = ({
@@ -33,15 +49,33 @@ export const BookingConfirmationCard: React.FC<BookingConfirmationCardProps> = (
     const loc = `${details.facilityName}, ${details.facilityAddress}`;
 
     const cleanDate = details.bookingDate.replace(/-/g, '');
+    const parsedStart = parseStartTime12h(details.timeSlotLabel || '');
+    const durationMins = details.durationMinutes > 0 ? details.durationMinutes : 60;
+
+    let dtStart = `${cleanDate}T000000Z`;
+    let dtEnd = `${cleanDate}T010000Z`;
+    if (parsedStart && /^\d{4}-\d{2}-\d{2}$/.test(details.bookingDate)) {
+      const startMs = getLocalDateTimeUtcMs(
+        details.bookingDate,
+        parsedStart.hour,
+        parsedStart.minute,
+        'Asia/Manila'
+      );
+      const endMs = startMs + durationMins * 60000;
+      dtStart = toIcsUtcTimestamp(startMs);
+      dtEnd = toIcsUtcTimestamp(endMs);
+    }
+
+    const dtStamp = toIcsUtcTimestamp(Date.now());
     const icsContent = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
       'PRODID:-//LockaCourt//Customer Booking//EN',
       'BEGIN:VEVENT',
       `UID:${details.referenceCode}-${Date.now()}@lockacourt.com`,
-      `DTSTAMP:${cleanDate}T000000Z`,
-      `DTSTART:${cleanDate}T080000Z`,
-      `DTEND:${cleanDate}T090000Z`,
+      `DTSTAMP:${dtStamp}`,
+      `DTSTART:${dtStart}`,
+      `DTEND:${dtEnd}`,
       `SUMMARY:${title}`,
       `DESCRIPTION:${desc}`,
       `LOCATION:${loc}`,
