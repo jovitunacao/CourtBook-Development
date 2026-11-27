@@ -75,7 +75,11 @@ interface SupabaseAuthContextType {
   signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   signUp: (
     email: string,
-    password: string
+    password: string,
+    acceptanceMetadata?: {
+      commissionAcceptedAt: string;
+      commissionAgreementVersion: string;
+    }
   ) => Promise<{
     success: boolean;
     sessionCreated: boolean;
@@ -508,7 +512,11 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // Real Supabase sign up for prospective court owners
   const signUp = async (
     email: string,
-    password: string
+    password: string,
+    acceptanceMetadata?: {
+      commissionAcceptedAt: string;
+      commissionAgreementVersion: string;
+    }
   ): Promise<{
     success: boolean;
     sessionCreated: boolean;
@@ -542,6 +550,12 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         password,
         options: {
           emailRedirectTo: getAuthEmailRedirectUrl('/admin'),
+          data: acceptanceMetadata
+            ? {
+                commission_agreement_version: acceptanceMetadata.commissionAgreementVersion,
+                commission_agreement_accepted_at: acceptanceMetadata.commissionAcceptedAt,
+              }
+            : undefined,
         },
       });
 

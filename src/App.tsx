@@ -23,6 +23,8 @@ import { AuthModal, AuthModalMode } from './components/AuthModal';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { OwnerOnboardingWizard } from './components/OwnerOnboardingWizard';
 import { ProtectedManagementGate, ManagementPortalNav } from './components/ManagementPortalShell';
+import { PartnersPage } from './pages/PartnersPage';
+import { usePageSeo } from './lib/seo';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
 import {
   getStoredReservations,
@@ -48,6 +50,7 @@ import { ConfirmationPage } from './pages/book/ConfirmationPage';
 function LockaCourtMainContent() {
   const navigate = useNavigate();
   const location = useLocation();
+  usePageSeo(location.pathname);
 
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [facilitySettings, setFacilitySettings] = useState<FacilitySettings>(DEFAULT_FACILITY_SETTINGS);
@@ -425,6 +428,16 @@ function LockaCourtMainContent() {
                 onStartPartnerOnboarding={handlePartnerOnboarding}
                 onOpenAdmin={handleOpenAdmin}
                 activeReservationsCount={activeReservationsCount}
+              />
+            }
+          />
+
+          {/* Partner / Business Landing Page */}
+          <Route
+            path="/partners"
+            element={
+              <PartnersPage
+                onOpenPartnerRegister={handlePartnerOnboarding}
               />
             }
           />

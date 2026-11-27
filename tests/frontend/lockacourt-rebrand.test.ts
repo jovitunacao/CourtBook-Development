@@ -18,6 +18,8 @@ import { HomePage } from '../../src/components/HomePage';
 import { VenueDirectory } from '../../src/components/VenueDirectory';
 import { AuthModal } from '../../src/components/AuthModal';
 import { SupabaseStatusBanner } from '../../src/components/SupabaseStatusBanner';
+import { PartnersPage } from '../../src/pages/PartnersPage';
+import { UtilizationCalculator } from '../../src/components/partners/UtilizationCalculator';
 import { DEFAULT_FACILITY_SETTINGS } from '../../src/types/booking';
 import {
   BRAND_NAME,
@@ -253,6 +255,48 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
 
   passed++;
   console.log('✓ Test 6: Internal DB/auth/token compatibility & checkout security preserved');
+}
+
+// Test 7: Stage 4.2.4 PartnersPage, UtilizationCalculator & Commission Disclosure SSR
+{
+  const partnersHtml = renderWithProviders(
+    React.createElement(PartnersPage, {
+      onOpenPartnerRegister: () => {},
+    }),
+    '/partners'
+  );
+  assert.ok(partnersHtml.includes('You Manage the Courts. We Simplify the Bookings.'));
+  assert.ok(partnersHtml.includes('Become a LockaCourt Partner'));
+  assert.ok(partnersHtml.includes('Model your court utilization potential'));
+  assert.ok(!/100%\s*free|free\s*platform|free\s*to\s*use/i.test(partnersHtml), 'Must not claim LockaCourt is free');
+  assert.ok(
+    !partnersHtml.includes('We Earn When You Earn'),
+    'PartnersPage must not feature a prominent 5% commission pricing block per Revised Commission Presentation'
+  );
+  assert.ok(!/courtbook|booksuite/i.test(partnersHtml), 'PartnersPage must not expose legacy names');
+
+  const calcHtml = renderWithProviders(React.createElement(UtilizationCalculator));
+  assert.ok(calcHtml.includes('14 courts'), 'Calculator must default to 14 courts');
+  assert.ok(calcHtml.includes('Current Est. Monthly Gross'));
+  assert.ok(calcHtml.includes('Projected Monthly Gross Potential'));
+
+  const regAuthHtml = renderWithProviders(
+    React.createElement(AuthModal, {
+      isOpen: true,
+      initialMode: 'register',
+      onClose: () => {},
+    })
+  );
+  assert.ok(regAuthHtml.includes('We Earn When You Earn'));
+  assert.ok(regAuthHtml.includes('5% per successful paid booking'));
+  assert.ok(regAuthHtml.includes('PHP 350.00'));
+  assert.ok(regAuthHtml.includes('PHP 17.50'));
+  assert.ok(regAuthHtml.includes('PHP 332.50'));
+  assert.ok(regAuthHtml.includes('commission-acknowledgment-checkbox'));
+  assert.ok(!regAuthHtml.includes('checked=""'), 'Commission acknowledgment checkbox must start unchecked');
+
+  passed++;
+  console.log('✓ Test 7: Stage 4.2.4 PartnersPage, UtilizationCalculator & AuthModal commission disclosure verified');
 }
 
 console.log(`\n======================================================`);

@@ -54,7 +54,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isNeedsOnboarding ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
+                isNeedsOnboarding ? 'bg-amber-500' : 'bg-emerald-500'
               }`}
             ></span>
             <span className="font-bold truncate max-w-[140px] sm:max-w-[200px]">
@@ -103,7 +103,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
           <div
             className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
               isAuthenticated
-                ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/20'
+                ? 'bg-[#155DFB] text-white shadow-sm shadow-blue-500/20'
                 : 'bg-slate-100 text-slate-600 border border-slate-200'
             }`}
           >
@@ -198,7 +198,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
           ) : (
             <button
               onClick={() => onOpenAuthModal?.()}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm hover:shadow-blue-500/25 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm hover:shadow-blue-500/25 cursor-pointer"
             >
               <LogIn className="w-3.5 h-3.5" />
               <span>Staff Sign In</span>

@@ -258,7 +258,7 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
   const totalSlotsCount = Math.max(0, closeHour - openHour);
 
   return (
-    <div className="bg-slate-50 min-h-[calc(100vh-64px)] py-8 sm:py-12">
+    <div className="bg-[#F5F7FA] min-h-[calc(100vh-64px)] py-8 sm:py-12">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         {user && onboardingState === 'needs_onboarding' ? (
           <div className="bg-white rounded-2xl border border-slate-200/90 p-6 sm:p-10 shadow-xs space-y-6">
@@ -312,12 +312,12 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
             {/* Navigation Breadcrumb / Sub-Tabs */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 text-white text-xs font-bold uppercase tracking-wider mb-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#101828] text-white text-xs font-bold uppercase tracking-wider mb-2">
               <Shield className="w-3.5 h-3.5 text-blue-400" />
               <span>Facility Configuration Console</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              Facility Settings & Court Catalog
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#101828] tracking-tight">
+              Facility Settings &amp; Court Catalog
             </h1>
             <p className="text-slate-600 text-sm mt-1">
               Configure venue branding, operating hours, court capacity, sport types, and hourly rates.
@@ -794,7 +794,7 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
                                 hourlyRate: Number(e.target.value),
                               })
                             }
-                            className="w-full pl-8 pr-3 py-2 text-xs font-bold border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
+                            className="w-full pl-8 pr-3 py-2 text-xs font-bold font-mono tabular-nums border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
                           />
                         </div>
                       </div>

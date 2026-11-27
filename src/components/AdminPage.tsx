@@ -111,7 +111,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       setIsCancelling(false);
       setConfirmCancelId(null);
       if (res.success) {
-        setCancelFeedback('Reservation cancelled successfully via secure Supabase RPC.');
+        setCancelFeedback('Reservation cancelled successfully.');
         setTimeout(() => setCancelFeedback(null), 3500);
       } else {
         setCancelFeedback(`Cancellation failed: ${res.error || 'Permission denied'}`);
@@ -163,6 +163,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     const totalPending = reservations.filter((r) => r.status === 'pending');
     const totalCancelled = reservations.filter((r) => r.status === 'cancelled');
     const todayRevenue = todayActive.reduce((sum, r) => sum + r.price, 0);
+    const totalConfirmedGross = totalActive.reduce((sum, r) => sum + r.price, 0);
+    const estimatedCommission = Math.round(totalConfirmedGross * 0.05 * 100) / 100;
+    const estimatedOwnerProceeds = Math.round((totalConfirmedGross - estimatedCommission) * 100) / 100;
 
     return {
       todayCount: todayActive.length,
@@ -171,6 +174,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       totalActiveCount: totalActive.length,
       totalPendingCount: totalPending.length,
       totalCancelledCount: totalCancelled.length,
+      totalConfirmedGross,
+      estimatedCommission,
+      estimatedOwnerProceeds,
     };
   }, [reservations, today]);
 
@@ -204,7 +210,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   }, [reservations, dateFilter, today, customDate, courtFilter, statusFilter, searchQuery]);
 
   return (
-    <div className="bg-slate-50 min-h-[calc(100vh-64px)] py-8 sm:py-12">
+    <div className="bg-[#F5F7FA] min-h-[calc(100vh-64px)] py-8 sm:py-12">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
         {/* Supabase Status Banner */}
         <SupabaseStatusBanner onOpenAuthModal={onOpenAuthModal} />
@@ -451,7 +457,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <div className="text-xs text-slate-500 pr-2">
               {isDisplayingSupabase ? (
                 <span className="text-purple-700 font-semibold">
-                  Viewing genuine Supabase reservations via RLS policy `staff_can_view_facility_reservations`.
+                  Viewing verified facility reservations from your live workspace.
                 </span>
               ) : (
                 <span className="text-blue-700 font-semibold">
@@ -534,11 +540,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
             <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">
-              Today's Confirmed
+              Today&apos;s Confirmed
             </span>
             <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-slate-900">{stats.todayCount}</span>
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="text-2xl font-black text-[#101828] font-mono tabular-nums">
+                {stats.todayCount}
+              </span>
+              <span className="text-xs text-slate-500 font-medium tabular-nums">
                 of {stats.todayTotalCount} booked today
               </span>
             </div>
@@ -546,10 +554,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
             <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">
-              Today's Revenue
+              Today&apos;s Gross Revenue
             </span>
             <div className="flex items-baseline gap-1">
-              <span className="text-2xl font-black text-emerald-600">
+              <span className="text-2xl font-black text-emerald-700 font-mono tabular-nums">
                 {settings.currency}{stats.todayRevenue.toLocaleString()}
               </span>
             </div>
@@ -560,7 +568,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               Total Active Bookings
             </span>
             <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-blue-600">{stats.totalActiveCount}</span>
+              <span className="text-2xl font-black text-[#155DFB] font-mono tabular-nums">
+                {stats.totalActiveCount}
+              </span>
               <span className="text-xs text-slate-500 font-medium">scheduled</span>
             </div>
           </div>
@@ -570,11 +580,83 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               Cancelled Bookings
             </span>
             <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-slate-400">{stats.totalCancelledCount}</span>
+              <span className="text-2xl font-black text-slate-500 font-mono tabular-nums">
+                {stats.totalCancelledCount}
+              </span>
               <span className="text-xs text-slate-500 font-medium">released slots</span>
             </div>
           </div>
         </div>
+
+        {/* Financial Summary & Payout Transparency (Preview) */}
+        <section
+          aria-label="Financial Summary and Payout Transparency Preview"
+          className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#155DFB]">
+                Financial Transparency Preview
+              </span>
+              <h2 className="text-base font-extrabold text-[#101828]">
+                Financial Summary &amp; Payout Breakdown
+              </h2>
+            </div>
+            <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-lg self-start sm:self-auto">
+              Preview &bull; Automatic payouts disabled pending merchant onboarding
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+              <span className="text-slate-500 font-semibold block">Gross booking revenue</span>
+              <span className="text-base font-extrabold text-[#101828] font-mono tabular-nums block">
+                {settings.currency}{stats.totalConfirmedGross.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-[11px] text-slate-500 block">Total from confirmed bookings in view</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+              <span className="text-slate-500 font-semibold block">LockaCourt platform commission (5%)</span>
+              <span className="text-base font-extrabold text-slate-800 font-mono tabular-nums block">
+                &minus;{settings.currency}{stats.estimatedCommission.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-[11px] text-slate-500 block">5% of successfully paid booking total</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+              <span className="text-slate-500 font-semibold block">Applicable payment processing fees</span>
+              <span className="text-base font-bold text-slate-700 font-mono tabular-nums block">
+                Pending gateway
+              </span>
+              <span className="text-[11px] text-slate-500 block">Separated from commission; depends on method</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+              <span className="text-slate-500 font-semibold block">Refund adjustments</span>
+              <span className="text-base font-extrabold text-slate-700 font-mono tabular-nums block">
+                {settings.currency}0.00
+              </span>
+              <span className="text-[11px] text-slate-500 block">Tracked per verified refund settlement</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-blue-50/60 border border-blue-200/80 space-y-1">
+              <span className="text-[#101828] font-semibold block">Owner net proceeds (indicative)</span>
+              <span className="text-base font-extrabold text-[#155DFB] font-mono tabular-nums block">
+                {settings.currency}{stats.estimatedOwnerProceeds.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-[11px] text-slate-600 block">Before third-party gateway fees or taxes</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+              <span className="text-slate-500 font-semibold block">Available payout balance</span>
+              <span className="text-base font-extrabold text-slate-700 font-mono tabular-nums block">
+                {settings.currency}0.00
+              </span>
+              <span className="text-[11px] text-slate-500 block">Live payouts held until gateway activation</span>
+            </div>
+          </div>
+        </section>
 
         {/* Filter Controls Card */}
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
@@ -680,8 +762,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </div>
 
             {isDisplayingSupabase && (
-              <span className="text-[11px] font-mono text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
-                RPC cancel_reservation_as_staff enabled
+              <span className="text-[11px] font-semibold text-purple-700 bg-purple-50 px-2.5 py-0.5 rounded border border-purple-200">
+                Server-verified cancellation enabled
               </span>
             )}
           </div>
@@ -801,7 +883,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         </td>
 
                         {/* Rate */}
-                        <td className="px-5 py-4 whitespace-nowrap font-bold text-slate-900">
+                        <td className="px-5 py-4 whitespace-nowrap font-bold text-[#101828] font-mono tabular-nums">
                           {settings.currency}{item.price}
                         </td>
 
@@ -815,7 +897,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           )}
                           {item.status === 'pending' && (
                             <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-300 animate-pulse">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-300">
                                 <Clock className="w-3 h-3 text-amber-600" />
                                 Pending Approval
                               </span>

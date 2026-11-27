@@ -25,20 +25,20 @@ export const ProtectedManagementGate: React.FC<ProtectedManagementGateProps> = (
   const navigate = useNavigate();
 
   return (
-    <div className="min-h-[calc(100vh-140px)] bg-slate-50 py-14 px-4 sm:px-6 lg:px-8 flex items-center justify-center">
+    <div className="min-h-[calc(100vh-140px)] bg-[#F5F7FA] py-14 px-4 sm:px-6 lg:px-8 flex items-center justify-center">
       <div
         data-testid="protected-management-gate"
         className="max-w-lg w-full bg-white rounded-2xl border border-slate-200 p-7 sm:p-9 shadow-sm space-y-6"
       >
         <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+          <div className="w-12 h-12 rounded-xl bg-[#101828] text-white flex items-center justify-center shrink-0">
             <Shield className="w-6 h-6" />
           </div>
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Restricted Management Route
             </p>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#101828] tracking-tight">
               Sign in to access {targetLabel}
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
@@ -51,7 +51,7 @@ export const ProtectedManagementGate: React.FC<ProtectedManagementGateProps> = (
           <button
             type="button"
             onClick={onOpenSignIn}
-            className="flex-1 min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="flex-1 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#155DFB] hover:bg-blue-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
             <span>Owner &amp; Staff Login</span>
@@ -102,7 +102,7 @@ export const ManagementPortalNav: React.FC = () => {
   return (
     <div
       data-testid="management-portal-nav"
-      className="bg-slate-900 text-white border-b border-slate-800"
+      className="bg-[#101828] text-white border-b border-slate-800"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -125,7 +125,7 @@ export const ManagementPortalNav: React.FC = () => {
             onClick={() => navigate('/admin')}
             className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               isAdmin
-                ? 'bg-blue-600 text-white'
+                ? 'bg-[#155DFB] text-white'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
             }`}
           >
@@ -138,7 +138,7 @@ export const ManagementPortalNav: React.FC = () => {
             onClick={() => navigate('/settings')}
             className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               isSettings
-                ? 'bg-blue-600 text-white'
+                ? 'bg-[#155DFB] text-white'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
             }`}
           >

@@ -10,7 +10,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { FacilitySettings } from '../types/booking';
-import { SPORTS_REGISTRY, SportDefinition } from '../data/sportsRegistry';
+import { SPORTS_REGISTRY } from '../data/sportsRegistry';
 import { useCustomerBooking } from '../context/CustomerBookingContext';
 
 interface HomePageProps {
@@ -29,11 +29,11 @@ interface DisplaySportCard {
   standardDurationMinutes: number;
   count: number;
   venueCount: number;
+  bannerUrl: string;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
   onStartBooking,
-  onStartPartnerOnboarding,
 }) => {
   const navigate = useNavigate();
   const {
@@ -47,6 +47,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const [heroImageError, setHeroImageError] = useState(false);
   const [ownerImageError, setOwnerImageError] = useState(false);
+  const [failedSportIds, setFailedSportIds] = useState<Record<string, boolean>>({});
 
   // Derive available sports strictly from supported platform registry + active public inventory
   const availableSports = useMemo<DisplaySportCard[]>(() => {
@@ -76,6 +77,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           standardDurationMinutes: reg.standardDurationMinutes,
           count,
           venueCount: venuesBySport.get(key)?.size || 1,
+          bannerUrl: reg.bannerUrl,
         });
       }
     }
@@ -101,18 +103,24 @@ export const HomePage: React.FC<HomePageProps> = ({
         standardDurationMinutes: 60,
         count,
         venueCount: venueSet.size,
+        bannerUrl: '/images/sport_indoor_court_card_1795782138574.jpg',
       });
     }
 
     return cards;
   }, [facilities, courts, sportCounts]);
 
-  const handleGetStarted = () => {
+  const handleFindCourt = () => {
     if (onStartBooking) {
       onStartBooking();
       return;
     }
     navigate('/book/sport');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleExploreBusiness = () => {
+    navigate('/partners');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -123,102 +131,109 @@ export const HomePage: React.FC<HomePageProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handlePartnerCta = () => {
-    if (onStartPartnerOnboarding) {
-      onStartPartnerOnboarding();
-      return;
-    }
-    navigate('/admin');
-  };
-
   const benefits = [
-    {
-      icon: Clock,
-      title: 'Real-time court availability',
-      description:
-        'Check open time slots against live venue operating hours and current bookings before locking in your match.',
-    },
     {
       icon: CalendarCheck,
       title: 'Convenient online reservations',
       description:
-        'Move seamlessly from choosing your sport and location to picking your court and session length on desktop or mobile.',
+        'Browse open court hours from any phone or desktop without waiting for chat replies or manual schedule checks.',
+      spanTwo: true,
+    },
+    {
+      icon: Clock,
+      title: 'Court and schedule discovery',
+      description:
+        'Filter active sports venues by sport category, city, court surface, and real-time hourly slot availability.',
+      spanTwo: false,
     },
     {
       icon: Receipt,
-      title: 'Transparent court pricing',
+      title: 'Transparent hourly pricing',
       description:
-        'View hourly court rates and calculated session totals upfront before you enter guest details.',
+        'Review exact per-hour court rates and total session costs upfront before entering your guest contact details.',
+      spanTwo: false,
     },
     {
       icon: UserCheck,
-      title: 'Guest booking without mandatory account registration',
+      title: 'Guest reservations without sign-up',
       description:
-        'Reserve courts directly with your name and contact details without creating a player password.',
+        'Players can reserve courts using just their name and contact information — no mandatory account creation required.',
+      spanTwo: false,
     },
     {
       icon: CheckCircle2,
       title: 'Digital booking confirmation',
       description:
-        'Receive a clear booking reference code along with venue directions and calendar export support.',
+        'Receive a clear reservation reference code, schedule breakdown, and downloadable calendar event immediately.',
+      spanTwo: false,
     },
   ];
 
   const steps = [
     {
       num: '01.',
-      title: 'Find your court.',
+      title: 'Discover your venue.',
       description:
-        'Start with the sport you want to play, narrow down by city or region, and choose an active venue.',
+        'Choose your sport, filter by city or region, and compare active courts and hourly pricing across verified venues.',
     },
     {
       num: '02.',
       title: 'Choose your schedule.',
       description:
-        'Pick your court, select any available date and session duration, and claim an open time slot.',
+        'Pick your preferred court, select any available date and session length, and claim an open time slot.',
     },
     {
       num: '03.',
       title: 'Reserve and play.',
       description:
-        'Complete guest booking details, confirm your reservation pass, and head straight to the court.',
+        'Submit your guest booking details, save your digital confirmation pass, and arrive ready to play.',
     },
   ];
 
   return (
-    <div className="bg-white text-slate-900">
-      {/* 1. Hero Section */}
+    <div className="bg-white text-[#101828]">
+      {/* 1. Customer Hero Section */}
       <section className="border-b border-slate-200/80 bg-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-22">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-            {/* Left Copy & Single Primary Action */}
+            {/* Left Proposition & Actions */}
             <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
               <div className="space-y-4">
-                <p className="text-xs font-semibold tracking-wider uppercase text-blue-700">
+                <p className="text-xs font-semibold tracking-wider uppercase text-[#155DFB]">
                   LockaCourt · Sports Court Reservations
                 </p>
 
-                <h1 className="text-[clamp(2.25rem,4.2vw,3.75rem)] font-extrabold tracking-tight text-slate-900 leading-[1.08] text-balance">
-                  Less Waiting. More Playing.
+                <h1 className="text-[clamp(2.25rem,4.2vw,3.75rem)] font-extrabold tracking-tight text-[#101828] leading-[1.06] text-balance">
+                  Your Next Game. Just a Few Taps Away.
                 </h1>
 
                 <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
-                  Find your favorite sports courts, check real-time availability and reserve your next game — all in one place.
+                  Discover sports venues, find your perfect schedule and spend more time doing what you love.
                 </p>
               </div>
 
-              <div className="space-y-2.5 pt-1">
-                <div>
+              <div className="space-y-3 pt-1">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                   <button
                     type="button"
                     data-testid="hero-get-started-cta"
-                    onClick={handleGetStarted}
-                    className="min-h-[48px] px-7 py-3.5 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-base rounded-xl shadow-sm transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer"
+                    onClick={handleFindCourt}
+                    className="min-h-[48px] px-7 py-3.5 bg-[#155DFB] hover:bg-[#104ad6] active:bg-[#0d3eb8] text-white font-bold text-base rounded-xl shadow-sm transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <span>Let's Get Started</span>
+                    <span>Find Your Court</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
+
+                  <button
+                    type="button"
+                    data-testid="hero-for-owners-cta"
+                    onClick={handleExploreBusiness}
+                    className="min-h-[48px] px-6 py-3.5 bg-[#F5F7FA] hover:bg-slate-200/70 text-[#101828] border border-slate-200 font-semibold text-sm rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <span>For Sports Facility Owners</span>
+                  </button>
                 </div>
+
                 <p className="text-sm text-slate-600 font-medium">
                   No account required to book.
                 </p>
@@ -227,17 +242,17 @@ export const HomePage: React.FC<HomePageProps> = ({
 
             {/* Right Dominant Architectural Court Visual */}
             <div className="lg:col-span-6">
-              <div className="relative h-64 sm:h-80 lg:h-full min-h-[280px] lg:min-h-[400px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+              <div className="relative h-64 sm:h-80 lg:h-full min-h-[290px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
                 {!heroImageError ? (
                   <img
-                    src="/images/hero_lockacourt_venue_1795779882920.jpg"
-                    alt="Outdoor and covered multi-sport pickleball and tennis courts ready for play on LockaCourt"
+                    src="/images/hero_lockacourt_premier_1795782137344.jpg"
+                    alt="Premier sunlit multi-sport pickleball and tennis courts available to reserve on LockaCourt"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImageError(true)}
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-slate-900 via-blue-950 to-slate-800 flex flex-col items-center justify-center p-8 text-center text-white">
+                  <div className="w-full h-full bg-gradient-to-br from-[#101828] via-slate-900 to-[#155DFB]/40 flex flex-col items-center justify-center p-8 text-center text-white">
                     <CalendarCheck className="w-10 h-10 text-blue-300 mb-3" />
                     <p className="font-bold text-lg">LockaCourt Venues</p>
                     <p className="text-sm text-slate-300 max-w-xs mt-1">
@@ -251,19 +266,19 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 2. Available Sports Section */}
-      <section id="available-sports" className="py-16 sm:py-20 bg-slate-50 border-b border-slate-200/80">
+      {/* 2. Sports Discovery Section */}
+      <section id="available-sports" className="py-16 sm:py-22 bg-[#F5F7FA] border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div className="space-y-2 max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
-                Available Sports
+            <div className="space-y-2.5 max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
+                Sports Discovery
               </p>
-              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 text-balance">
-                Supported sports open for booking
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+                Active sports open for reservation
               </h2>
               <p className="text-sm sm:text-base text-slate-600">
-                Select a sport below to browse venues with active courts, or start from Step 1 to filter by city or region.
+                Choose a sport below to browse venues with active courts, or start from Step 1 to filter by city or region.
               </p>
             </div>
           </div>
@@ -271,16 +286,19 @@ export const HomePage: React.FC<HomePageProps> = ({
           {isLoadingFacilities ? (
             <div
               data-testid="homepage-sports-loading"
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
             >
               {[1, 2, 3].map((idx) => (
                 <div
                   key={idx}
-                  className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 animate-pulse"
+                  className="bg-white rounded-2xl border border-slate-200 overflow-hidden animate-pulse"
                 >
-                  <div className="h-4 w-24 bg-slate-200 rounded" />
-                  <div className="h-6 w-40 bg-slate-200 rounded" />
-                  <div className="h-10 w-full bg-slate-100 rounded" />
+                  <div className="aspect-[4/3] bg-slate-200" />
+                  <div className="p-6 space-y-3">
+                    <div className="h-3.5 w-28 bg-slate-200 rounded" />
+                    <div className="h-6 w-40 bg-slate-200 rounded" />
+                    <div className="h-10 w-full bg-slate-100 rounded" />
+                  </div>
                 </div>
               ))}
             </div>
@@ -289,7 +307,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               data-testid="homepage-sports-empty"
               className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-xl mx-auto space-y-4"
             >
-              <h3 className="text-lg font-bold text-slate-900">
+              <h3 className="text-lg font-bold text-[#101828]">
                 No public sports inventory currently listed
               </h3>
               <p className="text-sm text-slate-600">
@@ -297,8 +315,8 @@ export const HomePage: React.FC<HomePageProps> = ({
               </p>
               <button
                 type="button"
-                onClick={handleGetStarted}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                onClick={handleFindCourt}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
               >
                 <span>Open Booking Workflow</span>
                 <ArrowRight className="w-4 h-4" />
@@ -307,63 +325,88 @@ export const HomePage: React.FC<HomePageProps> = ({
           ) : (
             <div
               data-testid="homepage-available-sports-grid"
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
             >
-              {availableSports.map((sport) => (
-                <button
-                  key={sport.id}
-                  type="button"
-                  data-testid={`homepage-sport-card-${sport.id}`}
-                  onClick={() => handleSelectSportCard(sport.name)}
-                  className="text-left bg-white rounded-2xl border border-slate-200 hover:border-blue-400 p-6 transition-colors flex flex-col justify-between gap-5 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-                >
-                  <div className="space-y-2.5">
-                    <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5 tabular-nums">
-                      <span>
-                        {sport.count} {sport.count === 1 ? 'court' : 'courts'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {sport.venueCount} {sport.venueCount === 1 ? 'venue' : 'venues'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{sport.standardDurationMinutes} min base</span>
+              {availableSports.map((sport) => {
+                const imgFailed = Boolean(failedSportIds[sport.id]);
+                return (
+                  <button
+                    key={sport.id}
+                    type="button"
+                    data-testid={`homepage-sport-card-${sport.id}`}
+                    onClick={() => handleSelectSportCard(sport.name)}
+                    className="text-left bg-white rounded-2xl border border-slate-200 hover:border-[#155DFB] overflow-hidden transition-colors flex flex-col justify-between group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155DFB]"
+                  >
+                    <div>
+                      <div className="aspect-[4/3] w-full overflow-hidden bg-slate-900 relative">
+                        {!imgFailed ? (
+                          <img
+                            src={sport.bannerUrl}
+                            alt={`${sport.name} court surface available to book on LockaCourt`}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedSportIds((prev) => ({ ...prev, [sport.id]: true }))
+                            }
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-[#101828] to-slate-800 flex items-center justify-center p-6 text-white font-bold text-lg">
+                            {sport.name}
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#101828]/60 via-transparent to-transparent" />
+                      </div>
+
+                      <div className="p-6 space-y-2.5">
+                        <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5 tabular-nums">
+                          <span>
+                            {sport.count} {sport.count === 1 ? 'court' : 'courts'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {sport.venueCount} {sport.venueCount === 1 ? 'venue' : 'venues'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{sport.standardDurationMinutes} min base</span>
+                        </div>
+
+                        <h3 className="text-xl font-extrabold text-[#101828] group-hover:text-[#155DFB] transition-colors">
+                          {sport.name}
+                        </h3>
+
+                        <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
+                          {sport.tagline}
+                        </p>
+                      </div>
                     </div>
 
-                    <h3 className="text-xl font-extrabold text-slate-900 group-hover:text-blue-700 transition-colors">
-                      {sport.name}
-                    </h3>
-
-                    <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
-                      {sport.tagline}
-                    </p>
-                  </div>
-
-                  <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-bold">
-                    <span className="text-slate-500 font-medium truncate max-w-[180px]">
-                      {sport.surface}
-                    </span>
-                    <span className="text-blue-600 group-hover:text-blue-700 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-                      <span>Browse venues</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </span>
-                  </div>
-                </button>
-              ))}
+                    <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between text-xs font-bold">
+                      <span className="text-slate-500 font-medium truncate max-w-[180px]">
+                        {sport.surface}
+                      </span>
+                      <span className="text-[#155DFB] group-hover:text-[#104ad6] inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                        <span>Browse venues</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
       </section>
 
       {/* 3. How It Works Section */}
-      <section className="py-16 sm:py-20 bg-white border-b border-slate-200/80">
+      <section className="py-16 sm:py-22 bg-white border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-          <div className="space-y-2 max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+          <div className="space-y-2.5 max-w-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               How It Works
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 text-balance">
-              From open search to confirmed court time in three steps
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+              From venue discovery to confirmed court time in three steps
             </h2>
           </div>
 
@@ -373,10 +416,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                 key={step.num}
                 className="pt-6 border-t border-slate-200 space-y-2.5"
               >
-                <span className="block text-sm font-mono font-bold text-blue-700 tabular-nums">
+                <span className="block text-sm font-mono font-bold text-[#155DFB] tabular-nums">
                   {step.num}
                 </span>
-                <h3 className="text-lg font-extrabold text-slate-900">
+                <h3 className="text-lg font-extrabold text-[#101828]">
                   {step.title}
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
@@ -388,35 +431,35 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 4. Customer Benefits Section */}
-      <section className="py-16 sm:py-20 bg-slate-50 border-b border-slate-200/80">
+      {/* 4. Customer Benefits Bento Section */}
+      <section className="py-16 sm:py-22 bg-[#F5F7FA] border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-          <div className="space-y-2 max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+          <div className="space-y-2.5 max-w-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Built for Players
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 text-balance">
-              Clear scheduling without unnecessary steps
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+              Simple scheduling built around how you play
             </h2>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {benefits.map((benefit, index) => {
+            {benefits.map((benefit) => {
               const Icon = benefit.icon;
               return (
                 <div
                   key={benefit.title}
-                  className={`bg-white rounded-2xl border border-slate-200 p-6 space-y-3 ${
-                    index === 0 ? 'lg:col-span-2' : ''
+                  className={`bg-white rounded-2xl border border-slate-200 p-6 sm:p-7 space-y-3 ${
+                    benefit.spanTwo ? 'lg:col-span-2' : ''
                   }`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#155DFB] flex items-center justify-center">
                     <Icon className="w-5 h-5" />
                   </div>
-                  <h3 className="text-base font-extrabold text-slate-900">
+                  <h3 className="text-base font-extrabold text-[#101828]">
                     {benefit.title}
                   </h3>
-                  <p className="text-sm text-slate-600 leading-relaxed">
+                  <p className="text-sm text-slate-600 leading-relaxed max-w-xl">
                     {benefit.description}
                   </p>
                 </div>
@@ -426,14 +469,14 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 5. Court Owner Section */}
-      <section id="for-owners" className="py-16 sm:py-20 bg-white">
+      {/* 5. Business Teaser Section */}
+      <section id="for-owners" className="py-16 sm:py-22 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="rounded-2xl border border-slate-200 bg-slate-900 text-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-            <div className="lg:col-span-7 p-8 sm:p-12 flex flex-col justify-center space-y-6">
+          <div className="rounded-2xl border border-slate-200 bg-[#101828] text-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+            <div className="lg:col-span-7 p-8 sm:p-12 lg:p-14 flex flex-col justify-center space-y-6">
               <div className="space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">
-                  For Court Owners · Operated by{' '}
+                  LockaCourt for Business · Operated by{' '}
                   <a
                     href="https://aratreserve.com"
                     target="_blank"
@@ -444,32 +487,33 @@ export const HomePage: React.FC<HomePageProps> = ({
                   </a>
                 </p>
                 <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white text-balance">
-                  Own a Sports Facility?
+                  Your Courts Deserve Smarter Management.
                 </h2>
                 <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-                  Simplify your reservations, manage your courts and grow your business with LockaCourt.
+                  Centralize your court schedules, replace manual Messenger booking threads with real-time availability, and coordinate your venue staff from one portal.
                 </p>
               </div>
 
               <div className="pt-1">
                 <button
                   type="button"
-                  data-testid="become-partner-cta"
-                  onClick={handlePartnerCta}
-                  className="min-h-[48px] px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  data-testid="explore-business-cta"
+                  onClick={handleExploreBusiness}
+                  className="min-h-[48px] px-6 py-3 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Building2 className="w-4 h-4" />
-                  <span>Become a LockaCourt Partner</span>
+                  <span>Explore LockaCourt for Business</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div className="lg:col-span-5 relative min-h-[240px] lg:min-h-[320px] bg-slate-800">
+            <div className="lg:col-span-5 relative min-h-[260px] lg:min-h-[340px] bg-slate-800">
               {!ownerImageError ? (
                 <img
-                  src="/images/owner_facility_showcase_1795779882897.jpg"
-                  alt="Indoor multi-court badminton and sports facility managed with LockaCourt"
+                  src="/images/partners_facility_command_1795782137229.jpg"
+                  alt="Modern multi-court indoor sports arena managed with LockaCourt for Business"
+                  loading="lazy"
                   referrerPolicy="no-referrer"
                   onError={() => setOwnerImageError(true)}
                   className="w-full h-full object-cover"
@@ -477,7 +521,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center text-slate-300">
                   <Building2 className="w-10 h-10 text-blue-400 mb-3" />
-                  <p className="text-sm font-bold text-white">LockaCourt Partner Portal</p>
+                  <p className="text-sm font-bold text-white">LockaCourt for Business</p>
                   <p className="text-xs text-slate-400 mt-1">
                     Facility onboarding, court schedules, and staff management.
                   </p>

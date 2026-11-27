@@ -21,7 +21,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'Activity',
     standardDurationMinutes: 60,
     popularSurfaces: ['Cushioned Acrylic', 'Pro Modular Tiles', 'Indoor Hardwood'],
-    bannerUrl: 'https://images.unsplash.com/photo-1599474924187-334a4ae5bd3c?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_pickleball_card_1795782137680.jpg',
   },
   {
     id: 'badminton',
@@ -30,7 +30,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'Zap',
     standardDurationMinutes: 60,
     popularSurfaces: ['BWF Standard Green Mat', 'Indoor Hardwood', 'PVC Cushion'],
-    bannerUrl: 'https://images.unsplash.com/photo-1626224583764-f87db24ac4ea?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_badminton_card_1795782137580.jpg',
   },
   {
     id: 'tennis',
@@ -39,7 +39,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'Trophy',
     standardDurationMinutes: 60,
     popularSurfaces: ['DecoTurf Hard Court', 'Red Clay', 'Synthetic Grass'],
-    bannerUrl: 'https://images.unsplash.com/photo-1595435934249-5df7ed86e1c0?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_tennis_arena_card_1795782137976.jpg',
   },
   {
     id: 'padel',
@@ -48,7 +48,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'Layers',
     standardDurationMinutes: 60,
     popularSurfaces: ['Monofilament Synthetic Turf', 'Sand-Dressed Turf'],
-    bannerUrl: 'https://images.unsplash.com/photo-1554068865-24cecd4e34b8?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_tennis_arena_card_1795782137976.jpg',
   },
   {
     id: 'basketball',
@@ -57,7 +57,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'CircleDot',
     standardDurationMinutes: 60,
     popularSurfaces: ['Maple Hardwood', 'High-Impact Polypropylene', 'Asphalt Hardcourt'],
-    bannerUrl: 'https://images.unsplash.com/photo-1546519638-68e109498ffc?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_indoor_court_card_1795782138574.jpg',
   },
   {
     id: 'volleyball',
@@ -66,7 +66,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'Flame',
     standardDurationMinutes: 60,
     popularSurfaces: ['Teraflex Sport Floor', 'Indoor Hardwood', 'Sand'],
-    bannerUrl: 'https://images.unsplash.com/photo-1612872087720-bb876e2e67d1?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_indoor_court_card_1795782138574.jpg',
   },
   {
     id: 'squash',
@@ -75,7 +75,7 @@ export const SPORTS_REGISTRY: SportDefinition[] = [
     iconName: 'Box',
     standardDurationMinutes: 45,
     popularSurfaces: ['Parquet Hardwood Floor', 'Plaster Backwall'],
-    bannerUrl: 'https://images.unsplash.com/photo-1587280501635-68a0e82cd5ff?auto=format&fit=crop&w=800&q=80',
+    bannerUrl: '/images/sport_badminton_card_1795782137580.jpg',
   },
 ];
 

@@ -1,10 +1,10 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Menu, X, LogOut, LayoutDashboard } from 'lucide-react';
+import { Menu, X, LogOut, LayoutDashboard, ArrowRight } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 
 interface NavbarProps {
-  currentTab?: 'home' | 'booking' | 'owners' | 'admin' | 'settings';
+  currentTab?: 'home' | 'booking' | 'partners' | 'admin' | 'settings';
   setCurrentTab?: (tab: 'home' | 'booking' | 'admin' | 'settings') => void;
   activeReservationsCount?: number;
   facilityName?: string;
@@ -21,15 +21,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const { user, isDemoSession, demoProfile, staffData, onboardingState, signOut } = useSupabaseAuth();
 
-  const currentTab = propCurrentTab || (
-    location.pathname.startsWith('/book')
+  const currentTab =
+    propCurrentTab ||
+    (location.pathname.startsWith('/book') || location.pathname === '/directory'
       ? 'booking'
+      : location.pathname.startsWith('/partners')
+      ? 'partners'
       : location.pathname.startsWith('/admin')
       ? 'admin'
       : location.pathname.startsWith('/settings')
       ? 'settings'
-      : 'home'
-  );
+      : 'home');
 
   const isAuthenticated = Boolean(user || isDemoSession);
   const isNeedsOnboarding = Boolean(user && onboardingState === 'needs_onboarding');
@@ -37,9 +39,11 @@ export const Navbar: React.FC<NavbarProps> = ({
     ? 'Setup Portal'
     : staffData?.activeOrganization?.name || demoProfile?.orgName || user?.email;
 
-  const handleNav = (tab: 'home' | 'booking' | 'owners' | 'admin' | 'settings') => {
+  const isPartnerLanding = currentTab === 'partners';
+
+  const handleNav = (tab: 'home' | 'booking' | 'partners' | 'admin' | 'settings') => {
     setMobileMenuOpen(false);
-    if (setCurrentTab && tab !== 'owners') {
+    if (setCurrentTab && tab !== 'partners') {
       setCurrentTab(tab);
     }
 
@@ -49,15 +53,9 @@ export const Navbar: React.FC<NavbarProps> = ({
     } else if (tab === 'booking') {
       navigate('/book/sport');
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else if (tab === 'owners') {
-      if (location.pathname === '/') {
-        const el = document.getElementById('for-owners');
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          return;
-        }
-      }
-      navigate('/#for-owners');
+    } else if (tab === 'partners') {
+      navigate('/partners');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'admin') {
       navigate('/admin');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -67,14 +65,24 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
+  const handlePrimaryHeaderCta = () => {
+    setMobileMenuOpen(false);
+    if (isPartnerLanding) {
+      onOpenAuthModal?.('register');
+      return;
+    }
+    navigate('/book/sport');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
-      {/* AratReserve Parent Attribution Bar */}
-      <div className="bg-slate-900 text-slate-300 text-[11px] py-1 px-4 text-center font-medium">
+      {/* Subtle AratReserve Attribution Bar */}
+      <div className="bg-[#101828] text-slate-300 text-[11px] py-1 px-4 text-center font-medium">
         <span>
-          <strong className="text-white">LockaCourt</strong>
+          <strong className="text-white font-semibold">LockaCourt</strong>
           <span aria-hidden="true" className="mx-1.5 text-slate-500">·</span>
-          Sports Court Booking Platform by{' '}
+          Sports Court Reservation Platform by{' '}
           <a
             href="https://aratreserve.com"
             target="_blank"
@@ -86,24 +94,24 @@ export const Navbar: React.FC<NavbarProps> = ({
         </span>
       </div>
 
-      {/* Clean 3-Zone Top Bar */}
+      {/* Strict 3-Zone Top Bar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-8 h-14">
-          {/* Zone 1: Single-line Brand Wordmark */}
+        <div className="flex items-center justify-between gap-8 h-16">
+          {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleNav('home')}
-            className="flex items-center gap-2.5 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2.5 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155DFB] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-extrabold text-sm tracking-tight group-hover:bg-blue-700 transition-colors">
+            <span className="w-8 h-8 rounded-lg bg-[#155DFB] flex items-center justify-center text-white font-extrabold text-sm tracking-tight group-hover:bg-[#104ad6] transition-colors">
               L
             </span>
-            <span className="font-extrabold text-lg tracking-tight text-slate-900 group-hover:text-blue-600 transition-colors whitespace-nowrap shrink-0">
+            <span className="font-extrabold text-lg tracking-tight text-[#101828] group-hover:text-[#155DFB] transition-colors whitespace-nowrap shrink-0">
               LockaCourt
             </span>
           </button>
 
-          {/* Zone 2: Simplified Public Nav Links */}
+          {/* Zone 2: Clean Single-Line Navigation Links */}
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-7 text-sm font-semibold"
@@ -113,8 +121,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => handleNav('home')}
               className={`py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                 currentTab === 'home'
-                  ? 'text-slate-900 border-blue-600'
-                  : 'text-slate-600 border-transparent hover:text-slate-900 hover:border-slate-300'
+                  ? 'text-[#101828] border-[#155DFB]'
+                  : 'text-slate-600 border-transparent hover:text-[#101828] hover:border-slate-300'
               }`}
             >
               Home
@@ -124,32 +132,45 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => handleNav('booking')}
               className={`py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                 currentTab === 'booking'
-                  ? 'text-blue-700 border-blue-600'
-                  : 'text-slate-600 border-transparent hover:text-slate-900 hover:border-slate-300'
+                  ? 'text-[#155DFB] border-[#155DFB]'
+                  : 'text-slate-600 border-transparent hover:text-[#101828] hover:border-slate-300'
               }`}
             >
               Book a Court
             </button>
             <button
               type="button"
-              onClick={() => handleNav('owners')}
-              className="py-1.5 whitespace-nowrap shrink-0 text-slate-600 border-b-2 border-transparent hover:text-slate-900 hover:border-slate-300 transition-colors cursor-pointer"
+              onClick={() => handleNav('partners')}
+              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                currentTab === 'partners'
+                  ? 'text-[#155DFB] border-[#155DFB]'
+                  : 'text-slate-600 border-transparent hover:text-[#101828] hover:border-slate-300'
+              }`}
             >
-              For Court Owners
+              For Business
             </button>
+            {!isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => onOpenAuthModal?.('signin')}
+                className="py-1.5 whitespace-nowrap shrink-0 text-slate-600 border-b-2 border-transparent hover:text-[#101828] hover:border-slate-300 transition-colors cursor-pointer"
+              >
+                Sign In
+              </button>
+            )}
           </nav>
 
-          {/* Zone 3: Single Right Action (Login OR Authenticated Management Portal) */}
+          {/* Zone 3: Single Primary Action (CTA when public, Portal + Sign out when authenticated) */}
           <div className="hidden md:flex items-center gap-3 shrink-0">
             {isAuthenticated ? (
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleNav('admin')}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     currentTab === 'admin' || currentTab === 'settings'
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white'
+                      ? 'bg-[#101828] text-white'
+                      : 'bg-[#155DFB] hover:bg-[#104ad6] text-white'
                   }`}
                 >
                   <LayoutDashboard className="w-3.5 h-3.5" />
@@ -160,7 +181,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   onClick={() => signOut()}
                   aria-label="Sign out"
                   title="Sign out"
-                  className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="p-2 rounded-xl text-slate-500 hover:text-red-600 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -168,10 +189,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => onOpenAuthModal?.('signin')}
-                className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                data-testid="navbar-primary-cta"
+                onClick={handlePrimaryHeaderCta}
+                className="px-4 py-2 rounded-xl text-sm font-bold text-white bg-[#155DFB] hover:bg-[#104ad6] whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
-                Login
+                <span>{isPartnerLanding ? 'Become a Partner' : 'Find Your Court'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -183,7 +206,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label="Toggle navigation menu"
               aria-expanded={mobileMenuOpen}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
@@ -193,13 +216,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Mobile Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1.5 shadow-lg">
+        <div className="md:hidden border-t border-slate-200 bg-white px-4 py-3.5 space-y-1.5 shadow-lg">
           <button
             type="button"
             onClick={() => handleNav('home')}
-            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm flex items-center ${
+            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center ${
               currentTab === 'home'
-                ? 'bg-slate-100 text-slate-900'
+                ? 'bg-[#F5F7FA] text-[#101828]'
                 : 'text-slate-700 hover:bg-slate-50'
             }`}
           >
@@ -208,9 +231,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => handleNav('booking')}
-            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm flex items-center ${
+            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center ${
               currentTab === 'booking'
-                ? 'bg-blue-50 text-blue-700'
+                ? 'bg-blue-50 text-[#155DFB]'
                 : 'text-slate-700 hover:bg-slate-50'
             }`}
           >
@@ -218,10 +241,14 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => handleNav('owners')}
-            className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm text-slate-700 hover:bg-slate-50 flex items-center"
+            onClick={() => handleNav('partners')}
+            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center ${
+              currentTab === 'partners'
+                ? 'bg-blue-50 text-[#155DFB]'
+                : 'text-slate-700 hover:bg-slate-50'
+            }`}
           >
-            For Court Owners
+            For Business
           </button>
 
           <div className="pt-2 border-t border-slate-100 space-y-1.5">
@@ -230,7 +257,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <button
                   type="button"
                   onClick={() => handleNav('admin')}
-                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm bg-slate-900 text-white flex items-center justify-between"
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm bg-[#101828] text-white flex items-center justify-between"
                 >
                   <span>Management Portal</span>
                   <span className="text-xs text-slate-300 truncate max-w-[130px]">{activeOrgName}</span>
@@ -238,7 +265,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <button
                   type="button"
                   onClick={() => handleNav('settings')}
-                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm text-slate-700 hover:bg-slate-50 flex items-center"
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm text-slate-700 hover:bg-slate-50 flex items-center"
                 >
                   Facility Settings
                 </button>
@@ -248,23 +275,33 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setMobileMenuOpen(false);
                     signOut();
                   }}
-                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign Out</span>
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenAuthModal?.('signin');
-                }}
-                className="w-full min-h-[44px] px-4 py-2.5 rounded-lg font-bold text-sm bg-slate-900 text-white text-center"
-              >
-                Login
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAuthModal?.('signin');
+                  }}
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm text-slate-700 hover:bg-slate-50 flex items-center"
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrimaryHeaderCta}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl font-bold text-sm bg-[#155DFB] text-white text-center flex items-center justify-center gap-2"
+                >
+                  <span>{isPartnerLanding ? 'Become a LockaCourt Partner' : 'Find Your Court'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </>
             )}
           </div>
         </div>

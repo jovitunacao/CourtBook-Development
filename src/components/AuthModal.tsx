@@ -17,6 +17,8 @@ import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 
 export type AuthModalMode = 'signin' | 'register' | 'forgot';
 
+const COMMISSION_AGREEMENT_VERSION = '2026-11-v1';
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -47,6 +49,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState<string>(defaultEmail || '');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
+  const [commissionAccepted, setCommissionAccepted] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -65,6 +68,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setResetSuccessNotice(null);
       setPassword('');
       setConfirmPassword('');
+      setCommissionAccepted(false);
     }
   }, [isOpen, initialMode]);
 
@@ -90,6 +94,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setResetSuccessNotice(null);
     setPassword('');
     setConfirmPassword('');
+    setCommissionAccepted(false);
   };
 
   const handleSignInSubmit = async () => {
@@ -103,7 +108,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     if (!isConfigured) {
-      // Preview mode simulation only when live auth is not configured
       if (email.toLowerCase().includes('badminton') || email.toLowerCase().includes('user_b')) {
         simulateDemoSignIn('user_b');
         setSuccessMsg('Preview session started for Sample Badminton Facility.');
@@ -159,9 +163,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setLocalError('Passwords do not match. Please re-enter your password.');
       return;
     }
+    if (!commissionAccepted) {
+      setLocalError(
+        "Please acknowledge LockaCourt's 5% platform commission before creating your business account."
+      );
+      return;
+    }
 
     setIsSubmitting(true);
-    const result = await signUp(cleanEmail, password);
+    const result = await signUp(cleanEmail, password, {
+      commissionAcceptedAt: new Date().toISOString(),
+      commissionAgreementVersion: COMMISSION_AGREEMENT_VERSION,
+    });
     setIsSubmitting(false);
 
     if (!result.success) {
@@ -177,6 +190,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       );
       setPassword('');
       setConfirmPassword('');
+      setCommissionAccepted(false);
       return;
     }
 
@@ -259,8 +273,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const busy = isLoading || isSubmitting;
   const activeError = localError || authError;
+  const cleanEmailTrimmed = email.trim().toLowerCase();
+  const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmailTrimmed);
   const passwordsMismatch =
     authMode === 'register' && confirmPassword.length > 0 && confirmPassword !== password;
+
+  const isRegisterReady =
+    isConfigured &&
+    isEmailValid &&
+    password.length >= 8 &&
+    confirmPassword === password &&
+    commissionAccepted;
+
+  const isSubmitDisabled =
+    busy ||
+    (authMode === 'register' && !isRegisterReady) ||
+    (authMode === 'forgot' && !isConfigured);
 
   const modalTitle =
     authMode === 'register'
@@ -302,13 +330,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </button>
 
           <div className="flex items-start gap-3.5 pr-8">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shadow-xs shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#155DFB] text-white flex items-center justify-center font-extrabold text-sm shadow-xs shrink-0">
               L
             </div>
             <div>
               <h2
                 id="auth-modal-title"
-                className="text-xl font-extrabold text-slate-900 tracking-tight"
+                className="text-xl font-extrabold text-[#101828] tracking-tight"
               >
                 {modalTitle}
               </h2>
@@ -323,9 +351,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {!isConfigured && (
             <div
               data-testid="preview-mode-notice"
-              className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs flex items-start gap-2.5"
+              className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200 text-slate-700 text-xs flex items-start gap-2.5"
             >
-              <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <Info className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
               <p className="leading-relaxed">
                 You&apos;re currently exploring a preview of LockaCourt. Account registration is not
                 available in this environment.
@@ -445,7 +473,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     setEmail(e.target.value);
                     setLocalError(null);
                   }}
-                  className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-none placeholder:text-slate-400"
+                  className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#155DFB] focus:border-[#155DFB] focus:outline-none placeholder:text-slate-400"
                 />
               </div>
             </div>
@@ -467,7 +495,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleModeSwitch('forgot')}
-                      className="text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                      className="text-xs font-semibold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
                     >
                       Forgot your password?
                     </button>
@@ -489,7 +517,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       setPassword(e.target.value);
                       setLocalError(null);
                     }}
-                    className="w-full pl-9 pr-10 py-2.5 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-none placeholder:text-slate-400"
+                    className="w-full pl-9 pr-10 py-2.5 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#155DFB] focus:border-[#155DFB] focus:outline-none placeholder:text-slate-400"
                   />
                   <button
                     type="button"
@@ -529,7 +557,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className={`w-full pl-9 pr-10 py-2.5 text-sm border rounded-xl focus:ring-2 focus:outline-none placeholder:text-slate-400 ${
                       passwordsMismatch
                         ? 'border-red-300 focus:ring-red-500 focus:border-red-500'
-                        : 'border-slate-200 focus:ring-blue-500 focus:border-blue-500'
+                        : 'border-slate-200 focus:ring-[#155DFB] focus:border-[#155DFB]'
                     }`}
                   />
                   <button
@@ -553,11 +581,74 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
+            {/* Partner Commission Disclosure & Mandatory Acknowledgment (Register Mode Only) */}
+            {authMode === 'register' && (
+              <div
+                data-testid="partner-commission-disclosure"
+                className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[#101828]">
+                    We Earn When You Earn
+                  </h3>
+                  <span className="text-xs font-extrabold text-[#155DFB]">
+                    5% per successful paid booking
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  LockaCourt charges a 5% platform commission on the total amount of each successful paid booking, including court rentals, equipment rentals and booking add-ons. The commission is deducted from the facility owner&apos;s revenue.
+                </p>
+
+                <div className="rounded-lg bg-white border border-slate-200 px-3.5 py-2.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Booking amount</span>
+                    <span className="font-mono tabular-nums font-semibold text-[#101828]">
+                      PHP 350.00
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>LockaCourt commission</span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-700">
+                      PHP 17.50
+                    </span>
+                  </div>
+                  <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between font-bold text-[#101828]">
+                    <span>Your share</span>
+                    <span className="font-mono tabular-nums text-[#155DFB]">
+                      PHP 332.50
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Applicable payment processing fees, payout fees and taxes are excluded from the example.
+                </p>
+
+                <label className="pt-1 flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    id="commission-acknowledgment-checkbox"
+                    data-testid="commission-acknowledgment-checkbox"
+                    type="checkbox"
+                    checked={commissionAccepted}
+                    onChange={(e) => {
+                      setCommissionAccepted(e.target.checked);
+                      setLocalError(null);
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#155DFB] focus:ring-[#155DFB] cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs font-semibold text-[#101828] leading-snug">
+                    I understand and agree to LockaCourt&apos;s 5% platform commission on the total amount of each successful paid booking.
+                  </span>
+                </label>
+              </div>
+            )}
+
             {/* Primary Action Button */}
             <button
               type="submit"
-              disabled={busy || (!isConfigured && authMode !== 'signin')}
-              className="w-full min-h-[44px] py-2.5 px-4 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              disabled={isSubmitDisabled}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-[#155DFB] hover:bg-[#104ad6] active:bg-[#0d3eb8] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               {isSubmitting ? (
                 <>
@@ -584,8 +675,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           {/* Supporting Partner Copy */}
           {authMode === 'register' && (
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 leading-relaxed flex items-start gap-2.5">
-              <Building2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            <div className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200/80 text-xs text-slate-600 leading-relaxed flex items-start gap-2.5">
+              <Building2 className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
               <p>
                 Your first step toward smarter court management. Create your business account to set
                 up your facility, manage reservations and grow your business with LockaCourt.
@@ -636,7 +727,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
               >
                 Already a LockaCourt partner?{' '}
-                <span className="font-bold text-blue-600 hover:text-blue-700">Sign in.</span>
+                <span className="font-bold text-[#155DFB] hover:text-[#104ad6]">Sign in.</span>
               </button>
             )}
 
@@ -646,7 +737,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('register')}
-                  className="font-bold text-blue-600 hover:text-blue-700 cursor-pointer"
+                  className="font-bold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
                 >
                   Become a LockaCourt Partner
                 </button>
@@ -657,7 +748,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleModeSwitch('signin')}
-                className="font-bold text-blue-600 hover:text-blue-700 cursor-pointer"
+                className="font-bold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
               >
                 Back to Sign In
               </button>

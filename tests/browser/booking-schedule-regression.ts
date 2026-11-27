@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,19 @@ const SAVE_SCREENSHOTS = process.env.SAVE_SCREENSHOTS === '1';
 async function loadPlaywright(): Promise<any> {
   const pwPath = '/usr/local/share/bun-global/node_modules/playwright/index.mjs';
   return await import(/* @vite-ignore */ pwPath);
+}
+
+async function getFreePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address() as net.AddressInfo;
+      const port = addr.port;
+      srv.close(() => resolve(port));
+    });
+  });
 }
 
 async function waitForHttpReady(url: string, timeoutMs = 20000): Promise<void> {
@@ -30,9 +44,10 @@ async function waitForHttpReady(url: string, timeoutMs = 20000): Promise<void> {
 }
 
 async function startViteServer(port: number, envOverrides: Record<string, string>): Promise<ChildProcess> {
+  const viteBin = path.resolve(process.cwd(), 'node_modules/vite/bin/vite.js');
   const child = spawn(
-    'npx',
-    ['vite', '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
+    process.execPath,
+    [viteBin, '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
     {
       cwd: process.cwd(),
       env: {
@@ -101,7 +116,7 @@ async function run() {
     // =========================================================================
     // SUITE A: Demo Mode + Asia/Manila Timezone Boundary (Host TZ = America/Los_Angeles)
     // =========================================================================
-    const demoPort = 4178;
+    const demoPort = await getFreePort();
     demoVite = await startViteServer(demoPort, {
       VITE_SUPABASE_URL: '',
       VITE_SUPABASE_PUBLISHABLE_KEY: '',
@@ -417,7 +432,7 @@ async function run() {
     await new Promise<void>((resolve) => mockSupabaseServer!.listen(0, '127.0.0.1', resolve));
     const mockAddr = mockSupabaseServer.address() as { port: number };
     const mockSupabaseUrl = `http://127.0.0.1:${mockAddr.port}`;
-    const livePort = 4179;
+    const livePort = await getFreePort();
     liveVite = await startViteServer(livePort, {
       VITE_SUPABASE_URL: mockSupabaseUrl,
       VITE_SUPABASE_PUBLISHABLE_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.stage421_live_mock_publishable_key',

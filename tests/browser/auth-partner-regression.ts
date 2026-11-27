@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,19 @@ const SAVE_SCREENSHOTS = process.env.SAVE_SCREENSHOTS === '1';
 async function loadPlaywright(): Promise<any> {
   const pwPath = '/usr/local/share/bun-global/node_modules/playwright/index.mjs';
   return await import(/* @vite-ignore */ pwPath);
+}
+
+async function getFreePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address() as net.AddressInfo;
+      const port = addr.port;
+      srv.close(() => resolve(port));
+    });
+  });
 }
 
 async function waitForHttpReady(url: string, timeoutMs = 20000): Promise<void> {
@@ -30,9 +44,10 @@ async function waitForHttpReady(url: string, timeoutMs = 20000): Promise<void> {
 }
 
 async function startViteServer(port: number, envOverrides: Record<string, string>): Promise<ChildProcess> {
+  const viteBin = path.resolve(process.cwd(), 'node_modules/vite/bin/vite.js');
   const child = spawn(
-    'npx',
-    ['vite', '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
+    process.execPath,
+    [viteBin, '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
     {
       cwd: process.cwd(),
       env: {
@@ -85,7 +100,7 @@ function makeFakeJwt(sub: string, email: string): string {
 }
 
 async function run() {
-  console.log('Starting Stage 4.2.3 Partner Registration & Authentication UX Browser Tests...');
+  console.log('Starting Stage 4.2.4 Partner Registration, Commission Disclosure & Auth UX Browser Tests...');
   const { chromium } = await loadPlaywright();
   const browser = await chromium.launch({ headless: true });
 
@@ -97,7 +112,7 @@ async function run() {
     // =========================================================================
     // SUITE 1: Preview Mode (No Supabase Env Vars — matches AI Studio Preview)
     // =========================================================================
-    const previewPort = 4183;
+    const previewPort = await getFreePort();
     previewVite = await startViteServer(previewPort, {
       VITE_SUPABASE_URL: '',
       VITE_SUPABASE_PUBLISHABLE_KEY: '',
@@ -106,7 +121,7 @@ async function run() {
     const previewUrl = `http://127.0.0.1:${previewPort}`;
 
     const desktopCtx = await browser.newContext({
-      viewport: { width: 1280, height: 820 },
+      viewport: { width: 1280, height: 860 },
       timezoneId: 'Asia/Manila',
     });
     const page = await desktopCtx.newPage();
@@ -114,11 +129,11 @@ async function run() {
     const pageErrors: string[] = [];
     page.on('pageerror', (err: Error) => pageErrors.push(err.message));
 
-    await page.goto(`${previewUrl}/`, { waitUntil: 'networkidle' });
-    await page.getByRole('heading', { name: 'Less Waiting. More Playing.' }).waitFor({ timeout: 5000 });
+    await page.goto(`${previewUrl}/partners`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'You Manage the Courts. We Simplify the Bookings.' }).waitFor({ timeout: 5000 });
 
-    // Open Partner Registration Modal
-    await page.getByTestId('become-partner-cta').click();
+    // Open Partner Registration Modal from /partners
+    await page.getByTestId('partners-register-cta').click();
     const dialog = page.getByTestId('auth-modal-dialog');
     await dialog.waitFor({ timeout: 5000 });
 
@@ -127,21 +142,30 @@ async function run() {
     assert.ok(regText.includes('Start growing your sports facility today.'), 'Must display partner subtitle');
     assert.ok(regText.includes('Business Email Address'), 'Must label Business Email Address');
     assert.ok(regText.includes('Create My Business Account'), 'Must display Create My Business Account CTA');
-    assert.ok(
-      regText.includes('Your first step toward smarter court management.'),
-      'Must include partner welcome copy'
-    );
     assert.ok(regText.includes('Already a LockaCourt partner? Sign in.'), 'Must include Sign-In footer link');
     assert.ok(
       regText.includes("You're currently exploring a preview of LockaCourt. Account registration is not available in this environment."),
       'Must display non-technical preview notice'
+    );
+
+    // Stage 4.2.4 Revised Commission Disclosure checks
+    assert.ok(regText.includes('We Earn When You Earn'), 'Must display We Earn When You Earn disclosure');
+    assert.ok(regText.includes('5% per successful paid booking'), 'Must disclose 5% per successful paid booking');
+    assert.ok(regText.includes('PHP 350.00'), 'Must display illustrative booking amount PHP 350.00');
+    assert.ok(regText.includes('PHP 17.50'), 'Must display illustrative commission PHP 17.50');
+    assert.ok(regText.includes('PHP 332.50'), 'Must display illustrative owner share PHP 332.50');
+    assert.ok(
+      regText.includes('I understand and agree to LockaCourt\'s 5% platform commission on the total amount of each successful paid booking.'),
+      'Must display exact commission acknowledgment label'
     );
     assert.ok(
       !/supabase|multi-tenant|rls|offline \/ demo mode|postgres|rpc|edge function/i.test(regText),
       `Preview registration modal leaked technical jargon: ${regText}`
     );
 
-    // Registration CTA must stay disabled in preview mode
+    // Checkbox MUST start unchecked and submit CTA disabled
+    const commissionCheckbox = dialog.getByTestId('commission-acknowledgment-checkbox');
+    assert.equal(await commissionCheckbox.isChecked(), false, 'Commission checkbox must start unchecked');
     assert.equal(
       await dialog.getByRole('button', { name: 'Create My Business Account' }).isDisabled(),
       true,
@@ -162,7 +186,7 @@ async function run() {
     await pwdInput.fill('');
     await confirmInput.fill('');
     await dialog.getByRole('button', { name: 'Hide password' }).click();
-    await saveShot(page, 'stage423-desktop-partner-register.png');
+    await saveShot(page, 'stage424-desktop-partner-register.png');
 
     // Switch to Sign-In via footer link
     await dialog.getByRole('button', { name: /Already a LockaCourt partner\? Sign in\./i }).click();
@@ -172,7 +196,6 @@ async function run() {
     assert.ok(signInText.includes('Forgot your password?'), 'Must display Forgot your password link');
     assert.ok(signInText.includes('Preview Mode Staff Simulator'), 'Preview staff simulator must be labeled clearly');
     assert.ok(!/supabase|rls|offline \/ demo mode/i.test(signInText), 'Sign-In must not expose technical jargon');
-    await saveShot(page, 'stage423-desktop-signin.png');
 
     // Forgot Password view round-trip & Escape key dismissal
     await dialog.getByRole('button', { name: 'Forgot your password?' }).click();
@@ -196,8 +219,8 @@ async function run() {
       timezoneId: 'Asia/Manila',
     });
     const mPage = await mobileCtx.newPage();
-    await mPage.goto(`${previewUrl}/`, { waitUntil: 'networkidle' });
-    await mPage.getByTestId('become-partner-cta').click();
+    await mPage.goto(`${previewUrl}/partners`, { waitUntil: 'networkidle' });
+    await mPage.getByTestId('partners-register-cta').click();
     const mDialog = mPage.getByTestId('auth-modal-dialog');
     await mDialog.waitFor({ timeout: 5000 });
 
@@ -205,7 +228,7 @@ async function run() {
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2
     );
     assert.equal(mobileRegOverflow, false, 'Mobile partner registration modal must have zero horizontal overflow');
-    await saveShot(mPage, 'stage423-mobile-partner-register.png');
+    await saveShot(mPage, 'stage424-mobile-partner-register.png');
 
     await mDialog.getByRole('button', { name: /Already a LockaCourt partner\? Sign in\./i }).click();
     await mDialog.getByRole('heading', { name: 'Welcome Back' }).waitFor({ timeout: 5000 });
@@ -213,7 +236,6 @@ async function run() {
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2
     );
     assert.equal(mobileSignInOverflow, false, 'Mobile sign-in modal must have zero horizontal overflow');
-    await saveShot(mPage, 'stage423-mobile-signin.png');
 
     // Escape closes modal
     await mPage.keyboard.press('Escape');
@@ -222,13 +244,14 @@ async function run() {
 
     await stopChild(previewVite);
     previewVite = null;
-    console.log('  [PASS] Suite 1: Preview Mode Register, Sign-In, Reset, Accessibility & Mobile Screenshots');
+    console.log('  [PASS] Suite 1: Preview Mode Register + Commission Disclosure, Sign-In, Reset, Accessibility & Mobile');
 
     // =========================================================================
-    // SUITE 2: Configured Live Backend Mock (Banner Hidden + Failure/Success UX)
+    // SUITE 2: Configured Live Backend Mock (Checkbox Gate + Signup Metadata + Outage/Success UX)
     // =========================================================================
     let signupMode: 'verify' | 'outage' = 'verify';
     let tokenMode: 'outage' | 'success' = 'outage';
+    let lastSignupBody: any = null;
     const testUserId = '11111111-1111-4111-8111-111111111111';
     const testUserEmail = 'partner@lockacourt-club.ph';
 
@@ -250,19 +273,28 @@ async function run() {
       res.setHeader('Content-Type', 'application/json');
 
       if (urlPath.startsWith('/auth/v1/signup')) {
-        if (signupMode === 'outage') {
-          res.writeHead(503);
-          res.end(JSON.stringify({ error: 'service_unavailable', message: 'Upstream GoTrue connection refused' }));
-          return;
-        }
-        res.writeHead(200);
-        res.end(
-          JSON.stringify({
-            id: testUserId,
-            email: testUserEmail,
-            identities: [{ id: 'id-1', provider: 'email' }],
-          })
-        );
+        let raw = '';
+        req.on('data', (c) => (raw += c));
+        req.on('end', () => {
+          try {
+            lastSignupBody = JSON.parse(raw || '{}');
+          } catch {
+            lastSignupBody = null;
+          }
+          if (signupMode === 'outage') {
+            res.writeHead(503);
+            res.end(JSON.stringify({ error: 'service_unavailable', message: 'Upstream GoTrue connection refused' }));
+            return;
+          }
+          res.writeHead(200);
+          res.end(
+            JSON.stringify({
+              id: testUserId,
+              email: testUserEmail,
+              identities: [{ id: 'id-1', provider: 'email' }],
+            })
+          );
+        });
         return;
       }
 
@@ -297,7 +329,11 @@ async function run() {
         return;
       }
 
-      if (urlPath.startsWith('/rest/v1/organization_members') || urlPath.startsWith('/rest/v1/facilities') || urlPath.startsWith('/rest/v1/courts')) {
+      if (
+        urlPath.startsWith('/rest/v1/organization_members') ||
+        urlPath.startsWith('/rest/v1/facilities') ||
+        urlPath.startsWith('/rest/v1/courts')
+      ) {
         res.writeHead(200);
         res.end(JSON.stringify([]));
         return;
@@ -309,7 +345,7 @@ async function run() {
 
     await new Promise<void>((resolve) => mockAuthServer!.listen(0, '127.0.0.1', resolve));
     const mockPort = (mockAuthServer.address() as any).port;
-    const livePort = 4184;
+    const livePort = await getFreePort();
 
     liveVite = await startViteServer(livePort, {
       VITE_SUPABASE_URL: `http://127.0.0.1:${mockPort}`,
@@ -318,13 +354,13 @@ async function run() {
     const liveUrl = `http://127.0.0.1:${livePort}`;
 
     const liveCtx = await browser.newContext({
-      viewport: { width: 1280, height: 820 },
+      viewport: { width: 1280, height: 860 },
       timezoneId: 'Asia/Manila',
     });
     const livePage = await liveCtx.newPage();
 
-    await livePage.goto(`${liveUrl}/`, { waitUntil: 'networkidle' });
-    await livePage.getByTestId('become-partner-cta').click();
+    await livePage.goto(`${liveUrl}/partners`, { waitUntil: 'networkidle' });
+    await livePage.getByTestId('partners-register-cta').click();
     const liveDialog = livePage.getByTestId('auth-modal-dialog');
     await liveDialog.waitFor({ timeout: 5000 });
 
@@ -332,27 +368,47 @@ async function run() {
     assert.equal(await liveDialog.getByTestId('preview-mode-notice').count(), 0, 'Preview notice must be hidden when live auth is configured');
     assert.equal(await liveDialog.getByTestId('preview-staff-simulator').count(), 0, 'Demo simulator must not render when configured');
     assert.ok(!((await liveDialog.textContent()) || '').includes('Live Connection'), 'Must NOT display connection status pill');
-    assert.equal(
-      await liveDialog.getByRole('button', { name: 'Create My Business Account' }).isDisabled(),
-      false,
-      'Create My Business Account must be enabled when configured'
-    );
 
-    // Case 2A: Registration succeeds -> shows friendly email confirmation banner
+    const submitBtn = liveDialog.getByRole('button', { name: 'Create My Business Account' });
+    const liveCheckbox = liveDialog.getByTestId('commission-acknowledgment-checkbox');
+
+    // Must remain disabled until valid email + password + confirmPassword AND checkbox checked
+    assert.equal(await submitBtn.isDisabled(), true, 'CTA must start disabled before valid form & commission acceptance');
     await liveDialog.locator('#auth-email-input').fill(testUserEmail);
     await liveDialog.locator('#auth-password-input').fill('StrongPartner#2026');
     await liveDialog.locator('#auth-confirm-password-input').fill('StrongPartner#2026');
-    await liveDialog.getByRole('button', { name: 'Create My Business Account' }).click();
+    assert.equal(
+      await submitBtn.isDisabled(),
+      true,
+      'CTA MUST stay disabled even with valid credentials until commission checkbox is checked'
+    );
+
+    await liveCheckbox.check();
+    assert.equal(await liveCheckbox.isChecked(), true);
+    assert.equal(
+      await submitBtn.isDisabled(),
+      false,
+      'CTA must enable once credentials are valid and commission checkbox is checked'
+    );
+
+    // Case 2A: Registration succeeds -> shows friendly email confirmation banner & sends acceptance metadata
+    await submitBtn.click();
     await liveDialog.getByTestId('verification-email-notice').waitFor({ timeout: 5000 });
     const verifyText = (await liveDialog.getByTestId('verification-email-notice').textContent()) || '';
     assert.ok(verifyText.includes('Check Your Email'));
     assert.ok(!/supabase|gotrue/i.test(verifyText));
+    assert.equal(lastSignupBody?.data?.commission_agreement_version, '2026-11-v1');
+    assert.ok(Boolean(lastSignupBody?.data?.commission_agreement_accepted_at), 'Must transmit commission acceptance timestamp');
 
     // Case 2B: Registration outage (503) -> shows friendly unavailable message + Retry button, zero raw error leaks
     signupMode = 'outage';
     await liveDialog.locator('#auth-password-input').fill('StrongPartner#2026');
     await liveDialog.locator('#auth-confirm-password-input').fill('StrongPartner#2026');
-    await liveDialog.getByRole('button', { name: 'Create My Business Account' }).click();
+    // Checkbox stays checked or re-check if needed
+    if (!(await liveCheckbox.isChecked())) {
+      await liveCheckbox.check();
+    }
+    await submitBtn.click();
     const regErr = liveDialog.getByTestId('auth-error-banner');
     await regErr.waitFor({ timeout: 5000 });
     const regErrText = (await regErr.textContent()) || '';
@@ -399,8 +455,8 @@ async function run() {
     );
 
     await liveCtx.close();
-    console.log('  [PASS] Suite 2: Configured Live Backend UX (Banner Hidden, Friendly Errors, Password Reset, Onboarding)');
-    console.log('\nALL STAGE 4.2.3 PARTNER AUTHENTICATION UX BROWSER TESTS PASSED!');
+    console.log('  [PASS] Suite 2: Configured Live Backend UX (Checkbox Gate, Acceptance Metadata, Friendly Errors, Onboarding)');
+    console.log('\nALL STAGE 4.2.4 PARTNER REGISTRATION & COMMISSION DISCLOSURE BROWSER TESTS PASSED!');
   } finally {
     await stopChild(previewVite);
     await stopChild(liveVite);
@@ -412,6 +468,6 @@ async function run() {
 }
 
 run().catch((err) => {
-  console.error('Stage 4.2.3 auth browser test failed:', err);
+  console.error('Stage 4.2.4 auth browser test failed:', err);
   process.exit(1);
 });
