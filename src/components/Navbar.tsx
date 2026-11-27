@@ -1,29 +1,26 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Calendar, Shield, Dumbbell, Menu, X, CheckCircle2, SlidersHorizontal, LogIn, LogOut, User } from 'lucide-react';
+import { Menu, X, LogOut, LayoutDashboard } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 
 interface NavbarProps {
-  currentTab?: 'home' | 'booking' | 'admin' | 'settings';
+  currentTab?: 'home' | 'booking' | 'owners' | 'admin' | 'settings';
   setCurrentTab?: (tab: 'home' | 'booking' | 'admin' | 'settings') => void;
-  activeReservationsCount: number;
+  activeReservationsCount?: number;
   facilityName?: string;
-  onOpenAuthModal?: () => void;
+  onOpenAuthModal?: (mode?: 'signin' | 'register') => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentTab: propCurrentTab,
   setCurrentTab,
-  activeReservationsCount,
-  facilityName = 'LockaCourt',
   onOpenAuthModal,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const { isConfigured, user, isDemoSession, demoProfile, staffData, onboardingState, signOut } = useSupabaseAuth();
+  const { user, isDemoSession, demoProfile, staffData, onboardingState, signOut } = useSupabaseAuth();
 
-  // Derive active tab from URL path
   const currentTab = propCurrentTab || (
     location.pathname.startsWith('/book')
       ? 'booking'
@@ -37,33 +34,47 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isAuthenticated = Boolean(user || isDemoSession);
   const isNeedsOnboarding = Boolean(user && onboardingState === 'needs_onboarding');
   const activeOrgName = isNeedsOnboarding
-    ? 'Setup Needed'
-    : staffData?.activeOrganization?.name || demoProfile?.orgName;
-  const staffRole = isNeedsOnboarding
-    ? 'Owner (Setup Needed)'
-    : staffData?.activeRole || demoProfile?.role;
-  const staffEmail = user?.email || demoProfile?.email;
+    ? 'Setup Portal'
+    : staffData?.activeOrganization?.name || demoProfile?.orgName || user?.email;
 
-  const handleNav = (tab: 'home' | 'booking' | 'admin' | 'settings') => {
-    if (setCurrentTab) {
+  const handleNav = (tab: 'home' | 'booking' | 'owners' | 'admin' | 'settings') => {
+    setMobileMenuOpen(false);
+    if (setCurrentTab && tab !== 'owners') {
       setCurrentTab(tab);
     }
-    setMobileMenuOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    if (tab === 'home') navigate('/');
-    else if (tab === 'booking') navigate('/book/sport');
-    else if (tab === 'admin') navigate('/admin');
-    else if (tab === 'settings') navigate('/settings');
+    if (tab === 'home') {
+      navigate('/');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'booking') {
+      navigate('/book/sport');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'owners') {
+      if (location.pathname === '/') {
+        const el = document.getElementById('for-owners');
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
+      navigate('/#for-owners');
+    } else if (tab === 'admin') {
+      navigate('/admin');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'settings') {
+      navigate('/settings');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs">
-      {/* AratReserve Parent Attribution Banner */}
-      <div className="bg-slate-900 text-slate-300 text-xs py-1.5 px-4 text-center font-medium flex items-center justify-center gap-2">
-        <span className="inline-block w-2 h-2 rounded-full bg-blue-400"></span>
+    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
+      {/* AratReserve Parent Attribution Bar */}
+      <div className="bg-slate-900 text-slate-300 text-[11px] py-1 px-4 text-center font-medium">
         <span>
-          <strong className="text-white">LockaCourt</strong> &bull; Sports Court Booking Platform by{' '}
+          <strong className="text-white">LockaCourt</strong>
+          <span aria-hidden="true" className="mx-1.5 text-slate-500">·</span>
+          Sports Court Booking Platform by{' '}
           <a
             href="https://aratreserve.com"
             target="_blank"
@@ -75,235 +86,186 @@ export const Navbar: React.FC<NavbarProps> = ({
         </span>
       </div>
 
+      {/* Clean 3-Zone Top Bar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16">
-          {/* Logo */}
+        <div className="flex items-center justify-between gap-8 h-14">
+          {/* Zone 1: Single-line Brand Wordmark */}
           <button
+            type="button"
             onClick={() => handleNav('home')}
-            className="flex items-center gap-3 text-left group focus:outline-none cursor-pointer"
+            className="flex items-center gap-2.5 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-500/20 group-hover:bg-blue-700 transition-colors">
-              <Dumbbell className="w-5 h-5 -rotate-45" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-xl tracking-tight text-slate-900 group-hover:text-blue-600 transition-colors">
-                  LockaCourt
-                </span>
-                {!isConfigured && (
-                  <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full border border-amber-200">
-                    Demo
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-600 hidden sm:block -mt-0.5 truncate max-w-[180px]">
-                {facilityName}
-              </p>
-            </div>
+            <span className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-extrabold text-sm tracking-tight group-hover:bg-blue-700 transition-colors">
+              L
+            </span>
+            <span className="font-extrabold text-lg tracking-tight text-slate-900 group-hover:text-blue-600 transition-colors whitespace-nowrap shrink-0">
+              LockaCourt
+            </span>
           </button>
 
-          {/* Desktop Navigation */}
-          <nav className="hidden md:flex items-center gap-1 sm:gap-2">
+          {/* Zone 2: Simplified Public Nav Links */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-7 text-sm font-semibold"
+          >
             <button
+              type="button"
               onClick={() => handleNav('home')}
-              className={`px-3.5 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
+              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                 currentTab === 'home'
-                  ? 'bg-slate-100 text-slate-900'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  ? 'text-slate-900 border-blue-600'
+                  : 'text-slate-600 border-transparent hover:text-slate-900 hover:border-slate-300'
               }`}
             >
               Home
             </button>
             <button
+              type="button"
               onClick={() => handleNav('booking')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
+              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                 currentTab === 'booking'
-                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  ? 'text-blue-700 border-blue-600'
+                  : 'text-slate-600 border-transparent hover:text-slate-900 hover:border-slate-300'
               }`}
             >
-              <Calendar className="w-4 h-4 text-blue-600" />
-              <span>Book a Court</span>
+              Book a Court
             </button>
             <button
-              onClick={() => handleNav('admin')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                currentTab === 'admin'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
+              type="button"
+              onClick={() => handleNav('owners')}
+              className="py-1.5 whitespace-nowrap shrink-0 text-slate-600 border-b-2 border-transparent hover:text-slate-900 hover:border-slate-300 transition-colors cursor-pointer"
             >
-              <Shield className="w-4 h-4 text-blue-400" />
-              <span>Owner Admin</span>
-              {activeReservationsCount > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 text-xs font-bold rounded-full bg-blue-500 text-white">
-                  {activeReservationsCount}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={() => handleNav('settings')}
-              title="Facility Settings & Court Management"
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                currentTab === 'settings'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <SlidersHorizontal className="w-4 h-4 text-slate-500 group-hover:text-slate-700" />
-              <span>Facility Settings</span>
+              For Court Owners
             </button>
           </nav>
 
-          {/* CTA & Staff Auth Right */}
-          <div className="hidden md:flex items-center gap-2.5">
+          {/* Zone 3: Single Right Action (Login OR Authenticated Management Portal) */}
+          <div className="hidden md:flex items-center gap-3 shrink-0">
             {isAuthenticated ? (
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-2.5 py-1.5 text-xs shadow-xs">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <div className="flex flex-col text-left">
-                    <span className="font-bold text-slate-900 leading-tight truncate max-w-[140px]">
-                      {activeOrgName || staffEmail}
-                    </span>
-                    <span className="text-[10px] text-blue-700 font-semibold uppercase leading-none">
-                      {staffRole} &bull; {isConfigured ? 'Supabase' : 'Demo'}
-                    </span>
-                  </div>
-                </div>
+              <div className="flex items-center gap-2">
                 <button
-                  onClick={() => signOut()}
-                  title="Sign out of staff account"
-                  className="ml-1 p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-slate-200/60 transition-colors cursor-pointer"
+                  type="button"
+                  onClick={() => handleNav('admin')}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    currentTab === 'admin' || currentTab === 'settings'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-blue-600 hover:bg-blue-700 text-white'
+                  }`}
                 >
-                  <LogOut className="w-3.5 h-3.5" />
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  <span className="max-w-[140px] truncate">{activeOrgName || 'Management Portal'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => signOut()}
+                  aria-label="Sign out"
+                  title="Sign out"
+                  className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
                 </button>
               </div>
             ) : (
               <button
-                onClick={() => onOpenAuthModal && onOpenAuthModal()}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 transition-all cursor-pointer"
+                type="button"
+                onClick={() => onOpenAuthModal?.('signin')}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
-                <LogIn className="w-3.5 h-3.5 text-blue-600" />
-                <span>Staff Login</span>
+                Login
               </button>
             )}
-
-            <button
-              onClick={() => handleNav('booking')}
-              className="bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-bold px-4 py-2 rounded-xl transition-all shadow-sm hover:shadow-blue-500/25 flex items-center gap-1.5 cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Instant Reserve</span>
-            </button>
           </div>
 
-          {/* Mobile Menu Button */}
-          <div className="md:hidden flex items-center gap-2">
+          {/* Mobile Menu Toggle */}
+          <div className="md:hidden flex items-center">
             <button
+              type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label="Toggle navigation menu"
-              className="p-2 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors"
+              aria-expanded={mobileMenuOpen}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
             >
-              {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
       </div>
 
-      {/* Mobile Menu Drawer */}
+      {/* Mobile Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-slate-200 bg-white px-4 pt-3 pb-5 space-y-2 shadow-lg">
-          {/* Mobile Staff Status */}
-          <div className="pb-2 border-b border-slate-100">
-            {isAuthenticated ? (
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">{activeOrgName || staffEmail}</div>
-                    <div className="text-[10px] text-blue-600 font-semibold uppercase">{staffRole} &bull; {isConfigured ? 'Supabase Live' : 'Demo Mode'}</div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => signOut()}
-                  className="px-2 py-1 text-xs text-red-600 font-semibold hover:bg-red-50 rounded"
-                >
-                  Sign Out
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  if (onOpenAuthModal) onOpenAuthModal();
-                }}
-                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200"
-              >
-                <LogIn className="w-3.5 h-3.5 text-blue-600" />
-                <span>Staff Sign-In (Supabase Auth)</span>
-              </button>
-            )}
-          </div>
+        <div className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1.5 shadow-lg">
           <button
+            type="button"
             onClick={() => handleNav('home')}
-            className={`w-full text-left px-4 py-2.5 rounded-xl font-semibold text-sm ${
+            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm flex items-center ${
               currentTab === 'home'
                 ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-600 hover:bg-slate-50'
+                : 'text-slate-700 hover:bg-slate-50'
             }`}
           >
             Home
           </button>
           <button
+            type="button"
             onClick={() => handleNav('booking')}
-            className={`w-full text-left px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center justify-between ${
+            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm flex items-center ${
               currentTab === 'booking'
-                ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                : 'text-slate-600 hover:bg-slate-50'
+                ? 'bg-blue-50 text-blue-700'
+                : 'text-slate-700 hover:bg-slate-50'
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-blue-600" />
-              Book a Court
-            </span>
+            Book a Court
           </button>
           <button
-            onClick={() => handleNav('admin')}
-            className={`w-full text-left px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center justify-between ${
-              currentTab === 'admin'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:bg-slate-50'
-            }`}
+            type="button"
+            onClick={() => handleNav('owners')}
+            className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm text-slate-700 hover:bg-slate-50 flex items-center"
           >
-            <span className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-blue-400" />
-              Owner Admin (Reservations)
-            </span>
-            {activeReservationsCount > 0 && (
-              <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-blue-500 text-white">
-                {activeReservationsCount} active
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => handleNav('settings')}
-            className={`w-full text-left px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 ${
-              currentTab === 'settings'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4 text-blue-400" />
-            <span>Facility Settings (Courts & Rates)</span>
+            For Court Owners
           </button>
 
-          <div className="pt-2">
-            <button
-              onClick={() => handleNav('booking')}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white text-center py-2.5 rounded-xl font-bold text-sm shadow-sm"
-            >
-              Book a Court Now
-            </button>
+          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            {isAuthenticated ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleNav('admin')}
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm bg-slate-900 text-white flex items-center justify-between"
+                >
+                  <span>Management Portal</span>
+                  <span className="text-xs text-slate-300 truncate max-w-[130px]">{activeOrgName}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNav('settings')}
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm text-slate-700 hover:bg-slate-50 flex items-center"
+                >
+                  Facility Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    signOut();
+                  }}
+                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg font-semibold text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Sign Out</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenAuthModal?.('signin');
+                }}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-lg font-bold text-sm bg-slate-900 text-white text-center"
+              >
+                Login
+              </button>
+            )}
           </div>
         </div>
       )}

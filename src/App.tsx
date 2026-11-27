@@ -8,12 +8,9 @@ import {
   useLocation,
 } from 'react-router-dom';
 import {
-  Building,
-  Shield,
   AlertCircle,
   RefreshCw,
   LogOut,
-  ArrowRight,
   Loader2,
 } from 'lucide-react';
 import { Navbar } from './components/Navbar';
@@ -22,8 +19,10 @@ import { HomePage } from './components/HomePage';
 import { VenueDirectory } from './components/VenueDirectory';
 import { AdminPage } from './components/AdminPage';
 import { FacilitySettingsPage } from './components/FacilitySettingsPage';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, AuthModalMode } from './components/AuthModal';
+import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { OwnerOnboardingWizard } from './components/OwnerOnboardingWizard';
+import { ProtectedManagementGate, ManagementPortalNav } from './components/ManagementPortalShell';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
 import {
   getStoredReservations,
@@ -54,12 +53,13 @@ function LockaCourtMainContent() {
   const [facilitySettings, setFacilitySettings] = useState<FacilitySettings>(DEFAULT_FACILITY_SETTINGS);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin');
 
   const {
     isConfigured,
     user,
+    isDemoSession,
     onboardingState,
-    membershipLookupError,
     refreshStaffData,
     signOut,
     mappedFacilitySettings,
@@ -69,24 +69,20 @@ function LockaCourtMainContent() {
     publicFacilitiesError,
     refreshPublicFacilities,
     directoryCourts,
-    activePublicFacility,
     setActivePublicFacilityId,
   } = useSupabaseAuth();
 
-  const { setSelectedFacilityId, setSelectedCourtId } = useCustomerBooking();
+  const { setSelectedFacilityId } = useCustomerBooking();
 
   // Active facility settings for administrative/demo views
   const activeSettings = mappedFacilitySettings || facilitySettings;
   // Active facility settings for public customer views
   const publicActiveSettings = isConfigured ? publicFacilitySettings : facilitySettings;
 
-  // Header display name
-  const displayFacilityName =
-    user && onboardingState === 'needs_onboarding'
-      ? 'LockaCourt Owner Portal'
-      : location.pathname.startsWith('/admin') || location.pathname.startsWith('/settings')
-      ? activeSettings.name
-      : publicActiveSettings?.name || 'LockaCourt Directory';
+  // Authorization check for protected management routes (/admin, /settings):
+  // - Live mode requires an authenticated Supabase session (`user`).
+  // - Offline mode requires either a real `user` or explicit demo staff sign-in (`isDemoSession`).
+  const isAuthorizedForManagement = isConfigured ? Boolean(user) : Boolean(user || isDemoSession);
 
   // Initialize from localStorage
   useEffect(() => {
@@ -96,11 +92,38 @@ function LockaCourtMainContent() {
     setFacilitySettings(loadedSettings);
   }, []);
 
+  // Scroll cleanly to #for-owners when linked from other routes
+  useEffect(() => {
+    if (location.pathname === '/' && location.hash === '#for-owners') {
+      const timer = setTimeout(() => {
+        const el = document.getElementById('for-owners');
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [location.pathname, location.hash]);
+
   const showToast = (message: string) => {
     setToastMessage(message);
     setTimeout(() => {
       setToastMessage((prev) => (prev === message ? null : prev));
     }, 3500);
+  };
+
+  const openAuthModal = (mode: AuthModalMode = 'signin') => {
+    setAuthModalMode(mode);
+    setIsAuthModalOpen(true);
+  };
+
+  const handlePartnerOnboarding = () => {
+    if (isAuthorizedForManagement) {
+      navigate('/admin');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    openAuthModal('register');
   };
 
   const handleCancelReservation = (id: string) => {
@@ -152,13 +175,8 @@ function LockaCourtMainContent() {
     showToast('Facility settings reverted to original defaults.');
   };
 
-  const handleStartBooking = (courtId?: string) => {
-    if (courtId) {
-      setSelectedCourtId(courtId);
-      navigate('/book/schedule');
-    } else {
-      navigate('/book/sport');
-    }
+  const handleStartBooking = () => {
+    navigate('/book/sport');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -176,8 +194,49 @@ function LockaCourtMainContent() {
     (r) => r.status === 'confirmed'
   ).length;
 
-  // Render helper for administrative views when user is authenticated
-  const renderAdministrativeScreen = (tab: 'admin' | 'settings') => {
+  // Render helper for authenticated administrative views (/admin, /settings)
+  const renderProtectedAdministrativeScreen = (tab: 'admin' | 'settings') => {
+    if (!isAuthorizedForManagement) {
+      return (
+        <ProtectedManagementGate
+          targetLabel={tab === 'admin' ? 'Owner & Staff Reservations' : 'Facility Settings'}
+          onOpenSignIn={() => openAuthModal('signin')}
+          onOpenPartnerRegister={() => openAuthModal('register')}
+        />
+      );
+    }
+
+    // Authenticated offline demo staff session (no Supabase Auth `user`)
+    if (!user && isDemoSession) {
+      return (
+        <>
+          <ManagementPortalNav />
+          {tab === 'admin' ? (
+            <AdminPage
+              settings={activeSettings}
+              reservations={reservations}
+              onCancelReservation={handleCancelReservation}
+              onRestoreReservation={handleRestoreReservation}
+              onDeleteReservation={handleDeleteReservation}
+              onResetDemoData={handleResetDemoData}
+              onClearAllData={handleClearAllData}
+              onNavigateToBooking={handleStartBooking}
+              onNavigateToSettings={handleOpenSettings}
+              onOpenAuthModal={() => openAuthModal('signin')}
+            />
+          ) : (
+            <FacilitySettingsPage
+              settings={activeSettings}
+              onSaveSettings={handleSaveFacilitySettings}
+              onResetSettings={handleResetFacilitySettings}
+              onNavigateToBooking={handleStartBooking}
+              onNavigateToReservations={handleOpenAdmin}
+            />
+          )}
+        </>
+      );
+    }
+
     if (onboardingState === 'loading') {
       return (
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-20 flex items-center justify-center">
@@ -186,8 +245,8 @@ function LockaCourtMainContent() {
               <Loader2 className="w-6 h-6 animate-spin" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-base font-bold text-slate-900">Verifying Organization Access...</h3>
-              <p className="text-xs text-slate-500">Checking organization memberships and facility permissions in Supabase...</p>
+              <h3 className="text-base font-bold text-slate-900">Opening Your Portal...</h3>
+              <p className="text-xs text-slate-500">Loading your LockaCourt partner workspace...</p>
             </div>
           </div>
         </div>
@@ -203,18 +262,12 @@ function LockaCourtMainContent() {
                 <AlertCircle className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-lg font-bold text-slate-900">Unable to Verify Organization Workspace</h3>
+                <h3 className="text-lg font-bold text-slate-900">Unable to Load Your Workspace</h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  A database error or incomplete configuration prevented loading your organization's facilities. This query failure is not an empty organization.
+                  We&apos;re having trouble loading your facility details right now. Please try again in a moment.
                 </p>
               </div>
             </div>
-
-            {membershipLookupError && (
-              <div className="p-3.5 rounded-xl bg-red-50/70 border border-red-200 text-xs font-mono text-red-800 break-words">
-                {membershipLookupError}
-              </div>
-            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
               <button
@@ -259,10 +312,7 @@ function LockaCourtMainContent() {
             navigate('/admin');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          onNavigateToBooking={() => {
-            navigate('/book/sport');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
+          onNavigateToBooking={handleStartBooking}
         />
       );
     }
@@ -276,9 +326,9 @@ function LockaCourtMainContent() {
                 <AlertCircle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-900">Incomplete Facility Configuration</h3>
+                <h3 className="text-lg font-bold text-slate-900">Facility Setup Incomplete</h3>
                 <p className="text-xs text-slate-600">
-                  Your organization was found, but active facility settings could not be retrieved from the database.
+                  Your business account was found, but your venue settings could not be loaded right now. Please try again shortly.
                 </p>
               </div>
             </div>
@@ -303,37 +353,32 @@ function LockaCourtMainContent() {
       );
     }
 
-    if (tab === 'admin') {
-      return (
-        <AdminPage
-          settings={mappedFacilitySettings}
-          reservations={reservations}
-          onCancelReservation={handleCancelReservation}
-          onRestoreReservation={handleRestoreReservation}
-          onDeleteReservation={handleDeleteReservation}
-          onResetDemoData={handleResetDemoData}
-          onClearAllData={handleClearAllData}
-          onNavigateToBooking={() => {
-            navigate('/book/sport');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          onNavigateToSettings={handleOpenSettings}
-          onOpenAuthModal={() => setIsAuthModalOpen(true)}
-        />
-      );
-    }
-
     return (
-      <FacilitySettingsPage
-        settings={mappedFacilitySettings}
-        onSaveSettings={handleSaveFacilitySettings}
-        onResetSettings={handleResetFacilitySettings}
-        onNavigateToBooking={() => {
-          navigate('/book/sport');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onNavigateToReservations={handleOpenAdmin}
-      />
+      <>
+        <ManagementPortalNav />
+        {tab === 'admin' ? (
+          <AdminPage
+            settings={mappedFacilitySettings}
+            reservations={reservations}
+            onCancelReservation={handleCancelReservation}
+            onRestoreReservation={handleRestoreReservation}
+            onDeleteReservation={handleDeleteReservation}
+            onResetDemoData={handleResetDemoData}
+            onClearAllData={handleClearAllData}
+            onNavigateToBooking={handleStartBooking}
+            onNavigateToSettings={handleOpenSettings}
+            onOpenAuthModal={() => openAuthModal('signin')}
+          />
+        ) : (
+          <FacilitySettingsPage
+            settings={mappedFacilitySettings}
+            onSaveSettings={handleSaveFacilitySettings}
+            onResetSettings={handleResetFacilitySettings}
+            onNavigateToBooking={handleStartBooking}
+            onNavigateToReservations={handleOpenAdmin}
+          />
+        )}
+      </>
     );
   };
 
@@ -341,56 +386,66 @@ function LockaCourtMainContent() {
     <div className="min-h-screen flex flex-col bg-white text-slate-900 selection:bg-blue-100 selection:text-blue-900">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 animate-bounce duration-300">
+        <div className="fixed bottom-6 right-6 z-50">
           <div className="bg-slate-900 text-white text-xs font-semibold px-4 py-3 rounded-xl shadow-xl border border-slate-700 flex items-center gap-2.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
             <span>{toastMessage}</span>
           </div>
         </div>
       )}
 
-      {/* Staff Sign-In Modal */}
+      {/* Staff & Owner Sign-In / Partner Registration Modal */}
       <AuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
+        initialMode={authModalMode}
+        onAuthSuccess={() => {
+          if (!location.pathname.startsWith('/admin') && !location.pathname.startsWith('/settings')) {
+            navigate('/admin');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }}
       />
 
-      {/* Primary Navigation */}
+      {/* Public Primary Navigation */}
       <Navbar
         activeReservationsCount={activeReservationsCount}
-        facilityName={displayFacilityName}
-        onOpenAuthModal={() => setIsAuthModalOpen(true)}
+        onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)}
       />
 
       {/* Main Routed Content */}
       <main className="flex-1">
         <Routes>
-          {/* Home Route */}
+          {/* Public Customer Homepage */}
           <Route
             path="/"
             element={
-              isConfigured && !activePublicFacility ? (
-                <VenueDirectory
-                  facilities={publicFacilities}
-                  directoryCourts={directoryCourts}
-                  isLoading={publicFacilitiesLoading}
-                  error={publicFacilitiesError}
-                  onSelectFacility={async (facilityId) => {
-                    await setActivePublicFacilityId(facilityId);
-                    setSelectedFacilityId(facilityId);
-                    navigate('/book/schedule');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onRetry={refreshPublicFacilities}
-                />
-              ) : (
-                <HomePage
-                  settings={publicActiveSettings || facilitySettings}
-                  onStartBooking={handleStartBooking}
-                  onOpenAdmin={handleOpenAdmin}
-                  activeReservationsCount={activeReservationsCount}
-                />
-              )
+              <HomePage
+                settings={publicActiveSettings || facilitySettings}
+                onStartBooking={handleStartBooking}
+                onStartPartnerOnboarding={handlePartnerOnboarding}
+                onOpenAdmin={handleOpenAdmin}
+                activeReservationsCount={activeReservationsCount}
+              />
+            }
+          />
+
+          {/* Preserved VenueDirectory component route */}
+          <Route
+            path="/directory"
+            element={
+              <VenueDirectory
+                facilities={publicFacilities.filter((f) => f.is_active !== false && !f.is_demo)}
+                directoryCourts={directoryCourts}
+                isLoading={publicFacilitiesLoading}
+                error={publicFacilitiesError}
+                onSelectFacility={async (facilityId) => {
+                  await setActivePublicFacilityId(facilityId);
+                  setSelectedFacilityId(facilityId);
+                  navigate('/book/schedule');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onRetry={refreshPublicFacilities}
+              />
             }
           />
 
@@ -415,58 +470,22 @@ function LockaCourtMainContent() {
             element={<Navigate to={`/book/payment${location.search}`} replace />}
           />
 
-          {/* Administrative Views */}
+          {/* Password Recovery Route */}
           <Route
-            path="/admin"
-            element={
-              user ? (
-                renderAdministrativeScreen('admin')
-              ) : (
-                <AdminPage
-                  settings={activeSettings}
-                  reservations={reservations}
-                  onCancelReservation={handleCancelReservation}
-                  onRestoreReservation={handleRestoreReservation}
-                  onDeleteReservation={handleDeleteReservation}
-                  onResetDemoData={handleResetDemoData}
-                  onClearAllData={handleClearAllData}
-                  onNavigateToBooking={() => {
-                    navigate('/book/sport');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onNavigateToSettings={handleOpenSettings}
-                  onOpenAuthModal={() => setIsAuthModalOpen(true)}
-                />
-              )
-            }
+            path="/reset-password"
+            element={<ResetPasswordPage onOpenSignIn={() => openAuthModal('signin')} />}
           />
 
-          <Route
-            path="/settings"
-            element={
-              user ? (
-                renderAdministrativeScreen('settings')
-              ) : (
-                <FacilitySettingsPage
-                  settings={activeSettings}
-                  onSaveSettings={handleSaveFacilitySettings}
-                  onResetSettings={handleResetFacilitySettings}
-                  onNavigateToBooking={() => {
-                    navigate('/book/sport');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onNavigateToReservations={handleOpenAdmin}
-                />
-              )
-            }
-          />
+          {/* Protected Management Portal Views */}
+          <Route path="/admin" element={renderProtectedAdministrativeScreen('admin')} />
+          <Route path="/settings" element={renderProtectedAdministrativeScreen('settings')} />
 
           {/* Catch-all redirect to Home */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
 
-      {/* Footer */}
+      {/* Public Footer */}
       <Footer />
     </div>
   );

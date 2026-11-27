@@ -71,6 +71,7 @@ interface SupabaseAuthContextType {
   supabaseReservations: Reservation[];
   isUsingSupabaseData: boolean;
   authError: string | null;
+  isPasswordRecovery: boolean;
   signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   signUp: (
     email: string,
@@ -81,6 +82,9 @@ interface SupabaseAuthContextType {
     needsEmailVerification?: boolean;
     error?: string;
   }>;
+  requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
+  updatePassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
+  clearPasswordRecovery: () => void;
   signOut: () => Promise<void>;
   simulateDemoSignIn: (account: 'user_a' | 'user_b') => void;
   clearAuthError: () => void;
@@ -166,7 +170,7 @@ function mapFacilityToSettings(
 }
 
 export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(isSupabaseConfigured);
   const [onboardingState, setOnboardingState] = useState<OnboardingState>('ready');
   const [membershipLookupError, setMembershipLookupError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -176,6 +180,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [demoProfile, setDemoProfile] = useState<DemoAccountProfile | null>(null);
   const [supabaseReservations, setSupabaseReservations] = useState<Reservation[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
 
   // Public facilities for customers (never auto-selects first facility)
   const PUBLIC_FACILITY_STORAGE_KEY = 'courtbook_selected_public_facility_id';
@@ -204,9 +209,10 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       ]);
 
       if (facRes.error) {
+        console.warn('Could not load public facilities:', facRes.error);
         setPublicFacilities([]);
         setDirectoryCourts([]);
-        setPublicFacilitiesError(facRes.error);
+        setPublicFacilitiesError('We could not load available court venues right now. Please try again shortly.');
         setPublicFacilitiesLoading(false);
         return;
       }
@@ -242,7 +248,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     } catch (err: any) {
       console.warn('Could not load public facilities:', err);
       setPublicFacilities([]);
-      setPublicFacilitiesError(err?.message || 'Failed to load public venues.');
+      setPublicFacilitiesError('We could not load available court venues right now. Please try again shortly.');
     } finally {
       setPublicFacilitiesLoading(false);
     }
@@ -396,8 +402,11 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     // Listen for auth state changes
     if (supabase) {
       const { data: authListener } = supabase.auth.onAuthStateChange(
-        async (_event, newSession) => {
+        async (event, newSession) => {
           if (!isMounted) return;
+          if (event === 'PASSWORD_RECOVERY') {
+            setIsPasswordRecovery(true);
+          }
           setSession(newSession);
           setUser(newSession?.user || null);
 
@@ -425,15 +434,32 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [loadStaffDataForUser]);
 
-  // Real Supabase sign in - strictly uses credentials provided by user
+  const isConnectionOrServiceFailure = (message?: string, status?: number): boolean => {
+    if (status && status >= 500) return true;
+    const msg = (message || '').toLowerCase();
+    return (
+      msg.includes('failed to fetch') ||
+      msg.includes('fetch') ||
+      msg.includes('network') ||
+      msg.includes('timeout') ||
+      msg.includes('timed out') ||
+      msg.includes('unavailable') ||
+      msg.includes('bad gateway') ||
+      msg.includes('gateway') ||
+      msg.includes('internal server error') ||
+      msg.includes('econnrefused') ||
+      msg.includes('service')
+    );
+  };
+
+  // Real Supabase sign in - strictly uses credentials provided by user (never falls back to demo on live error)
   const signIn = async (
     email: string,
     password: string
   ): Promise<{ success: boolean; error?: string }> => {
     setAuthError(null);
     if (!isSupabaseConfigured || !supabase) {
-      const err =
-        'Supabase credentials (VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY) are not configured. Sign-in operates in local demo mode.';
+      const err = 'Sign-in is not available in this preview environment.';
       setAuthError(err);
       return { success: false, error: err };
     }
@@ -446,8 +472,18 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       });
 
       if (error) {
-        setAuthError(error.message);
-        return { success: false, error: error.message };
+        console.warn('Partner sign-in failed:', error.message);
+        const lower = error.message.toLowerCase();
+        let friendlyError = 'Invalid email or password. Please check your details and try again.';
+        if (isConnectionOrServiceFailure(error.message, (error as any).status)) {
+          friendlyError = "We're having trouble connecting right now. Please try again in a moment.";
+        } else if (lower.includes('email not confirmed') || lower.includes('confirm')) {
+          friendlyError = 'Please confirm your email address using the link we sent you before signing in.';
+        } else if (lower.includes('too many') || lower.includes('rate') || (error as any).status === 429) {
+          friendlyError = 'Too many sign-in attempts. Please wait a moment and try again.';
+        }
+        setAuthError(friendlyError);
+        return { success: false, error: friendlyError };
       }
 
       if (data.session && data.user) {
@@ -460,7 +496,8 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
       return { success: true };
     } catch (err: any) {
-      const msg = err.message || 'An unexpected error occurred during sign-in.';
+      console.error('Unexpected sign-in connection error:', err);
+      const msg = "We're having trouble connecting right now. Please try again in a moment.";
       setAuthError(msg);
       return { success: false, error: msg };
     } finally {
@@ -468,7 +505,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
-  // Real Supabase sign up for prospective court owners (Phase 3 Stage 3.2)
+  // Real Supabase sign up for prospective court owners
   const signUp = async (
     email: string,
     password: string
@@ -480,7 +517,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }> => {
     setAuthError(null);
     if (!isSupabaseConfigured || !supabase) {
-      const err = 'Supabase credentials are not configured in this environment.';
+      const err = 'Account registration is not available in this preview environment.';
       setAuthError(err);
       return { success: false, sessionCreated: false, error: err };
     }
@@ -514,13 +551,12 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         error.message.toLowerCase().includes('user already has an account')
       );
 
-      // Supabase GoTrue with user enumeration protection returns data.user with empty identities if already registered
+      // GoTrue with user enumeration protection returns data.user with empty identities if already registered
       const identities = data?.user?.identities;
       const isDuplicateIdentity = identities && identities.length === 0;
 
       if (isDuplicateError || isDuplicateIdentity) {
         // Privacy-preserving: Do not disclose whether this email address is already registered.
-        // Return a generic response indicating a confirmation message is sent if eligible.
         return {
           success: true,
           sessionCreated: false,
@@ -529,8 +565,14 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       if (error) {
-        setAuthError(error.message);
-        return { success: false, sessionCreated: false, error: error.message };
+        console.warn('Partner registration failed:', error.message);
+        const lower = error.message.toLowerCase();
+        const friendlyError =
+          lower.includes('password') && !isConnectionOrServiceFailure(error.message, (error as any).status)
+            ? 'Please choose a stronger password with at least 8 characters.'
+            : 'Account registration is temporarily unavailable. Please try again shortly.';
+        setAuthError(friendlyError);
+        return { success: false, sessionCreated: false, error: friendlyError };
       }
 
       if (data?.session && data.user) {
@@ -544,15 +586,104 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       // No active session: email confirmation required
-      // Crucial: Do NOT start onboarding or set user session until confirmed session exists
       return { success: true, sessionCreated: false, needsEmailVerification: true };
     } catch (err: any) {
-      const msg = err.message || 'An unexpected error occurred during owner registration.';
+      console.error('Unexpected partner registration error:', err);
+      const msg = 'Account registration is temporarily unavailable. Please try again shortly.';
       setAuthError(msg);
       return { success: false, sessionCreated: false, error: msg };
     } finally {
       setIsLoading(false);
     }
+  };
+
+  // Password reset email request
+  const requestPasswordReset = async (
+    email: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    setAuthError(null);
+    if (!isSupabaseConfigured || !supabase) {
+      const err = 'Password recovery is not available in this preview environment.';
+      setAuthError(err);
+      return { success: false, error: err };
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const err = 'Please enter a valid email address.';
+      setAuthError(err);
+      return { success: false, error: err };
+    }
+
+    setIsLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: getAuthEmailRedirectUrl('/reset-password'),
+      });
+
+      if (error) {
+        console.warn('Password reset request notice:', error.message);
+        if (isConnectionOrServiceFailure(error.message, (error as any).status)) {
+          const msg = "We're having trouble connecting right now. Please try again in a moment.";
+          setAuthError(msg);
+          return { success: false, error: msg };
+        }
+        if ((error as any).status === 429 || error.message.toLowerCase().includes('rate')) {
+          const msg = 'Please wait a moment before requesting another reset email.';
+          setAuthError(msg);
+          return { success: false, error: msg };
+        }
+      }
+
+      // Privacy-preserving: always report generic success unless service unavailable or rate limited
+      return { success: true };
+    } catch (err: any) {
+      console.error('Password reset connection error:', err);
+      const msg = "We're having trouble connecting right now. Please try again in a moment.";
+      setAuthError(msg);
+      return { success: false, error: msg };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Complete password update for authenticated recovery session
+  const updatePassword = async (
+    newPassword: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    setAuthError(null);
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Password updates are not available in this preview environment.' };
+    }
+    if (!newPassword || newPassword.length < 8) {
+      return { success: false, error: 'Password must be at least 8 characters long.' };
+    }
+
+    setIsLoading(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        console.warn('Password update failed:', error.message);
+        const friendly = isConnectionOrServiceFailure(error.message, (error as any).status)
+          ? "We're having trouble connecting right now. Please try again in a moment."
+          : 'Unable to update your password right now. Please request a fresh reset link and try again.';
+        setAuthError(friendly);
+        return { success: false, error: friendly };
+      }
+      setIsPasswordRecovery(false);
+      return { success: true };
+    } catch (err: any) {
+      console.error('Unexpected password update error:', err);
+      const msg = "We're having trouble connecting right now. Please try again in a moment.";
+      setAuthError(msg);
+      return { success: false, error: msg };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const clearPasswordRecovery = () => {
+    setIsPasswordRecovery(false);
   };
 
   // Sign out (handles both real and demo sessions)
@@ -563,7 +694,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         await supabase.auth.signOut();
       }
     } catch (err) {
-      console.warn('Error during Supabase sign-out:', err);
+      console.warn('Error during sign-out:', err);
     } finally {
       setUser(null);
       setSession(null);
@@ -572,6 +703,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setDemoProfile(null);
       setSupabaseReservations([]);
       setAuthError(null);
+      setIsPasswordRecovery(false);
       setOnboardingState('ready');
       setMembershipLookupError(null);
       setIsLoading(false);
@@ -818,8 +950,12 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         supabaseReservations,
         isUsingSupabaseData,
         authError,
+        isPasswordRecovery,
         signIn,
         signUp,
+        requestPasswordReset,
+        updatePassword,
+        clearPasswordRecovery,
         signOut,
         simulateDemoSignIn,
         clearAuthError,

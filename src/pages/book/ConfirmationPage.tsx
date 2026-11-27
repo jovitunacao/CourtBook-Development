@@ -143,7 +143,7 @@ export const ConfirmationPage: React.FC = () => {
     } else {
       setRefError(
         res.error ||
-          'Payment capture is still pending confirmation from the payment provider webhook. Please refresh shortly.'
+          'Your payment is still being confirmed. Please refresh in a moment to view your booking pass.'
       );
     }
   }, [
@@ -197,8 +197,8 @@ export const ConfirmationPage: React.FC = () => {
     return (
       <BookingPageLayout
         currentStep={7}
-        title="Verifying Payment..."
-        subtitle="Retrieving server-verified reservation, capture evidence, and settlement status"
+        title="Checking Your Booking..."
+        subtitle="Confirming the latest status for your court reservation"
       >
         <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4 max-w-md mx-auto shadow-xs">
           <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
@@ -207,7 +207,7 @@ export const ConfirmationPage: React.FC = () => {
           <div className="space-y-1">
             <h3 className="text-base font-bold text-slate-900">Verifying Booking Status</h3>
             <p className="text-xs text-slate-500">
-              Querying authoritative payment capture record for reference {queryRef}...
+              Checking your reservation for reference {queryRef}...
             </p>
           </div>
         </div>
@@ -263,7 +263,7 @@ export const ConfirmationPage: React.FC = () => {
               {isVerifyingContact ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Verifying Against Server...
+                  Checking Booking...
                 </>
               ) : (
                 'Retrieve Verified Booking Pass'

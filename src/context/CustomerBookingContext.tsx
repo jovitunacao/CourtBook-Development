@@ -110,8 +110,8 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     if (inventorySource === 'demo') {
       return DEMO_FACILITIES;
     }
-    // Live mode: return genuine Supabase results without substituting demo records
-    return publicFacilities || [];
+    // Live mode: return genuine active non-demo Supabase results without substituting demo records
+    return (publicFacilities || []).filter((f) => f.is_active !== false && !f.is_demo);
   }, [inventorySource, publicFacilities]);
 
   const courts = useMemo<SupabaseCourt[]>(() => {
@@ -335,17 +335,18 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     ) || null;
   }, [courts, selectedCourtId, activeFacility]);
 
-  // Calculate sport court inventory counts strictly for active dataset
+  // Calculate sport court inventory counts strictly for enabled courts in visible facilities
   const sportCounts = useMemo(() => {
+    const visibleFacilityIds = new Set(facilities.map((f) => f.id));
     const counts: Record<string, number> = {};
     for (const c of courts) {
-      if (c.is_enabled && c.sport_type) {
+      if (c.is_enabled && c.sport_type && visibleFacilityIds.has(c.facility_id)) {
         const key = c.sport_type.toLowerCase();
         counts[key] = (counts[key] || 0) + 1;
       }
     }
     return counts;
-  }, [courts]);
+  }, [courts, facilities]);
 
   // Filter facilities based on sport and location
   const filteredFacilities = useMemo(() => {

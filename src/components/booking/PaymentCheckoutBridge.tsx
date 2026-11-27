@@ -85,7 +85,7 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
             Securing Your Court Slot...
           </h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Acquiring concurrency-safe hold and initializing LockaCourt checkout session...
+            Holding your court slot and preparing your LockaCourt checkout...
           </p>
         </div>
       </div>
@@ -234,7 +234,7 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
                   <span>{isCheckingStatus ? 'Verifying Authoritative Backend Status...' : 'Awaiting Authoritative Payment Capture'}</span>
                 </div>
                 <p className="text-[11px] text-slate-500 max-w-sm mx-auto">
-                  Complete your payment on the LockaCourt {providerDisplayName} checkout window. Once confirmed by the webhook, click below to verify and receive your digital pass.
+                  Complete your payment in the {providerDisplayName} checkout window. Once your payment is confirmed, click below to view your booking pass.
                 </p>
                 {statusMessage && (
                   <p className="text-[11px] text-amber-700 font-medium pt-1">

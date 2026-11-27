@@ -210,7 +210,7 @@ export const PaymentReviewPage: React.FC = () => {
     // may use the frontend simulation path. Supabase-backed facilities must NOT bypass real payment.
     if (inventorySource !== 'demo') {
       setErrorMessage(
-        'Payment simulation is disabled for Supabase-backed facilities. Please complete official payment verification via the backend.'
+        'Demo simulation is not available for live partner venues. Please complete your payment through checkout.'
       );
       return;
     }
@@ -306,7 +306,7 @@ export const PaymentReviewPage: React.FC = () => {
       setStatusMessage('Payment capture could not be completed or was cancelled.');
     } else {
       setStatusMessage(
-        res.error || 'Payment confirmation is still pending from the provider webhook. If you have completed checkout, please wait a moment and try again.'
+        res.error || 'Your payment confirmation is still in progress. If you have completed checkout, please wait a moment and check again.'
       );
     }
   };

@@ -126,7 +126,7 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
           }
           setCurrentStep(2);
           setRecoveryNotice(
-            `Resumed setup: Organization "${recovery.organization.name}" is already registered. Please configure your primary facility.`
+            `Welcome back! Your business "${recovery.organization.name}" is saved. Let's set up your venue next.`
           );
         } else if (recovery.status === 'needs_courts' && recovery.facility) {
           if (recovery.organization) {
@@ -152,7 +152,7 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
           ]);
           setCurrentStep(3);
           setRecoveryNotice(
-            `Resumed setup: Facility "${recovery.facility.name}" is already registered. Please add your courts to finalize your workspace.`
+            `Welcome back! Your venue "${recovery.facility.name}" is saved. Add your courts below to finish setting up.`
           );
         } else if (recovery.status === 'complete') {
           // Already complete -> route directly
@@ -218,7 +218,13 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
     try {
       const result = await createOrganizationWithOwnerViaRpc(orgName, cleanSlug, billingEmail);
       if (!result.success) {
-        setGeneralError(result.error || 'Failed to create organization.');
+        console.warn('Organization creation returned error:', result.error);
+        const isSlugConflict = (result.error || '').toLowerCase().includes('slug') || (result.error || '').toLowerCase().includes('already');
+        setGeneralError(
+          isSlugConflict
+            ? result.error!
+            : 'We could not save your business profile right now. Please check your details and try again.'
+        );
         return;
       }
 
@@ -234,7 +240,8 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
       setRecoveryNotice(null);
       setCurrentStep(2);
     } catch (err: any) {
-      setGeneralError(err.message || 'An unexpected error occurred.');
+      console.warn('Organization onboarding error:', err);
+      setGeneralError('We encountered a connection issue while saving your business. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -282,7 +289,13 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
     try {
       const result = await createFacilityForOwner(persistedOrgId, facilityPayload);
       if (!result.success || !result.facility) {
-        setGeneralError(result.error || 'Failed to create facility.');
+        console.warn('Facility creation returned error:', result.error);
+        const isSlugConflict = (result.error || '').toLowerCase().includes('slug') || (result.error || '').toLowerCase().includes('already');
+        setGeneralError(
+          isSlugConflict
+            ? result.error!
+            : 'We could not save your venue details right now. Please review your inputs and try again.'
+        );
         return;
       }
 
@@ -300,7 +313,8 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
       setRecoveryNotice(null);
       setCurrentStep(3);
     } catch (err: any) {
-      setGeneralError(err.message || 'An unexpected error occurred.');
+      console.warn('Facility onboarding error:', err);
+      setGeneralError('We encountered a connection issue while saving your venue. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -357,7 +371,8 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
     try {
       const result = await createCourtsForFacility(persistedFacilityId, courtsList);
       if (!result.success) {
-        setGeneralError(result.error || 'Failed to configure courts.');
+        console.warn('Court creation returned error:', result.error);
+        setGeneralError('We could not save your courts right now. Please review your court entries and try again.');
         return;
       }
 
@@ -367,7 +382,8 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
       // Launch admin view
       onComplete();
     } catch (err: any) {
-      setGeneralError(err.message || 'An unexpected error occurred finalizing setup.');
+      console.warn('Courts onboarding error:', err);
+      setGeneralError('We encountered a connection issue while finishing setup. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -381,8 +397,8 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
             <Loader2 className="w-6 h-6 animate-spin" />
           </div>
           <div className="space-y-1">
-            <h3 className="text-base font-bold text-slate-900">Checking Onboarding Status...</h3>
-            <p className="text-xs text-slate-500">Checking for existing organizations and facilities...</p>
+            <h3 className="text-base font-bold text-slate-900">Welcome to LockaCourt!</h3>
+            <p className="text-xs text-slate-500">Preparing your sports facility setup...</p>
           </div>
         </div>
       </div>
@@ -402,15 +418,18 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 tracking-wider">
-                    Owner Onboarding
+                    Partner Setup
                   </span>
-                  <span className="text-xs text-slate-400 font-mono truncate max-w-[200px]">
+                  <span className="text-xs text-slate-500 truncate max-w-[220px]">
                     {user?.email}
                   </span>
                 </div>
                 <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-0.5">
                   Launch Your LockaCourt Business
                 </h1>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Welcome to LockaCourt! Let&apos;s set up your sports facility.
+                </p>
               </div>
             </div>
 
@@ -513,11 +532,11 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
 
         {/* Recovery Alert if resuming */}
         {recoveryNotice && (
-          <div className="mx-6 sm:mx-10 mt-6 p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="mx-6 sm:mx-10 mt-6 p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200 text-xs text-blue-950 flex items-start gap-2.5">
+            <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <p className="font-bold">Safe Setup Resumption</p>
-              <p className="text-amber-800 leading-relaxed text-[11px]">{recoveryNotice}</p>
+              <p className="font-bold">Continue Facility Setup</p>
+              <p className="text-blue-900 leading-relaxed text-[11px]">{recoveryNotice}</p>
             </div>
           </div>
         )}
@@ -527,7 +546,7 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
           <div className="mx-6 sm:mx-10 mt-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <p className="font-bold">Action Required</p>
+              <p className="font-bold">Please Check Your Details</p>
               <p className="text-red-700 leading-relaxed">{generalError}</p>
             </div>
           </div>
@@ -541,9 +560,9 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
           {currentStep === 1 && (
             <form onSubmit={handleStep1Submit} className="space-y-6">
               <div className="space-y-1">
-                <h2 className="text-lg font-bold text-slate-900">Step 1 — Register Your Organization</h2>
+                <h2 className="text-lg font-bold text-slate-900">Step 1 — Your Business Profile</h2>
                 <p className="text-xs text-slate-500">
-                  Every athletic venue on LockaCourt belongs to an organization. You will be registered as the primary owner.
+                  Tell us about your sports club or facility brand. You will be registered as the primary owner.
                 </p>
               </div>
 
@@ -551,7 +570,7 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
                 {/* Org Name */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Organization / Business Name <span className="text-red-500">*</span>
+                    Business / Club Name <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
@@ -568,9 +587,9 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-bold text-slate-700">
-                      Organization Slug <span className="text-red-500">*</span>
+                      Business Web Link <span className="text-red-500">*</span>
                     </label>
-                    <span className="text-[11px] text-slate-400 font-mono">Lowercase & hyphens</span>
+                    <span className="text-[11px] text-slate-400">Lowercase letters &amp; hyphens</span>
                   </div>
                   <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-transparent overflow-hidden">
                     <span className="px-3 text-xs text-slate-400 font-mono select-none">
@@ -1099,7 +1118,7 @@ export const OwnerOnboardingWizard: React.FC<OwnerOnboardingWizardProps> = ({
                   ) : (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Complete Onboarding & Launch Dashboard</span>
+                      <span>Finish Setup &amp; Open Dashboard</span>
                     </>
                   )}
                 </button>

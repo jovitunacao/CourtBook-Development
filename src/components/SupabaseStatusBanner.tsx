@@ -117,7 +117,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                Supabase Auth & Tenant Isolation
+                LockaCourt Partner Portal
               </span>
               <span
                 className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full border ${
@@ -126,7 +126,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
                     : 'bg-amber-50 text-amber-700 border-amber-200'
                 }`}
               >
-                {isConfigured ? 'LockaCourt (Live)' : 'Local / Demo Mode'}
+                {isConfigured ? 'Connected' : 'Preview Mode'}
               </span>
               {isAuthenticated && (
                 <span
@@ -149,7 +149,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
                   </h3>
                   {orgSlug && (
                     <span className="text-xs font-mono text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-                      slug: {orgSlug}
+                      @{orgSlug}
                     </span>
                   )}
                   {email && (
@@ -161,10 +161,10 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
               ) : (
                 <>
                   <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                    Not Signed In as Staff
+                    Not Signed In
                   </h3>
                   <p className="text-xs text-slate-600">
-                    Sign in with your organization account to manage real facility reservations.
+                    Sign in with your partner account to manage your sports facility reservations.
                   </p>
                 </>
               )}

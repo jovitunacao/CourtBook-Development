@@ -130,7 +130,23 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
     })
   );
   assert.ok(authHtml.includes('staff@lockacourt.com'), 'AuthModal must use LockaCourt email placeholder');
-  assert.ok(!/courtbook|booksuite/i.test(authHtml), 'AuthModal must not expose CourtBook or BookSuite');
+  assert.ok(authHtml.includes('Welcome Back'), 'AuthModal sign-in must render Welcome Back header');
+  assert.ok(authHtml.includes('Forgot your password?'), 'AuthModal sign-in must render password reset link');
+  assert.ok(!/courtbook|booksuite|supabase|multi-tenant rls|offline \/ demo mode/i.test(authHtml), 'AuthModal sign-in must not expose legacy names or technical jargon');
+
+  const regAuthHtml = renderWithProviders(
+    React.createElement(AuthModal, {
+      isOpen: true,
+      initialMode: 'register',
+      onClose: () => {},
+    })
+  );
+  assert.ok(regAuthHtml.includes('Become a LockaCourt Partner'), 'Registration modal must display Become a LockaCourt Partner');
+  assert.ok(regAuthHtml.includes('Start growing your sports facility today.'), 'Registration modal must display approved subtitle');
+  assert.ok(regAuthHtml.includes('owner@sportsclub.com'), 'Registration modal must use owner@sportsclub.com placeholder');
+  assert.ok(regAuthHtml.includes('Create My Business Account'), 'Registration modal must display Create My Business Account CTA');
+  assert.ok(regAuthHtml.includes('Already a LockaCourt partner?'), 'Registration modal must include sign-in switch link');
+  assert.ok(!/courtbook|booksuite|supabase|multi-tenant rls|offline \/ demo mode/i.test(regAuthHtml), 'Registration modal must not expose legacy names or technical jargon');
 
   const bannerHtml = renderWithProviders(React.createElement(SupabaseStatusBanner));
   assert.ok(!/courtbook|booksuite/i.test(bannerHtml), 'SupabaseStatusBanner must not expose CourtBook or BookSuite');

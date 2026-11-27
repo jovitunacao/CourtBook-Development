@@ -415,6 +415,7 @@ export async function fetchPublicFacilitiesWithStatus(): Promise<{
       .from('facilities')
       .select('*')
       .eq('is_active', true)
+      .eq('is_demo', false)
       .order('created_at', { ascending: true });
 
     if (error) {
