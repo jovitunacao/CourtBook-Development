@@ -252,8 +252,12 @@ async function run() {
     );
 
     const partnersText = (await page.locator('main').textContent()) || '';
+    assert.ok(partnersText.includes('Run Your Courts. Not Your IT Department.'));
+    assert.ok(partnersText.includes('Every Partner Gets the Full Experience.'));
+    assert.ok(partnersText.includes('Building your own system vs. running on LockaCourt'));
+    assert.ok(partnersText.includes('No website development costs.'));
     assert.ok(!partnersText.includes('We Earn When You Earn'), '/partners must NOT show a prominent 5% pricing block');
-    assert.ok(!/100%\s*free|free\s*platform/i.test(partnersText), '/partners must NOT claim the platform is free');
+    assert.ok(!/100%\s*free|free\s*platform|entirely\s*free/i.test(partnersText), '/partners must NOT claim the platform is free');
 
     // Verify ProductShowcase interactive tabs
     await page.getByRole('tab', { name: 'Financial View' }).click();
@@ -276,7 +280,7 @@ async function run() {
     await earnFaqBtn.click();
     assert.equal(await earnFaqBtn.getAttribute('aria-expanded'), 'true');
     assert.ok(
-      ((await page.locator('main').textContent()) || '').includes('success-based platform commission model')
+      ((await page.locator('main').textContent()) || '').includes('commission-based business model')
     );
 
     await verifyAllImagesLoaded(page, 1);

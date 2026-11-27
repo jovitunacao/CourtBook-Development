@@ -148,12 +148,18 @@ async function run() {
       'Must display non-technical preview notice'
     );
 
-    // Stage 4.2.4 Revised Commission Disclosure checks
-    assert.ok(regText.includes('We Earn When You Earn'), 'Must display We Earn When You Earn disclosure');
+    // Stage 4.2.4 Revised Commission Disclosure & Business Value Proposition checks
+    assert.ok(regText.includes('One Platform. All Features. No Monthly Fees.'), 'Must display value proposition header in registration');
+    assert.ok(regText.includes('We Earn When You Earn.'), 'Must display We Earn When You Earn. disclosure');
     assert.ok(regText.includes('5% per successful paid booking'), 'Must disclose 5% per successful paid booking');
+    assert.ok(regText.includes('The commission is deducted from your booking revenue.'), 'Must display revenue deduction sentence');
     assert.ok(regText.includes('PHP 350.00'), 'Must display illustrative booking amount PHP 350.00');
     assert.ok(regText.includes('PHP 17.50'), 'Must display illustrative commission PHP 17.50');
     assert.ok(regText.includes('PHP 332.50'), 'Must display illustrative owner share PHP 332.50');
+    assert.ok(
+      regText.includes('Applicable third-party payment processing fees, payout fees and taxes are excluded from the example.'),
+      'Must display third-party fee exclusion sentence'
+    );
     assert.ok(
       regText.includes('I understand and agree to LockaCourt\'s 5% platform commission on the total amount of each successful paid booking.'),
       'Must display exact commission acknowledgment label'

@@ -257,7 +257,7 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
   console.log('✓ Test 6: Internal DB/auth/token compatibility & checkout security preserved');
 }
 
-// Test 7: Stage 4.2.4 PartnersPage, UtilizationCalculator & Commission Disclosure SSR
+// Test 7: Stage 4.2.4 PartnersPage, Business Value Proposition, UtilizationCalculator & Commission Disclosure SSR
 {
   const partnersHtml = renderWithProviders(
     React.createElement(PartnersPage, {
@@ -266,9 +266,17 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
     '/partners'
   );
   assert.ok(partnersHtml.includes('You Manage the Courts. We Simplify the Bookings.'));
+  assert.ok(partnersHtml.includes('Run Your Courts. Not Your IT Department.'));
+  assert.ok(partnersHtml.includes('Every Partner Gets the Full Experience.'));
+  assert.ok(partnersHtml.includes('Building your own system vs. running on LockaCourt'));
+  assert.ok(partnersHtml.includes('No website development costs.'));
+  assert.ok(partnersHtml.includes('No monthly subscription fees.'));
+  assert.ok(partnersHtml.includes('We take care of the technology so you can focus on growing your business.'));
+  assert.ok(partnersHtml.includes('Coming Soon · Merchant Onboarding'));
+  assert.ok(partnersHtml.includes('In Development'));
   assert.ok(partnersHtml.includes('Become a LockaCourt Partner'));
   assert.ok(partnersHtml.includes('Model your court utilization potential'));
-  assert.ok(!/100%\s*free|free\s*platform|free\s*to\s*use/i.test(partnersHtml), 'Must not claim LockaCourt is free');
+  assert.ok(!/100%\s*free|free\s*platform|free\s*to\s*use|entirely\s*free/i.test(partnersHtml), 'Must not claim LockaCourt is free');
   assert.ok(
     !partnersHtml.includes('We Earn When You Earn'),
     'PartnersPage must not feature a prominent 5% commission pricing block per Revised Commission Presentation'
@@ -287,16 +295,20 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
       onClose: () => {},
     })
   );
-  assert.ok(regAuthHtml.includes('We Earn When You Earn'));
+  assert.ok(regAuthHtml.includes('One Platform. All Features. No Monthly Fees.'));
+  assert.ok(regAuthHtml.includes('Enjoy access to all standard LockaCourt features without setup fees, monthly subscriptions or additional software maintenance charges.'));
+  assert.ok(regAuthHtml.includes('We Earn When You Earn.'));
   assert.ok(regAuthHtml.includes('5% per successful paid booking'));
+  assert.ok(regAuthHtml.includes('The commission is deducted from your booking revenue.'));
   assert.ok(regAuthHtml.includes('PHP 350.00'));
   assert.ok(regAuthHtml.includes('PHP 17.50'));
   assert.ok(regAuthHtml.includes('PHP 332.50'));
+  assert.ok(regAuthHtml.includes('Applicable third-party payment processing fees, payout fees and taxes are excluded from the example.'));
   assert.ok(regAuthHtml.includes('commission-acknowledgment-checkbox'));
   assert.ok(!regAuthHtml.includes('checked=""'), 'Commission acknowledgment checkbox must start unchecked');
 
   passed++;
-  console.log('✓ Test 7: Stage 4.2.4 PartnersPage, UtilizationCalculator & AuthModal commission disclosure verified');
+  console.log('✓ Test 7: Stage 4.2.4 Business Value Proposition, PartnersPage, Calculator & Commission Disclosure verified');
 }
 
 console.log(`\n======================================================`);

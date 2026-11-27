@@ -587,34 +587,48 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 data-testid="partner-commission-disclosure"
                 className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-4 space-y-3"
               >
+                <div className="space-y-1 pb-2.5 border-b border-slate-200/80">
+                  <p className="text-xs font-extrabold uppercase tracking-wide text-[#155DFB]">
+                    One Platform. All Features. No Monthly Fees.
+                  </p>
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    Enjoy access to all standard LockaCourt features without setup fees, monthly subscriptions or additional software maintenance charges.
+                  </p>
+                </div>
+
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h3 className="text-sm font-extrabold text-[#101828]">
-                    We Earn When You Earn
+                    We Earn When You Earn.
                   </h3>
                   <span className="text-xs font-extrabold text-[#155DFB]">
                     5% per successful paid booking
                   </span>
                 </div>
 
-                <p className="text-xs text-slate-700 leading-relaxed">
-                  LockaCourt charges a 5% platform commission on the total amount of each successful paid booking, including court rentals, equipment rentals and booking add-ons. The commission is deducted from the facility owner&apos;s revenue.
-                </p>
+                <div className="space-y-1.5 text-xs text-slate-700 leading-relaxed">
+                  <p>
+                    LockaCourt charges a 5% platform commission on the total amount of each successful paid booking, including court rentals, equipment rentals and booking add-ons.
+                  </p>
+                  <p className="font-semibold text-[#101828]">
+                    The commission is deducted from your booking revenue.
+                  </p>
+                </div>
 
                 <div className="rounded-lg bg-white border border-slate-200 px-3.5 py-2.5 space-y-1.5 text-xs">
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>Booking amount</span>
+                    <span>Booking amount:</span>
                     <span className="font-mono tabular-nums font-semibold text-[#101828]">
                       PHP 350.00
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>LockaCourt commission</span>
+                    <span>LockaCourt commission:</span>
                     <span className="font-mono tabular-nums font-semibold text-slate-700">
                       PHP 17.50
                     </span>
                   </div>
                   <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between font-bold text-[#101828]">
-                    <span>Your share</span>
+                    <span>Your share:</span>
                     <span className="font-mono tabular-nums text-[#155DFB]">
                       PHP 332.50
                     </span>
@@ -622,7 +636,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
 
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Applicable payment processing fees, payout fees and taxes are excluded from the example.
+                  Applicable third-party payment processing fees, payout fees and taxes are excluded from the example.
                 </p>
 
                 <label className="pt-1 flex items-start gap-2.5 cursor-pointer select-none">

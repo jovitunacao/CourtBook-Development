@@ -490,7 +490,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   Your Courts Deserve Smarter Management.
                 </h2>
                 <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-                  Centralize your court schedules, replace manual Messenger booking threads with real-time availability, and coordinate your venue staff from one portal.
+                  Centralize your court schedules, replace manual Messenger booking threads with real-time availability, and run your facility with zero setup or monthly subscription fees.
                 </p>
               </div>
 
