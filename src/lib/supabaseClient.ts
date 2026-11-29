@@ -1,4 +1,11 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type {
+  FacilityFinancialSnapshot,
+  FacilityPaymentRecord,
+  OrganizationBalanceRecord,
+  FinancialTransactionRecord,
+  ReconciliationOverviewRecord,
+} from '../types/booking';
 
 // Environment variables for Supabase browser client
 // Respects strictly VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY (with fallback to VITE_SUPABASE_ANON_KEY)
@@ -1613,6 +1620,174 @@ export async function verifyPublicBookingPaymentStatus(input: {
     status: 'pending',
     error: 'Backend payment status verification is in progress or currently unreachable. Please refresh to check confirmation.',
   };
+}
+
+/**
+ * Strictly read-only, role-gated financial snapshot fetcher for Owner/Admin portal views.
+ * - Staff members are fail-closed without querying organization_balances, ledger, or payments.
+ * - Owners and Admins fetch authorized rows from payments, organization_balances,
+ *   financial_transactions, and v_financial_reconciliation_overview via RLS.
+ */
+export async function fetchFacilityFinancialSnapshot(
+  organizationId: string,
+  facilityId: string,
+  role: 'owner' | 'admin' | 'staff'
+): Promise<FacilityFinancialSnapshot> {
+  const fetchedAt = new Date().toISOString();
+
+  if (role !== 'owner' && role !== 'admin') {
+    return {
+      isAuthorized: false,
+      role,
+      source: 'restricted',
+      balances: null,
+      reconciliation: null,
+      payments: [],
+      transactions: [],
+      error: null,
+      fetchedAt,
+    };
+  }
+
+  if (!supabase || !isValidUuid(organizationId) || !isValidUuid(facilityId)) {
+    return {
+      isAuthorized: true,
+      role,
+      source: 'supabase_ledger',
+      balances: null,
+      reconciliation: null,
+      payments: [],
+      transactions: [],
+      error: !supabase ? 'Supabase client is not configured.' : 'Invalid organization or facility identifier.',
+      fetchedAt,
+    };
+  }
+
+  try {
+    const [balRes, payRes, txRes, reconRes] = await Promise.all([
+      supabase
+        .from('organization_balances')
+        .select(
+          'organization_id, currency, total_gross_settled, total_commission_paid, total_withdrawn, pending_payout_amount, unsettled_clearing_amount, restricted_reserve_amount, available_withdrawable_balance, negative_recovery_balance, updated_at'
+        )
+        .eq('organization_id', organizationId)
+        .maybeSingle(),
+      supabase
+        .from('payments')
+        .select(
+          'id, organization_id, facility_id, reservation_id, provider_name, provider_payment_id, status, currency, expected_amount, captured_amount, refunded_amount, commission_rate, commission_amount, owner_gross_share, provider_fee_amount, fee_allocation_status, captured_at, created_at'
+        )
+        .eq('facility_id', facilityId)
+        .order('created_at', { ascending: false })
+        .limit(200),
+      supabase
+        .from('financial_transactions')
+        .select('id, transaction_number, organization_id, facility_id, transaction_type, reference_id, description, created_at')
+        .eq('organization_id', organizationId)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      supabase
+        .from('v_financial_reconciliation_overview')
+        .select('organization_id, currency, owner_gross_revenue_entitlement, decomposition_drift')
+        .eq('organization_id', organizationId)
+        .maybeSingle(),
+    ]);
+
+    const normalizedBalances: OrganizationBalanceRecord | null = balRes.data
+      ? {
+          organization_id: balRes.data.organization_id,
+          currency: balRes.data.currency || 'PHP',
+          total_gross_settled: Number(balRes.data.total_gross_settled) || 0,
+          total_commission_paid: Number(balRes.data.total_commission_paid) || 0,
+          total_withdrawn: Number(balRes.data.total_withdrawn) || 0,
+          pending_payout_amount: Number(balRes.data.pending_payout_amount) || 0,
+          unsettled_clearing_amount: Number(balRes.data.unsettled_clearing_amount) || 0,
+          restricted_reserve_amount: Number(balRes.data.restricted_reserve_amount) || 0,
+          available_withdrawable_balance: Number(balRes.data.available_withdrawable_balance) || 0,
+          negative_recovery_balance: Number(balRes.data.negative_recovery_balance) || 0,
+          updated_at: balRes.data.updated_at,
+        }
+      : null;
+
+    const normalizedPayments: FacilityPaymentRecord[] = Array.isArray(payRes.data)
+      ? payRes.data.map((p: any) => ({
+          id: p.id,
+          organization_id: p.organization_id,
+          facility_id: p.facility_id,
+          reservation_id: p.reservation_id,
+          provider_name: p.provider_name || 'hitpay',
+          provider_payment_id: p.provider_payment_id || null,
+          status: p.status || 'pending',
+          currency: p.currency || 'PHP',
+          expected_amount: Number(p.expected_amount) || 0,
+          captured_amount: Number(p.captured_amount) || 0,
+          refunded_amount: Number(p.refunded_amount) || 0,
+          commission_rate: Number(p.commission_rate) || 0.05,
+          commission_amount: Number(p.commission_amount) || 0,
+          owner_gross_share: Number(p.owner_gross_share) || 0,
+          provider_fee_amount: Number(p.provider_fee_amount) || 0,
+          fee_allocation_status: p.fee_allocation_status || 'undecided',
+          captured_at: p.captured_at || null,
+          created_at: p.created_at,
+        }))
+      : [];
+
+    const normalizedTransactions: FinancialTransactionRecord[] = Array.isArray(txRes.data)
+      ? txRes.data.map((t: any) => ({
+          id: t.id,
+          transaction_number: t.transaction_number !== undefined ? Number(t.transaction_number) : undefined,
+          organization_id: t.organization_id,
+          facility_id: t.facility_id || null,
+          transaction_type: t.transaction_type,
+          reference_id: t.reference_id,
+          description: t.description,
+          created_at: t.created_at,
+        }))
+      : [];
+
+    const normalizedRecon: ReconciliationOverviewRecord | null = reconRes.data
+      ? {
+          organization_id: reconRes.data.organization_id,
+          currency: reconRes.data.currency || 'PHP',
+          owner_gross_revenue_entitlement: Number(reconRes.data.owner_gross_revenue_entitlement) || 0,
+          decomposition_drift:
+            reconRes.data.decomposition_drift !== undefined
+              ? Number(reconRes.data.decomposition_drift)
+              : 0,
+          is_reconciled:
+            reconRes.data.decomposition_drift !== undefined
+              ? Math.abs(Number(reconRes.data.decomposition_drift)) < 0.01
+              : true,
+        }
+      : null;
+
+    const firstCriticalError =
+      balRes.error?.message || payRes.error?.message || null;
+
+    return {
+      isAuthorized: true,
+      role,
+      source: 'supabase_ledger',
+      balances: normalizedBalances,
+      reconciliation: normalizedRecon,
+      payments: normalizedPayments,
+      transactions: normalizedTransactions,
+      error: firstCriticalError,
+      fetchedAt,
+    };
+  } catch (err: any) {
+    return {
+      isAuthorized: true,
+      role,
+      source: 'supabase_ledger',
+      balances: null,
+      reconciliation: null,
+      payments: [],
+      transactions: [],
+      error: err?.message || 'Unable to load financial ledger snapshot.',
+      fetchedAt,
+    };
+  }
 }
 
 // Re-export slug utilities

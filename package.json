@@ -21,9 +21,11 @@
     "test:booking": "tsx tests/frontend/customer-booking-flow.test.ts",
     "test:status": "tsx tests/frontend/backend-payment-status.test.ts",
     "test:rebrand": "tsx tests/frontend/lockacourt-rebrand.test.ts",
+    "test:dashboard": "tsx tests/frontend/owner-dashboard-analytics.test.ts",
     "test:browser": "tsx tests/browser/booking-schedule-regression.ts",
     "test:homepage": "tsx tests/browser/homepage-navigation-regression.ts",
     "test:auth": "tsx tests/browser/auth-partner-regression.ts",
+    "test:stage425": "tsx tests/browser/stage425-dashboard-regression.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

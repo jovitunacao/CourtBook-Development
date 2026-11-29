@@ -30,6 +30,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
     onboardingState,
     isDemoSession,
     demoProfile,
+    activePortalRole,
     signOut,
     refreshStaffData,
     isLoading,
@@ -40,7 +41,7 @@ export const SupabaseStatusBanner: React.FC<SupabaseStatusBannerProps> = ({
   const email = user?.email || demoProfile?.email;
   const role = isNeedsOnboarding
     ? 'Owner (Setup Needed)'
-    : staffData?.activeRole || demoProfile?.role || 'staff';
+    : activePortalRole || staffData?.activeRole || demoProfile?.role || 'staff';
   const orgName = isNeedsOnboarding
     ? 'No Organization Configured'
     : staffData?.activeOrganization?.name || demoProfile?.orgName;

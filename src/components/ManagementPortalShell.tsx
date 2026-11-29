@@ -10,6 +10,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
+import { BrandLogo } from './BrandLogo';
 
 interface ProtectedManagementGateProps {
   targetLabel: string;
@@ -30,20 +31,23 @@ export const ProtectedManagementGate: React.FC<ProtectedManagementGateProps> = (
         data-testid="protected-management-gate"
         className="max-w-lg w-full bg-white rounded-2xl border border-slate-200 p-7 sm:p-9 shadow-sm space-y-6"
       >
-        <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-xl bg-[#101828] text-white flex items-center justify-center shrink-0">
-            <Shield className="w-6 h-6" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
-              Restricted Management Route
-            </p>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[#101828] tracking-tight">
-              Sign in to access {targetLabel}
-            </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              This portal is restricted to verified facility owners, administrators, and authorized staff members.
-            </p>
+        <div className="space-y-4">
+          <BrandLogo variant="gate" />
+          <div className="flex items-start gap-4">
+            <div className="w-11 h-11 rounded-xl bg-[#101828] text-white flex items-center justify-center shrink-0">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
+                Restricted Management Route
+              </p>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[#101828] tracking-tight">
+                Sign in to access {targetLabel}
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                This portal is restricted to verified facility owners, administrators, and authorized staff members.
+              </p>
+            </div>
           </div>
         </div>
 
@@ -92,12 +96,12 @@ export const ProtectedManagementGate: React.FC<ProtectedManagementGateProps> = (
 export const ManagementPortalNav: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { staffData, demoProfile, isDemoSession } = useSupabaseAuth();
+  const { staffData, demoProfile, isDemoSession, activePortalRole } = useSupabaseAuth();
 
   const isAdmin = location.pathname.startsWith('/admin');
   const isSettings = location.pathname.startsWith('/settings');
   const orgName = staffData?.activeOrganization?.name || demoProfile?.orgName || 'LockaCourt Portal';
-  const roleLabel = staffData?.activeRole || demoProfile?.role || 'staff';
+  const roleLabel = activePortalRole || staffData?.activeRole || demoProfile?.role || 'staff';
 
   return (
     <div
@@ -106,12 +110,15 @@ export const ManagementPortalNav: React.FC = () => {
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <Building2 className="w-4 h-4 text-blue-400 shrink-0" />
+          <div className="hidden sm:inline-flex shrink-0">
+            <BrandLogo variant="compact" />
+          </div>
+          <Building2 className="w-4 h-4 text-blue-400 shrink-0 sm:hidden" />
           <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
             <span className="font-bold truncate">{orgName}</span>
             <span aria-hidden="true" className="text-slate-500">·</span>
             <span className="text-slate-300 capitalize whitespace-nowrap">
-              {roleLabel}{isDemoSession ? ' (Demo)' : ''}
+              {roleLabel}{isDemoSession ? ' (Preview)' : ''}
             </span>
           </div>
         </div>

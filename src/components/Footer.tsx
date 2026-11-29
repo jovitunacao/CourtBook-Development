@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, Layers } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 
 interface FooterProps {
   onNavigate?: (tab: 'home' | 'booking' | 'partners') => void;
@@ -32,11 +33,8 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           {/* Brand Info */}
           <div className="md:col-span-2 space-y-3.5">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[#155DFB] flex items-center justify-center text-white font-extrabold text-sm">
-                L
-              </div>
-              <span className="text-white font-extrabold text-lg tracking-tight">LockaCourt</span>
+            <div className="flex items-center">
+              <BrandLogo variant="footer" />
             </div>
             <p className="text-slate-300 text-sm max-w-md leading-relaxed">
               Sports court discovery, online scheduling, and venue operations platform built for players and athletic facilities.

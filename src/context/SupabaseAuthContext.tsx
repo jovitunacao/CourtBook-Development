@@ -12,6 +12,10 @@ import {
   updateFacilityConfirmationSettingsViaRpc,
   fetchPublicFacilitiesWithStatus,
   fetchPublicCourts,
+  fetchFacilityFinancialSnapshot,
+  addDaysToDateString,
+  getTodayStringInTimezone,
+  getLocalDateTimeUtcMs,
   StaffMembershipData,
   StaffLookupResult,
   SupabaseFacility,
@@ -19,7 +23,7 @@ import {
   SupabaseReservationRow,
   FacilityReservationsResult,
 } from '../lib/supabaseClient';
-import { FacilitySettings, Reservation } from '../types/booking';
+import { FacilitySettings, FacilityFinancialSnapshot, Reservation } from '../types/booking';
 import { getAuthEmailRedirectUrl } from '../lib/appUrl';
 
 export type OnboardingState = 'loading' | 'needs_onboarding' | 'ready' | 'error';
@@ -69,6 +73,11 @@ interface SupabaseAuthContextType {
   isDemoSession: boolean;
   demoProfile: DemoAccountProfile | null;
   supabaseReservations: Reservation[];
+  financialSnapshot: FacilityFinancialSnapshot | null;
+  financialLoading: boolean;
+  refreshFinancialData: () => Promise<void>;
+  activePortalRole: 'owner' | 'admin' | 'staff';
+  setDemoRolePreview: (role: 'owner' | 'staff') => void;
   isUsingSupabaseData: boolean;
   authError: string | null;
   isPasswordRecovery: boolean;
@@ -128,6 +137,9 @@ function mapSupabaseRowsToReservations(
       date: r.booking_date,
       timeSlotId: `${r.start_time}`,
       timeSlotLabel: r.time_slot_label || 'Reserved Slot',
+      startTime: r.start_time,
+      endTime: r.end_time,
+      durationMinutes: Number(r.duration_minutes) || 60,
       customerName: r.customer_name,
       customerPhone: r.customer_phone || undefined,
       customerEmail: r.customer_email || undefined,
@@ -182,7 +194,10 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [staffData, setStaffData] = useState<StaffMembershipData | null>(null);
   const [isDemoSession, setIsDemoSession] = useState<boolean>(false);
   const [demoProfile, setDemoProfile] = useState<DemoAccountProfile | null>(null);
+  const [demoRolePreview, setDemoRolePreviewState] = useState<'owner' | 'staff'>('owner');
   const [supabaseReservations, setSupabaseReservations] = useState<Reservation[]>([]);
+  const [financialSnapshot, setFinancialSnapshot] = useState<FacilityFinancialSnapshot | null>(null);
+  const [financialLoading, setFinancialLoading] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
 
@@ -344,6 +359,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           console.error('Failed to load reservations for active facility:', resResult.error);
           setStaffData(lookup.data);
           setSupabaseReservations([]);
+          setFinancialSnapshot(null);
           setMembershipLookupError(
             `Failed to load facility reservations: ${resResult.error}`
           );
@@ -358,10 +374,28 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setSupabaseReservations(mapSupabaseRowsToReservations(resResult.data, lookup.data.courts));
         setMembershipLookupError(null);
         setOnboardingState('ready');
+
+        // Load strictly role-gated read-only financial snapshot (never blocks operational schedule access)
+        if (lookup.data.activeOrganization) {
+          setFinancialLoading(true);
+          try {
+            const snap = await fetchFacilityFinancialSnapshot(
+              lookup.data.activeOrganization.id,
+              lookup.data.activeFacility.id,
+              lookup.data.activeRole
+            );
+            setFinancialSnapshot(snap);
+          } finally {
+            setFinancialLoading(false);
+          }
+        } else {
+          setFinancialSnapshot(null);
+        }
       } catch (err: any) {
         console.error('Failed to load staff data:', err);
         setStaffData(null);
         setSupabaseReservations([]);
+        setFinancialSnapshot(null);
         setMembershipLookupError(err?.message || 'Failed to verify organization membership');
         setOnboardingState('error');
       }
@@ -421,6 +455,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           } else {
             setStaffData(null);
             setSupabaseReservations([]);
+            setFinancialSnapshot(null);
             setOnboardingState('ready');
             setMembershipLookupError(null);
           }
@@ -715,7 +750,9 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setStaffData(null);
       setIsDemoSession(false);
       setDemoProfile(null);
+      setDemoRolePreviewState('owner');
       setSupabaseReservations([]);
+      setFinancialSnapshot(null);
       setAuthError(null);
       setIsPasswordRecovery(false);
       setOnboardingState('ready');
@@ -729,29 +766,176 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const profile = FICTIONAL_ACCOUNTS[account];
     setIsDemoSession(true);
     setDemoProfile(profile);
+    setDemoRolePreviewState('owner');
     setUser(null);
     setSession(null);
     setStaffData(null);
     setAuthError(null);
 
-    // Provide mock demo reservations for this fictional account
+    const todayManila = getTodayStringInTimezone('Asia/Manila');
+    const tomorrowManila = addDaysToDateString(todayManila, 1);
+    const yesterdayManila = addDaysToDateString(todayManila, -1);
+
+    const isPickleball = account === 'user_a';
+    const primaryCourtId = isPickleball ? 'court-a' : 'court-b';
+    const primaryCourtName = isPickleball ? 'Court A' : 'Court B';
+    const secondCourtId = isPickleball ? 'court-a2' : 'court-b2';
+    const secondCourtName = isPickleball ? 'Court 2 · Championship' : 'Court 2 · Maple Pro';
+    const thirdCourtId = isPickleball ? 'court-a3' : 'court-b3';
+    const thirdCourtName = isPickleball ? 'Court 3 · Club Acrylic' : 'Court 3 · Training';
+
+    const makeIso = (ymd: string, hour: number) =>
+      new Date(getLocalDateTimeUtcMs(ymd, hour, 0, 'Asia/Manila')).toISOString();
+
     const sampleDemoReservations: Reservation[] = [
       {
         id: `demo-${account}-1`,
-        referenceCode: account === 'user_a' ? 'PKB-DEMO-01' : 'BDM-DEMO-01',
-        courtId: account === 'user_a' ? 'court-a' : 'court-b',
-        courtName: account === 'user_a' ? 'Court A' : 'Court B',
-        date: new Date().toISOString().split('T')[0],
-        timeSlotId: '10:00 AM - 11:00 AM',
-        timeSlotLabel: '10:00 AM - 11:00 AM',
-        customerName: account === 'user_a' ? 'Sofia Chen' : 'Liam Gallagher',
+        referenceCode: isPickleball ? 'PKB-DEMO-01' : 'BDM-DEMO-01',
+        courtId: primaryCourtId,
+        courtName: primaryCourtName,
+        date: todayManila,
+        timeSlotId: '09:00-10:00',
+        timeSlotLabel: '09:00 AM – 10:00 AM',
+        startTime: makeIso(todayManila, 9),
+        endTime: makeIso(todayManila, 10),
+        durationMinutes: 60,
+        customerName: isPickleball ? 'Sofia Chen' : 'Liam Gallagher',
         customerPhone: '+63 917 555 0192',
         price: profile.hourlyRate,
         status: 'confirmed',
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
+      },
+      {
+        id: `demo-${account}-2`,
+        referenceCode: isPickleball ? 'PKB-DEMO-02' : 'BDM-DEMO-02',
+        courtId: secondCourtId,
+        courtName: secondCourtName,
+        date: todayManila,
+        timeSlotId: '17:00-19:00',
+        timeSlotLabel: '05:00 PM – 07:00 PM',
+        startTime: makeIso(todayManila, 17),
+        endTime: makeIso(todayManila, 19),
+        durationMinutes: 120,
+        customerName: isPickleball ? 'Marcus Reyes' : 'Hannah Cruz',
+        customerPhone: '+63 918 555 0418',
+        price: profile.hourlyRate * 2,
+        status: 'confirmed',
+        createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
+      },
+      {
+        id: `demo-${account}-3`,
+        referenceCode: isPickleball ? 'PKB-DEMO-03' : 'BDM-DEMO-03',
+        courtId: primaryCourtId,
+        courtName: primaryCourtName,
+        date: todayManila,
+        timeSlotId: '19:00-20:00',
+        timeSlotLabel: '07:00 PM – 08:00 PM',
+        startTime: makeIso(todayManila, 19),
+        endTime: makeIso(todayManila, 20),
+        durationMinutes: 60,
+        customerName: isPickleball ? 'Daniel Tan' : 'Chloe Villanueva',
+        customerPhone: '+63 927 555 0731',
+        price: profile.hourlyRate,
+        status: 'pending',
+        holdExpiresAt: new Date(Date.now() + 24 * 60000).toISOString(),
+        createdAt: new Date(Date.now() - 6 * 60000).toISOString(),
+      },
+      {
+        id: `demo-${account}-4`,
+        referenceCode: isPickleball ? 'PKB-DEMO-04' : 'BDM-DEMO-04',
+        courtId: thirdCourtId,
+        courtName: thirdCourtName,
+        date: yesterdayManila,
+        timeSlotId: '18:00-20:00',
+        timeSlotLabel: '06:00 PM – 08:00 PM',
+        startTime: makeIso(yesterdayManila, 18),
+        endTime: makeIso(yesterdayManila, 20),
+        durationMinutes: 120,
+        customerName: isPickleball ? 'Coach Andrea Lim' : 'Kevin Ong',
+        customerPhone: '+63 917 555 0894',
+        price: profile.hourlyRate * 2,
+        status: 'completed',
+        createdAt: new Date(Date.now() - 3600000 * 26).toISOString(),
+      },
+      {
+        id: `demo-${account}-5`,
+        referenceCode: isPickleball ? 'PKB-DEMO-05' : 'BDM-DEMO-05',
+        courtId: secondCourtId,
+        courtName: secondCourtName,
+        date: tomorrowManila,
+        timeSlotId: '10:00-11:00',
+        timeSlotLabel: '10:00 AM – 11:00 AM',
+        startTime: makeIso(tomorrowManila, 10),
+        endTime: makeIso(tomorrowManila, 11),
+        durationMinutes: 60,
+        customerName: isPickleball ? 'Bea Mendoza' : 'Rafael Santos',
+        customerPhone: '+63 920 555 0249',
+        price: profile.hourlyRate,
+        status: 'confirmed',
+        createdAt: new Date(Date.now() - 3600000 * 1).toISOString(),
+      },
+      {
+        id: `demo-${account}-6`,
+        referenceCode: isPickleball ? 'PKB-DEMO-06' : 'BDM-DEMO-06',
+        courtId: thirdCourtId,
+        courtName: thirdCourtName,
+        date: todayManila,
+        timeSlotId: '14:00-15:00',
+        timeSlotLabel: '02:00 PM – 03:00 PM',
+        startTime: makeIso(todayManila, 14),
+        endTime: makeIso(todayManila, 15),
+        durationMinutes: 60,
+        customerName: 'Samira Navarro',
+        customerPhone: '+63 919 555 0662',
+        price: profile.hourlyRate,
+        status: 'cancelled',
+        createdAt: new Date(Date.now() - 3600000 * 8).toISOString(),
       },
     ];
     setSupabaseReservations(sampleDemoReservations);
+    setFinancialSnapshot({
+      isAuthorized: true,
+      role: 'owner',
+      source: 'preview',
+      balances: null,
+      reconciliation: null,
+      payments: [],
+      transactions: [],
+      error: null,
+      fetchedAt: new Date().toISOString(),
+    });
+  };
+
+  const setDemoRolePreview = (role: 'owner' | 'staff') => {
+    if (!isDemoSession) return;
+    setDemoRolePreviewState(role);
+    setFinancialSnapshot((prev) => ({
+      isAuthorized: role === 'owner',
+      role,
+      source: role === 'owner' ? 'preview' : 'restricted',
+      balances: null,
+      reconciliation: null,
+      payments: [],
+      transactions: [],
+      error: null,
+      fetchedAt: prev?.fetchedAt || new Date().toISOString(),
+    }));
+  };
+
+  const refreshFinancialData = async () => {
+    if (user && staffData?.activeOrganization && staffData?.activeFacility) {
+      setFinancialLoading(true);
+      try {
+        const snap = await fetchFacilityFinancialSnapshot(
+          staffData.activeOrganization.id,
+          staffData.activeFacility.id,
+          staffData.activeRole
+        );
+        setFinancialSnapshot(snap);
+      } finally {
+        setFinancialLoading(false);
+      }
+    }
   };
 
   const clearAuthError = () => {
@@ -919,6 +1103,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return publicFacilitySettings;
     }
     if (demoProfile) {
+      const isPickleball = demoProfile.sportType === 'Pickleball';
       return {
         id: undefined,
         name: demoProfile.facilityName,
@@ -931,13 +1116,35 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         defaultHourlyRate: demoProfile.hourlyRate,
         courts: [
           {
-            id: demoProfile.sportType === 'Pickleball' ? 'court-a' : 'court-b',
+            id: isPickleball ? 'court-a' : 'court-b',
             facilityId: undefined,
-            name: demoProfile.sportType === 'Pickleball' ? 'Court A' : 'Court B',
+            name: isPickleball ? 'Court A' : 'Court B',
             sportType: demoProfile.sportType,
             tag: 'Competition Court',
             type: 'Indoor Cushioned Pro Surface',
             description: `Regulation ${demoProfile.sportType} court at ₱${demoProfile.hourlyRate}/hr.`,
+            hourlyRate: demoProfile.hourlyRate,
+            isEnabled: true,
+          },
+          {
+            id: isPickleball ? 'court-a2' : 'court-b2',
+            facilityId: undefined,
+            name: isPickleball ? 'Court 2 · Championship' : 'Court 2 · Maple Pro',
+            sportType: demoProfile.sportType,
+            tag: 'Tournament Court',
+            type: 'Pro Tournament Surface',
+            description: `Tournament-grade ${demoProfile.sportType} court at ₱${demoProfile.hourlyRate}/hr.`,
+            hourlyRate: demoProfile.hourlyRate,
+            isEnabled: true,
+          },
+          {
+            id: isPickleball ? 'court-a3' : 'court-b3',
+            facilityId: undefined,
+            name: isPickleball ? 'Court 3 · Club Acrylic' : 'Court 3 · Training',
+            sportType: demoProfile.sportType,
+            tag: 'Club Standard',
+            type: 'Standard Club Surface',
+            description: `Open-play ${demoProfile.sportType} court at ₱${demoProfile.hourlyRate}/hr.`,
             hourlyRate: demoProfile.hourlyRate,
             isEnabled: true,
           },
@@ -948,6 +1155,11 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [staffData, user, onboardingState, activePublicFacility, activePublicCourts, publicCourts, demoProfile]);
 
   const isUsingSupabaseData = Boolean(staffData?.activeFacility) || isDemoSession;
+  const activePortalRole: 'owner' | 'admin' | 'staff' = staffData?.activeRole
+    ? staffData.activeRole
+    : isDemoSession
+    ? demoRolePreview
+    : 'staff';
 
   return (
     <SupabaseAuthContext.Provider
@@ -962,6 +1174,11 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         isDemoSession,
         demoProfile,
         supabaseReservations,
+        financialSnapshot,
+        financialLoading,
+        refreshFinancialData,
+        activePortalRole,
+        setDemoRolePreview,
         isUsingSupabaseData,
         authError,
         isPasswordRecovery,

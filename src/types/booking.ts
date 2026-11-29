@@ -40,6 +40,9 @@ export interface Reservation {
   date: string; // YYYY-MM-DD
   timeSlotId: string;
   timeSlotLabel: string;
+  startTime?: string; // ISO 8601 timestamp
+  endTime?: string; // ISO 8601 timestamp
+  durationMinutes?: number;
   customerName: string;
   customerPhone?: string;
   customerEmail?: string;
@@ -51,6 +54,81 @@ export interface Reservation {
   reviewNotes?: string | null;
   isDemo?: boolean;
   createdAt: string;
+}
+
+export interface FacilityPaymentRecord {
+  id: string;
+  organization_id: string;
+  facility_id: string;
+  reservation_id: string;
+  provider_name: string;
+  provider_payment_id?: string | null;
+  status:
+    | 'pending'
+    | 'requires_action'
+    | 'processing'
+    | 'captured'
+    | 'failed'
+    | 'cancelled'
+    | 'refunded'
+    | 'partially_refunded'
+    | 'disputed';
+  currency: string;
+  expected_amount: number;
+  captured_amount: number;
+  refunded_amount: number;
+  commission_rate: number;
+  commission_amount: number;
+  owner_gross_share: number;
+  provider_fee_amount: number;
+  fee_allocation_status: 'undecided' | 'absorbed_by_platform' | 'deducted_from_owner';
+  captured_at?: string | null;
+  created_at: string;
+}
+
+export interface OrganizationBalanceRecord {
+  organization_id: string;
+  currency: string;
+  total_gross_settled: number;
+  total_commission_paid: number;
+  total_withdrawn: number;
+  pending_payout_amount: number;
+  unsettled_clearing_amount: number;
+  restricted_reserve_amount: number;
+  available_withdrawable_balance: number;
+  negative_recovery_balance?: number;
+  updated_at?: string;
+}
+
+export interface FinancialTransactionRecord {
+  id: string;
+  transaction_number?: number;
+  organization_id: string;
+  facility_id?: string | null;
+  transaction_type: string;
+  reference_id: string;
+  description: string;
+  created_at: string;
+}
+
+export interface ReconciliationOverviewRecord {
+  organization_id: string;
+  currency: string;
+  owner_gross_revenue_entitlement: number;
+  decomposition_drift?: number;
+  is_reconciled?: boolean;
+}
+
+export interface FacilityFinancialSnapshot {
+  isAuthorized: boolean;
+  role: 'owner' | 'admin' | 'staff';
+  source: 'supabase_ledger' | 'preview' | 'restricted';
+  balances: OrganizationBalanceRecord | null;
+  reconciliation: ReconciliationOverviewRecord | null;
+  payments: FacilityPaymentRecord[];
+  transactions: FinancialTransactionRecord[];
+  error: string | null;
+  fetchedAt: string | null;
 }
 
 export const DEFAULT_FACILITY_SETTINGS: FacilitySettings = {

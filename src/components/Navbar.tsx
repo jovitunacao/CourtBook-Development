@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Menu, X, LogOut, LayoutDashboard, ArrowRight } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
+import { BrandLogo } from './BrandLogo';
 
 interface NavbarProps {
   currentTab?: 'home' | 'booking' | 'partners' | 'admin' | 'settings';
@@ -101,14 +102,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => handleNav('home')}
-            className="flex items-center gap-2.5 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155DFB] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="LockaCourt Home"
+            className="flex items-center text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155DFB] rounded-xl whitespace-nowrap shrink-0 cursor-pointer transition-transform hover:opacity-95"
           >
-            <span className="w-8 h-8 rounded-lg bg-[#155DFB] flex items-center justify-center text-white font-extrabold text-sm tracking-tight group-hover:bg-[#104ad6] transition-colors">
-              L
-            </span>
-            <span className="font-extrabold text-lg tracking-tight text-[#101828] group-hover:text-[#155DFB] transition-colors whitespace-nowrap shrink-0">
-              LockaCourt
-            </span>
+            <BrandLogo variant="header" />
           </button>
 
           {/* Zone 2: Clean Single-Line Navigation Links */}
