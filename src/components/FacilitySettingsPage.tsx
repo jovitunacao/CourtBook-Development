@@ -312,11 +312,11 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
             {/* Navigation Breadcrumb / Sub-Tabs */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#101828] text-white text-xs font-bold uppercase tracking-wider mb-2">
-              <Shield className="w-3.5 h-3.5 text-blue-400" />
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#051332] text-white text-xs font-bold uppercase tracking-wider mb-2">
+              <Shield className="w-3.5 h-3.5 text-[#38BDF8]" />
               <span>Facility Configuration Console</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#101828] tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#051332] tracking-tight">
               Facility Settings &amp; Court Catalog
             </h1>
             <p className="text-slate-600 text-sm mt-1">
@@ -368,7 +368,7 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
                 Live Supabase Facility Settings (Read-Only)
               </span>
               <p className="text-purple-900/90 leading-relaxed">
-                You are currently managing <strong>{staffData?.activeFacility?.name}</strong> on LockaCourt.
+                You are currently managing <strong>{staffData?.activeFacility?.name}</strong> on LockACourt.
                 In accordance with database security architecture, live facility settings, operating hours,
                 and court schemas are governed through database migrations. Browser-side administrative updates
                 to live facilities are restricted.

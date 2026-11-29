@@ -9,24 +9,24 @@ export interface RouteSeoConfig {
 }
 
 const DEFAULT_SEO: RouteSeoConfig = {
-  title: 'LockaCourt - Sports Court Reservation Platform',
+  title: 'LockACourt - Sports Court Reservation Platform',
   description:
-    'Discover sports venues, check real-time court availability, and reserve courts in seconds on LockaCourt, operated by AratReserve.',
+    'Discover sports venues, check real-time court availability, and reserve courts in seconds on LockACourt, operated by AratReserve.',
   canonicalPath: '/',
 };
 
 export function resolveSeoForPath(pathname: string): RouteSeoConfig {
   if (pathname === '/partners') {
     return {
-      title: 'LockaCourt for Business - Sports Facility & Court Management',
+      title: 'LockACourt for Business - Sports Facility & Court Management',
       description:
-        'Manage reservations, courts, operating hours, and multi-venue schedules on LockaCourt for Business, operated by AratReserve.',
+        'Manage reservations, courts, operating hours, and multi-venue schedules on LockACourt for Business, operated by AratReserve.',
       canonicalPath: '/partners',
     };
   }
   if (pathname.startsWith('/book')) {
     return {
-      title: 'Book a Court - LockaCourt Online Reservations',
+      title: 'Book a Court - LockACourt Online Reservations',
       description:
         'Choose your sport, pick a location, inspect real-time court availability, and reserve your next match without creating an account.',
       canonicalPath: pathname,
@@ -34,25 +34,25 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
   }
   if (pathname === '/directory') {
     return {
-      title: 'Court Venue Directory - LockaCourt',
+      title: 'Court Venue Directory - LockACourt',
       description:
-        'Browse verified sports facilities and active pickleball, badminton, tennis, and multi-sport venues on LockaCourt.',
+        'Browse verified sports facilities and active pickleball, badminton, tennis, and multi-sport venues on LockACourt.',
       canonicalPath: '/directory',
     };
   }
   if (pathname.startsWith('/admin') || pathname.startsWith('/settings')) {
     return {
-      title: 'Partner Management Portal - LockaCourt',
+      title: 'Partner Management Portal - LockACourt',
       description:
-        'Manage venue reservations, court catalogs, and facility operating settings in your LockaCourt Partner Portal.',
+        'Manage venue reservations, court catalogs, and facility operating settings in your LockACourt Partner Portal.',
       canonicalPath: pathname,
       robots: 'noindex,nofollow',
     };
   }
   if (pathname === '/reset-password') {
     return {
-      title: 'Reset Password - LockaCourt Partner Portal',
-      description: 'Update your LockaCourt partner account password securely.',
+      title: 'Reset Password - LockACourt Partner Portal',
+      description: 'Update your LockACourt partner account password securely.',
       canonicalPath: '/reset-password',
       robots: 'noindex,nofollow',
     };

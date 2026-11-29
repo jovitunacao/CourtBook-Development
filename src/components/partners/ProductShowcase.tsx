@@ -82,8 +82,8 @@ export const ProductShowcase: React.FC = () => {
                 onClick={() => setActiveTab(tab.id)}
                 className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   selected
-                    ? 'bg-[#101828] text-white'
-                    : 'text-slate-600 hover:text-[#101828] hover:bg-white'
+                    ? 'bg-[#051332] text-white'
+                    : 'text-slate-600 hover:text-[#051332] hover:bg-white'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -104,7 +104,7 @@ export const ProductShowcase: React.FC = () => {
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   Reservations Management Console
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -117,7 +117,7 @@ export const ProductShowcase: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="p-4 rounded-xl bg-[#F5F7FA] border border-slate-200/80">
                 <span className="text-xs text-slate-500 font-semibold">Sample Active Bookings</span>
-                <p className="text-2xl font-extrabold text-[#101828] font-mono tabular-nums mt-1">18</p>
+                <p className="text-2xl font-extrabold text-[#051332] font-mono tabular-nums mt-1">18</p>
               </div>
               <div className="p-4 rounded-xl bg-[#F5F7FA] border border-slate-200/80">
                 <span className="text-xs text-slate-500 font-semibold">Pending Approval Holds</span>
@@ -145,10 +145,10 @@ export const ProductShowcase: React.FC = () => {
                   {SAMPLE_RESERVATIONS.map((row) => (
                     <tr key={row.ref} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 font-mono font-bold text-[#155DFB]">{row.ref}</td>
-                      <td className="px-4 py-3 font-semibold text-[#101828]">{row.guest}</td>
+                      <td className="px-4 py-3 font-semibold text-[#051332]">{row.guest}</td>
                       <td className="px-4 py-3 text-slate-700">{row.court}</td>
                       <td className="px-4 py-3 font-mono tabular-nums text-slate-600">{row.time}</td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-[#101828]">
+                      <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-[#051332]">
                         {row.amount}
                       </td>
                       <td className="px-4 py-3 font-semibold text-slate-700">{row.status}</td>
@@ -164,7 +164,7 @@ export const ProductShowcase: React.FC = () => {
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   Timezone-Aware Court Availability Grid
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -189,7 +189,7 @@ export const ProductShowcase: React.FC = () => {
                   key={slot.time}
                   className={`p-3.5 rounded-xl border text-xs ${
                     slot.open
-                      ? 'bg-white border-slate-200 text-[#101828]'
+                      ? 'bg-white border-slate-200 text-[#051332]'
                       : 'bg-slate-100 border-slate-200 text-slate-500'
                   }`}
                 >
@@ -207,7 +207,7 @@ export const ProductShowcase: React.FC = () => {
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   Court Catalog, Pricing &amp; Confirmation Policy
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -225,7 +225,7 @@ export const ProductShowcase: React.FC = () => {
               ].map((c) => (
                 <div key={c.name} className="p-4 rounded-xl bg-[#F5F7FA] border border-slate-200 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-extrabold text-[#101828]">{c.name}</span>
+                    <span className="text-sm font-extrabold text-[#051332]">{c.name}</span>
                     <span className="text-xs font-mono tabular-nums font-bold text-[#155DFB]">
                       {c.rate}
                     </span>
@@ -243,7 +243,7 @@ export const ProductShowcase: React.FC = () => {
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   Guided Guest Booking Flow
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -263,7 +263,7 @@ export const ProductShowcase: React.FC = () => {
               ].map((step) => (
                 <div
                   key={step}
-                  className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200 flex items-center gap-2 font-bold text-[#101828]"
+                  className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200 flex items-center gap-2 font-bold text-[#051332]"
                 >
                   <CheckCircle2 className="w-4 h-4 text-[#155DFB] shrink-0" />
                   <span>{step}</span>
@@ -277,7 +277,7 @@ export const ProductShowcase: React.FC = () => {
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   Owner Financial Breakdown &amp; Settlement View
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -292,7 +292,7 @@ export const ProductShowcase: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
               {[
                 { label: 'Gross booking revenue', value: '₱350.00', note: 'Sample single booking total' },
-                { label: 'LockaCourt platform commission (5%)', value: '-₱17.50', note: 'Deducted from owner share' },
+                { label: 'LockACourt platform commission (5%)', value: '-₱17.50', note: 'Deducted from owner share' },
                 { label: 'Applicable payment processing fees', value: 'Pending processor schedule', note: 'Subject to payment partner' },
                 { label: 'Refund adjustments', value: '₱0.00', note: 'Tracked per settled refund' },
                 { label: 'Owner net proceeds', value: '₱332.50', note: 'Excludes gateway fees & taxes' },
@@ -300,7 +300,7 @@ export const ProductShowcase: React.FC = () => {
               ].map((item) => (
                 <div key={item.label} className="p-4 rounded-xl bg-[#F5F7FA] border border-slate-200 space-y-1">
                   <p className="font-semibold text-slate-600">{item.label}</p>
-                  <p className="text-sm font-extrabold font-mono tabular-nums text-[#101828]">
+                  <p className="text-sm font-extrabold font-mono tabular-nums text-[#051332]">
                     {item.value}
                   </p>
                   <p className="text-[11px] text-slate-500">{item.note}</p>
@@ -314,7 +314,7 @@ export const ProductShowcase: React.FC = () => {
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   Equipment Rentals &amp; Facility Add-Ons
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -327,7 +327,7 @@ export const ProductShowcase: React.FC = () => {
             </div>
 
             <div className="p-5 rounded-xl bg-[#F5F7FA] border border-slate-200 text-xs text-slate-700 leading-relaxed space-y-2">
-              <p className="font-bold text-[#101828]">Current Development Status</p>
+              <p className="font-bold text-[#051332]">Current Development Status</p>
               <p>
                 Equipment catalog schema foundations have been prepared, while owner inventory management and unified customer add-on checkout remain under active development and are not yet enabled in live bookings.
               </p>

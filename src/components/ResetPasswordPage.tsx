@@ -10,6 +10,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
+import { BrandLogo } from './BrandLogo';
 
 interface ResetPasswordPageProps {
   onOpenSignIn: () => void;
@@ -56,16 +57,14 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onOpenSign
   return (
     <div className="min-h-[calc(100vh-140px)] bg-slate-50 py-14 px-4 sm:px-6 lg:px-8 flex items-center justify-center">
       <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-7 sm:p-8 shadow-sm space-y-6">
-        <div className="flex items-start gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shrink-0">
-            L
-          </div>
+        <div className="space-y-4">
+          <BrandLogo variant="gate" surface="light" />
           <div>
-            <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">
+            <h1 className="text-xl font-extrabold text-[#051332] tracking-tight">
               Set a New Password
             </h1>
             <p className="text-sm text-slate-600 mt-0.5">
-              Choose a new password for your LockaCourt partner account.
+              Choose a new password for your LockACourt partner account.
             </p>
           </div>
         </div>
@@ -91,7 +90,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onOpenSign
           <div className="space-y-4">
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
               {!isConfigured
-                ? "You're currently exploring a preview of LockaCourt. Password recovery is not available in this environment."
+                ? "You're currently exploring a preview of LockACourt. Password recovery is not available in this environment."
                 : 'Open the password reset link sent to your email address, or request a new reset email from the sign-in screen.'}
             </div>
             <div className="flex flex-col sm:flex-row gap-2.5">

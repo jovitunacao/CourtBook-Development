@@ -35,22 +35,22 @@ interface FaqItem {
 
 const PARTNER_FAQS: FaqItem[] = [
   {
-    question: 'What is LockaCourt?',
+    question: 'What is LockACourt?',
     answer:
-      'LockaCourt is an online sports court reservation and facility management platform operated by AratReserve. It helps players discover venues and book available court slots online while giving facility owners and staff a central portal to manage courts, operating hours, and bookings without building or maintaining their own booking website.',
+      'LockACourt is an online sports court reservation and facility management platform operated by AratReserve. It helps players discover venues and book available court slots online while giving facility owners and staff a central portal to manage courts, operating hours, and bookings without building or maintaining their own booking website.',
   },
   {
     question: 'Are there setup fees, monthly subscriptions, or hosting charges?',
     answer:
-      'No. LockaCourt charges zero setup fees, zero monthly subscription fees, zero platform hosting fees, and zero software maintenance charges. Every partner receives access to all available standard platform features without subscription tiers or paywalls.',
+      'No. LockACourt charges zero setup fees, zero monthly subscription fees, zero platform hosting fees, and zero software maintenance charges. Every partner receives access to all available standard platform features without subscription tiers or paywalls.',
   },
   {
-    question: 'How does LockaCourt earn?',
+    question: 'How does LockACourt earn?',
     answer:
-      'LockaCourt operates on a transparent commission-based business model tied to each successful paid booking. The exact platform commission rate, illustrative deduction breakdown, and acknowledgment terms are presented clearly during partner registration before you create an account. Applicable third-party payment processing fees, payout fees, taxes, and external operating expenses are separate.',
+      'LockACourt operates on a transparent commission-based business model tied to each successful paid booking. The exact platform commission rate, illustrative deduction breakdown, and acknowledgment terms are presented clearly during partner registration before you create an account. Applicable third-party payment processing fees, payout fees, taxes, and external operating expenses are separate.',
   },
   {
-    question: 'Who can become a LockaCourt partner?',
+    question: 'Who can become a LockACourt partner?',
     answer:
       'Commercial sports facilities, pickleball and padel clubs, badminton halls, tennis centers, indoor multi-sport gyms, and community sports complexes can apply to register a business account and onboard their courts.',
   },
@@ -62,7 +62,7 @@ const PARTNER_FAQS: FaqItem[] = [
   {
     question: 'Can my staff manage reservations?',
     answer:
-      'Yes. LockaCourt supports role-scoped access for owners, administrators, and staff members inside the protected management portal so teams can review, approve, decline, or cancel reservations per facility.',
+      'Yes. LockACourt supports role-scoped access for owners, administrators, and staff members inside the protected management portal so teams can review, approve, decline, or cancel reservations per facility.',
   },
   {
     question: 'Do customers need an account?',
@@ -355,20 +355,20 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
       step: '05',
       title: 'Start accepting eligible reservations',
       description:
-        'Publish active courts to LockaCourt’s venue discovery workflow and manage reservations in your portal.',
+        'Publish active courts to LockACourt’s venue discovery workflow and manage reservations in your portal.',
     },
   ];
 
   return (
-    <div className="bg-white text-[#101828]">
+    <div className="bg-white text-[#051332]">
       {/* 1. Business Hero */}
-      <section className="bg-[#101828] text-white border-b border-slate-800">
+      <section className="bg-[#051332] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-24">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
               <div className="space-y-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">
-                  LockaCourt for Business · Operated by AratReserve
+                <p className="text-xs font-bold uppercase tracking-wider text-[#38BDF8]">
+                  LockACourt for Business · Operated by AratReserve
                 </p>
 
                 <h1 className="text-[clamp(2.25rem,4.1vw,3.6rem)] font-extrabold tracking-tight text-white leading-[1.06] text-balance">
@@ -385,17 +385,17 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                   type="button"
                   data-testid="partners-register-cta"
                   onClick={onOpenPartnerRegister}
-                  className="min-h-[48px] px-7 py-3.5 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] px-5 sm:px-7 py-3.5 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer sm:whitespace-nowrap text-center w-full sm:w-auto max-w-full"
                 >
-                  <Building2 className="w-4 h-4" />
-                  <span>Become a LockaCourt Partner</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <Building2 className="w-4 h-4 shrink-0" />
+                  <span>Become a LockACourt Partner</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
 
                 <button
                   type="button"
                   onClick={scrollToFeatures}
-                  className="min-h-[48px] px-6 py-3.5 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-100 border border-slate-700 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] px-5 sm:px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 border border-white/20 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer sm:whitespace-nowrap text-center w-full sm:w-auto max-w-full"
                 >
                   <span>Explore Platform Features</span>
                 </button>
@@ -403,19 +403,19 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             </div>
 
             <div className="lg:col-span-6">
-              <div className="relative h-64 sm:h-80 lg:h-full min-h-[290px] lg:min-h-[410px] rounded-2xl overflow-hidden border border-slate-700/80 bg-slate-900">
+              <div className="relative h-64 sm:h-80 lg:h-full min-h-[290px] lg:min-h-[410px] rounded-2xl overflow-hidden border border-white/15 bg-[#081b47]">
                 {!heroImgFailed ? (
                   <img
                     src="/images/partners_facility_command_1795782137229.jpg"
-                    alt="Modern commercial multi-sport complex managed using LockaCourt for Business"
+                    alt="Modern commercial multi-sport complex managed using LockACourt for Business"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImgFailed(true)}
                     className="w-full h-full object-cover"
                   />
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
-                    <Building2 className="w-10 h-10 text-blue-400 mb-3" />
-                    <p className="text-lg font-bold text-white">LockaCourt for Business</p>
+                    <Building2 className="w-10 h-10 text-[#38BDF8] mb-3" />
+                    <p className="text-lg font-bold text-white">LockACourt for Business</p>
                     <p className="text-sm text-slate-300 mt-1 max-w-xs">
                       Reservations, court catalog, and staff controls in one facility portal.
                     </p>
@@ -438,26 +438,26 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
               <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
                 Accessible Platform Model
               </p>
-              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#101828] leading-[1.1] text-balance">
+              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#051332] leading-[1.1] text-balance">
                 Run Your Courts. Not Your IT Department.
               </h2>
               <p className="text-base text-slate-600 leading-relaxed">
                 Everything you need to manage your sports facility, without the expense and complexity of building your own booking system.
               </p>
               <p className="text-sm text-slate-700 leading-relaxed">
-                LockaCourt operates on a straightforward commission-based business model tied to successful paid bookings rather than recurring software bills. Complete commission terms are disclosed openly before you create your business account.
+                LockACourt operates on a straightforward commission-based business model tied to successful paid bookings rather than recurring software bills. Complete commission terms are disclosed openly before you create your business account.
               </p>
-              <p className="text-sm font-bold text-[#101828]">
+              <p className="text-sm font-bold text-[#051332]">
                 We take care of the technology so you can focus on growing your business.
               </p>
               <div className="pt-2">
                 <button
                   type="button"
                   onClick={onOpenPartnerRegister}
-                  className="min-h-[48px] px-7 py-3.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] px-5 sm:px-7 py-3.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer sm:whitespace-nowrap text-center w-full sm:w-auto max-w-full"
                 >
-                  <span>Become a LockaCourt Partner</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span>Become a LockACourt Partner</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
               </div>
             </div>
@@ -472,12 +472,12 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                     <span className="w-5 h-5 rounded-md bg-blue-50 text-[#155DFB] flex items-center justify-center shrink-0 mt-0.5">
                       <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                     </span>
-                    <span className="text-sm font-bold text-[#101828] leading-snug">{item}</span>
+                    <span className="text-sm font-bold text-[#051332] leading-snug">{item}</span>
                   </div>
                 ))}
               </div>
 
-              <div className="p-4 rounded-xl bg-[#101828] text-slate-200 text-xs leading-relaxed space-y-1">
+              <div className="p-4 rounded-xl bg-[#051332] text-slate-200 text-xs leading-relaxed space-y-1">
                 <p className="font-bold text-white">Clear financial boundaries</p>
                 <p>
                   Standard platform tools, hosting, and maintenance carry zero subscription charges. Third-party payment processing fees, payout fees, taxes, and external venue expenses remain separate and are never misrepresented as waived.
@@ -495,11 +495,11 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Operational Clarity
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
               Built to replace manual court scheduling friction
             </h2>
             <p className="text-sm sm:text-base text-slate-600">
-              Sports clubs spend hours answering repetitive availability messages and reconciling manual booking logs. LockaCourt organizes court scheduling into a single dependable workflow.
+              Sports clubs spend hours answering repetitive availability messages and reconciling manual booking logs. LockACourt organizes court scheduling into a single dependable workflow.
             </p>
           </div>
 
@@ -514,7 +514,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                   <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-[#155DFB] flex items-center justify-center">
                     <Icon className="w-5 h-5" />
                   </div>
-                  <h3 className="text-base font-extrabold text-[#101828]">
+                  <h3 className="text-base font-extrabold text-[#051332]">
                     {item.problem}
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed">
@@ -534,7 +534,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Interactive Product Preview
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
               Inspect the portal workflows before you onboard
             </h2>
             <p className="text-sm sm:text-base text-slate-600">
@@ -553,7 +553,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               All Standard Features Included
             </p>
-            <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-[#051332] text-balance">
               Every Partner Gets the Full Experience.
             </h2>
             <p className="text-sm sm:text-base text-slate-600">
@@ -592,7 +592,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                       </span>
                     </div>
 
-                    <h3 className="text-lg font-extrabold text-[#101828]">
+                    <h3 className="text-lg font-extrabold text-[#051332]">
                       {feat.title}
                     </h3>
 
@@ -607,7 +607,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
         </div>
       </section>
 
-      {/* 6. Building Your Own System vs. LockaCourt Comparison */}
+      {/* 6. Building Your Own System vs. LockACourt Comparison */}
       <section
         data-testid="build-vs-lockacourt-section"
         className="py-16 sm:py-22 bg-[#F5F7FA] border-b border-slate-200/80"
@@ -617,8 +617,8 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Infrastructure &amp; Operations Comparison
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
-              Building your own system vs. running on LockaCourt
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
+              Building your own system vs. running on LockACourt
             </h2>
             <p className="text-sm sm:text-base text-slate-600">
               Compare managing custom software infrastructure in-house against operating on a managed SaaS reservation platform with zero upfront software charges.
@@ -632,7 +632,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                 key={row.dimension}
                 className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3"
               >
-                <h3 className="text-sm font-extrabold text-[#101828] pb-2 border-b border-slate-100">
+                <h3 className="text-sm font-extrabold text-[#051332] pb-2 border-b border-slate-100">
                   {row.dimension}
                 </h3>
                 <div className="space-y-1">
@@ -646,9 +646,9 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                 </div>
                 <div className="p-3 rounded-xl bg-blue-50/40 border border-blue-100 space-y-1">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-[#155DFB]">
-                    LockaCourt Managed Platform
+                    LockACourt Managed Platform
                   </p>
-                  <div className="flex items-start gap-2 text-xs font-medium text-[#101828] leading-relaxed">
+                  <div className="flex items-start gap-2 text-xs font-medium text-[#051332] leading-relaxed">
                     <Check className="w-3.5 h-3.5 text-[#155DFB] shrink-0 mt-0.5" />
                     <span>{row.lockacourt}</span>
                   </div>
@@ -662,20 +662,20 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-[#101828] text-white text-xs sm:text-sm">
+                  <tr className="bg-[#051332] text-white text-xs sm:text-sm">
                     <th className="py-4 px-5 sm:px-6 font-bold w-1/4">Capability Area</th>
                     <th className="py-4 px-5 sm:px-6 font-bold w-[37.5%] text-slate-300">
                       Building &amp; Maintaining Your Own System
                     </th>
                     <th className="py-4 px-5 sm:px-6 font-bold w-[37.5%] text-blue-300">
-                      LockaCourt Managed Platform
+                      LockACourt Managed Platform
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
                   {COMPARISON_ROWS.map((row) => (
                     <tr key={row.dimension} className="hover:bg-slate-50/70">
-                      <td className="py-4 px-5 sm:px-6 font-extrabold text-[#101828] align-top">
+                      <td className="py-4 px-5 sm:px-6 font-extrabold text-[#051332] align-top">
                         {row.dimension}
                       </td>
                       <td className="py-4 px-5 sm:px-6 text-slate-600 align-top">
@@ -684,7 +684,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                           <span>{row.diy}</span>
                         </div>
                       </td>
-                      <td className="py-4 px-5 sm:px-6 text-[#101828] font-medium align-top bg-blue-50/25">
+                      <td className="py-4 px-5 sm:px-6 text-[#051332] font-medium align-top bg-blue-50/25">
                         <div className="flex items-start gap-2.5">
                           <Check className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
                           <span>{row.lockacourt}</span>
@@ -706,7 +706,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Capacity Planning
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
               Model your court utilization potential
             </h2>
             <p className="text-sm sm:text-base text-slate-600">
@@ -726,8 +726,8 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
               <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
                 Partner Onboarding Roadmap
               </p>
-              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
-                How to become a LockaCourt partner
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
+                How to become a LockACourt partner
               </h2>
               <p className="text-sm sm:text-base text-slate-600">
                 Set up your business profile, venue, and courts cleanly in minutes. Payment processing remains separate from initial registration and requires merchant verification.
@@ -737,10 +737,10 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <button
               type="button"
               onClick={onOpenPartnerRegister}
-              className="min-h-[44px] px-6 py-3 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap self-start md:self-auto"
+              className="min-h-[44px] px-5 sm:px-6 py-3 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer sm:whitespace-nowrap text-center w-full sm:w-auto max-w-full self-start md:self-auto"
             >
-              <span>Become a LockaCourt Partner</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>Become a LockACourt Partner</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
 
@@ -750,7 +750,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                 <span className="block text-sm font-mono font-bold text-[#155DFB] tabular-nums">
                   {s.step}.
                 </span>
-                <h3 className="text-base font-extrabold text-[#101828]">
+                <h3 className="text-base font-extrabold text-[#051332]">
                   {s.title}
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
@@ -769,7 +769,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Frequently Asked Questions
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
               Answers for prospective facility partners
             </h2>
           </div>
@@ -785,7 +785,7 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
                     onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
                     className="w-full px-6 py-5 text-left flex items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors cursor-pointer"
                   >
-                    <span className="text-sm sm:text-base font-bold text-[#101828]">
+                    <span className="text-sm sm:text-base font-bold text-[#051332]">
                       {faq.question}
                     </span>
                     <ChevronDown
@@ -809,23 +809,23 @@ export const PartnersPage: React.FC<PartnersPageProps> = ({ onOpenPartnerRegiste
       {/* 10. Final Conversion Banner */}
       <section className="py-16 sm:py-20 bg-[#F5F7FA]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="rounded-2xl bg-[#101828] text-white p-8 sm:p-12 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="rounded-2xl bg-[#051332] text-white p-8 sm:p-12 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
               <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
                 Ready to simplify bookings for your courts?
               </h2>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                Create your LockaCourt partner account to configure your facility, publish active courts, and manage reservations without setup fees or monthly subscriptions.
+                Create your LockACourt partner account to configure your facility, publish active courts, and manage reservations without setup fees or monthly subscriptions.
               </p>
             </div>
 
             <button
               type="button"
               onClick={onOpenPartnerRegister}
-              className="min-h-[48px] px-7 py-3.5 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap self-start lg:self-auto"
+              className="min-h-[48px] px-5 sm:px-7 py-3.5 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer sm:whitespace-nowrap text-center w-full sm:w-auto max-w-full self-start lg:self-auto"
             >
-              <span>Become a LockaCourt Partner</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>Become a LockACourt Partner</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </div>

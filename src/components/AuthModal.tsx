@@ -127,7 +127,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const result = await signIn(email, password);
     setIsSubmitting(false);
     if (result.success) {
-      setSuccessMsg('Welcome back! Opening your LockaCourt portal...');
+      setSuccessMsg('Welcome back! Opening your LockACourt portal...');
       setTimeout(() => {
         onClose();
         onAuthSuccess?.();
@@ -138,7 +138,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleSignUpSubmit = async () => {
     if (!isConfigured) {
       setLocalError(
-        "You're currently exploring a preview of LockaCourt. Account registration is not available in this environment."
+        "You're currently exploring a preview of LockACourt. Account registration is not available in this environment."
       );
       return;
     }
@@ -166,7 +166,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     if (!commissionAccepted) {
       setLocalError(
-        "Please acknowledge LockaCourt's 5% platform commission before creating your business account."
+        "Please acknowledge LockACourt's 5% platform commission before creating your business account."
       );
       return;
     }
@@ -187,7 +187,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (result.needsEmailVerification) {
       setVerificationNotice(
-        `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockaCourt partner account and start setting up your facility.`
+        `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt partner account and start setting up your facility.`
       );
       setPassword('');
       setConfirmPassword('');
@@ -196,7 +196,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     if (result.sessionCreated) {
-      setSuccessMsg('Your LockaCourt business account is ready! Opening facility setup...');
+      setSuccessMsg('Your LockACourt business account is ready! Opening facility setup...');
       setTimeout(() => {
         onClose();
         onAuthSuccess?.();
@@ -207,7 +207,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleForgotSubmit = async () => {
     if (!isConfigured) {
       setLocalError(
-        "You're currently exploring a preview of LockaCourt. Password recovery is not available in this environment."
+        "You're currently exploring a preview of LockACourt. Password recovery is not available in this environment."
       );
       return;
     }
@@ -293,7 +293,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const modalTitle =
     authMode === 'register'
-      ? 'Become a LockaCourt Partner'
+      ? 'Become a LockACourt Partner'
       : authMode === 'forgot'
       ? 'Reset Your Password'
       : 'Welcome Back';
@@ -319,27 +319,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         aria-labelledby="auth-modal-title"
         data-testid="auth-modal-dialog"
       >
-        {/* Clean Brand Header */}
-        <div className="px-6 pt-6 pb-5 border-b border-slate-100 relative">
+        {/* Midnight Navy Brand Header */}
+        <div className="px-6 pt-6 pb-5 bg-[#051332] text-white border-b border-white/10 relative">
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="absolute top-5 right-5 text-slate-400 hover:text-slate-700 p-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+            className="absolute top-5 right-5 text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
 
-          <div className="space-y-3 pr-8">
-            <BrandLogo variant="compact" />
+          <div className="space-y-3.5 pr-8">
+            <BrandLogo variant="auth" surface="dark" />
             <div>
               <h2
                 id="auth-modal-title"
-                className="text-xl font-extrabold text-[#101828] tracking-tight"
+                className="text-xl font-extrabold text-white tracking-tight"
               >
                 {modalTitle}
               </h2>
-              <p className="text-sm text-slate-600 mt-0.5">{modalSubtitle}</p>
+              <p className="text-sm text-slate-300 mt-0.5">{modalSubtitle}</p>
             </div>
           </div>
         </div>
@@ -354,7 +354,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             >
               <Info className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
               <p className="leading-relaxed">
-                You&apos;re currently exploring a preview of LockaCourt. Account registration is not
+                You&apos;re currently exploring a preview of LockACourt. Account registration is not
                 available in this environment.
               </p>
             </div>
@@ -591,7 +591,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     One Platform. All Features. No Monthly Fees.
                   </p>
                   <p className="text-xs text-slate-700 leading-relaxed">
-                    Enjoy access to all standard LockaCourt features without setup fees, monthly subscriptions or additional software maintenance charges.
+                    Enjoy access to all standard LockACourt features without setup fees, monthly subscriptions or additional software maintenance charges.
                   </p>
                 </div>
 
@@ -606,7 +606,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 <div className="space-y-1.5 text-xs text-slate-700 leading-relaxed">
                   <p>
-                    LockaCourt charges a 5% platform commission on the total amount of each successful paid booking, including court rentals, equipment rentals and booking add-ons.
+                    LockACourt charges a 5% platform commission on the total amount of each successful paid booking, including court rentals, equipment rentals and booking add-ons.
                   </p>
                   <p className="font-semibold text-[#101828]">
                     The commission is deducted from your booking revenue.
@@ -621,7 +621,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>LockaCourt commission:</span>
+                    <span>LockACourt commission:</span>
                     <span className="font-mono tabular-nums font-semibold text-slate-700">
                       PHP 17.50
                     </span>
@@ -651,7 +651,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#155DFB] focus:ring-[#155DFB] cursor-pointer shrink-0"
                   />
                   <span className="text-xs font-semibold text-[#101828] leading-snug">
-                    I understand and agree to LockaCourt&apos;s 5% platform commission on the total amount of each successful paid booking.
+                    I understand and agree to LockACourt&apos;s 5% platform commission on the total amount of each successful paid booking.
                   </span>
                 </label>
               </div>
@@ -692,7 +692,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <Building2 className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
               <p>
                 Your first step toward smarter court management. Create your business account to set
-                up your facility, manage reservations and grow your business with LockaCourt.
+                up your facility, manage reservations and grow your business with LockACourt.
               </p>
             </div>
           )}
@@ -739,20 +739,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => handleModeSwitch('signin')}
                 className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
               >
-                Already a LockaCourt partner?{' '}
+                Already a LockACourt partner?{' '}
                 <span className="font-bold text-[#155DFB] hover:text-[#104ad6]">Sign in.</span>
               </button>
             )}
 
             {authMode === 'signin' && (
               <div className="flex items-center justify-center gap-1 flex-wrap">
-                <span>New to LockaCourt?</span>
+                <span>New to LockACourt?</span>
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('register')}
                   className="font-bold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
                 >
-                  Become a LockaCourt Partner
+                  Become a LockACourt Partner
                 </button>
               </div>
             )}

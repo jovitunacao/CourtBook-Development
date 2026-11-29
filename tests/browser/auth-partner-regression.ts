@@ -138,13 +138,13 @@ async function run() {
     await dialog.waitFor({ timeout: 5000 });
 
     const regText = (await dialog.textContent()) || '';
-    assert.ok(regText.includes('Become a LockaCourt Partner'), 'Must display Become a LockaCourt Partner header');
+    assert.ok(regText.includes('Become a LockACourt Partner'), 'Must display Become a LockACourt Partner header');
     assert.ok(regText.includes('Start growing your sports facility today.'), 'Must display partner subtitle');
     assert.ok(regText.includes('Business Email Address'), 'Must label Business Email Address');
     assert.ok(regText.includes('Create My Business Account'), 'Must display Create My Business Account CTA');
-    assert.ok(regText.includes('Already a LockaCourt partner? Sign in.'), 'Must include Sign-In footer link');
+    assert.ok(regText.includes('Already a LockACourt partner? Sign in.'), 'Must include Sign-In footer link');
     assert.ok(
-      regText.includes("You're currently exploring a preview of LockaCourt. Account registration is not available in this environment."),
+      regText.includes("You're currently exploring a preview of LockACourt. Account registration is not available in this environment."),
       'Must display non-technical preview notice'
     );
 
@@ -161,7 +161,7 @@ async function run() {
       'Must display third-party fee exclusion sentence'
     );
     assert.ok(
-      regText.includes('I understand and agree to LockaCourt\'s 5% platform commission on the total amount of each successful paid booking.'),
+      regText.includes('I understand and agree to LockACourt\'s 5% platform commission on the total amount of each successful paid booking.'),
       'Must display exact commission acknowledgment label'
     );
     assert.ok(
@@ -195,7 +195,7 @@ async function run() {
     await saveShot(page, 'stage424-desktop-partner-register.png');
 
     // Switch to Sign-In via footer link
-    await dialog.getByRole('button', { name: /Already a LockaCourt partner\? Sign in\./i }).click();
+    await dialog.getByRole('button', { name: /Already a LockACourt partner\? Sign in\./i }).click();
     const signInText = (await dialog.textContent()) || '';
     assert.ok(signInText.includes('Welcome Back'), 'Sign-In modal must display Welcome Back');
     assert.ok(signInText.includes('Sign in to manage your sports facility.'), 'Sign-In subtitle required');
@@ -236,7 +236,7 @@ async function run() {
     assert.equal(mobileRegOverflow, false, 'Mobile partner registration modal must have zero horizontal overflow');
     await saveShot(mPage, 'stage424-mobile-partner-register.png');
 
-    await mDialog.getByRole('button', { name: /Already a LockaCourt partner\? Sign in\./i }).click();
+    await mDialog.getByRole('button', { name: /Already a LockACourt partner\? Sign in\./i }).click();
     await mDialog.getByRole('heading', { name: 'Welcome Back' }).waitFor({ timeout: 5000 });
     const mobileSignInOverflow = await mPage.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2
@@ -426,7 +426,7 @@ async function run() {
     assert.equal(await regErr.getByRole('button', { name: 'Retry' }).isVisible(), true);
 
     // Case 2C: Live Sign-In outage (503) -> shows friendly connection message, NO fallback to demo session
-    await liveDialog.getByRole('button', { name: /Already a LockaCourt partner\? Sign in\./i }).click();
+    await liveDialog.getByRole('button', { name: /Already a LockACourt partner\? Sign in\./i }).click();
     await liveDialog.locator('#auth-email-input').fill(testUserEmail);
     await liveDialog.locator('#auth-password-input').fill('StrongPartner#2026');
     await liveDialog.getByRole('button', { name: 'Sign In' }).click();
@@ -453,10 +453,10 @@ async function run() {
     await liveDialog.getByRole('button', { name: 'Sign In' }).click();
 
     await livePage.waitForURL('**/admin', { timeout: 6000 });
-    await livePage.getByRole('heading', { name: 'Launch Your LockaCourt Business' }).waitFor({ timeout: 6000 });
+    await livePage.getByRole('heading', { name: 'Launch Your LockACourt Business' }).waitFor({ timeout: 6000 });
     const wizardText = (await livePage.locator('main').textContent()) || '';
     assert.ok(
-      wizardText.includes("Welcome to LockaCourt! Let's set up your sports facility."),
+      wizardText.includes("Welcome to LockACourt! Let's set up your sports facility."),
       'Onboarding wizard must greet new partner warmly'
     );
 

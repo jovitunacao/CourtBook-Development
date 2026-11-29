@@ -28,26 +28,26 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
   };
 
   return (
-    <footer className="bg-[#101828] text-slate-400 border-t border-slate-800 text-sm">
+    <footer className="bg-[#051332] text-slate-300 border-t border-white/10 text-sm">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           {/* Brand Info */}
-          <div className="md:col-span-2 space-y-3.5">
+          <div className="md:col-span-2 space-y-4">
             <div className="flex items-center">
-              <BrandLogo variant="footer" />
+              <BrandLogo variant="footer" surface="dark" />
             </div>
             <p className="text-slate-300 text-sm max-w-md leading-relaxed">
               Sports court discovery, online scheduling, and venue operations platform built for players and athletic facilities.
             </p>
             <div className="flex items-center gap-2 text-xs text-slate-300 pt-1">
-              <Layers className="w-4 h-4 text-blue-400 shrink-0" />
+              <Layers className="w-4 h-4 text-[#38BDF8] shrink-0" />
               <span>
                 Operated by{' '}
                 <a
                   href="https://aratreserve.com"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="font-bold text-white hover:text-blue-300 underline underline-offset-2 transition-colors"
+                  className="font-bold text-white hover:text-[#38BDF8] underline underline-offset-2 transition-colors"
                 >
                   AratReserve
                 </a>
@@ -75,7 +75,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                 <button
                   type="button"
                   onClick={() => handleNav('booking')}
-                  className="hover:text-white transition-colors text-blue-400 font-semibold cursor-pointer"
+                  className="hover:text-white transition-colors text-[#38BDF8] font-semibold cursor-pointer"
                 >
                   Book a Court
                 </button>
@@ -104,19 +104,19 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
           {/* Booking Integrity Notice */}
           <div>
             <h4 className="text-white font-bold text-xs uppercase tracking-wider mb-3.5 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
+              <ShieldCheck className="w-4 h-4 text-[#A3E635] shrink-0" />
               <span>Schedule Integrity</span>
             </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-xs text-slate-300/90 leading-relaxed">
               Live reservations at{' '}
-              <span className="text-slate-200 font-semibold">lockacourt.com</span>{' '}
+              <span className="text-white font-semibold">lockacourt.com</span>{' '}
               verify facility operating hours, timezone bounds, and conflict-free court availability on the server.
             </p>
           </div>
         </div>
 
-        <div className="mt-10 pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-4">
-          <p>© {new Date().getFullYear()} LockaCourt · Operated by AratReserve.</p>
+        <div className="mt-10 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-4">
+          <p>© {new Date().getFullYear()} LockACourt · Operated by AratReserve.</p>
           <div className="flex items-center gap-4">
             <span className="text-slate-300 font-medium">lockacourt.com</span>
           </div>

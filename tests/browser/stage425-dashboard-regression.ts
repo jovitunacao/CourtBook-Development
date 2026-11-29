@@ -101,14 +101,14 @@ function getIsoHourManila(ymd: string, hour: number): string {
 async function verifyLogoImagesLoaded(page: any) {
   const states = await page.evaluate(() =>
     Array.from(document.querySelectorAll('img'))
-      .filter((img) => (img.getAttribute('src') || '').includes('C48B097B-A80A-4747-B0DC-131E9A2EBC70_bdd4419e.png'))
+      .filter((img) => (img.getAttribute('src') || '').includes('/assets/brand/lockacourt-'))
       .map((img) => ({
         src: img.getAttribute('src'),
         complete: img.complete,
         naturalWidth: img.naturalWidth,
       }))
   );
-  assert.ok(states.length >= 1, 'Expected uploaded LockaCourt logo <img> on page');
+  assert.ok(states.length >= 1, 'Expected LockACourt logo <img> on page');
   for (const s of states) {
     assert.ok(s.complete && s.naturalWidth > 0, `Logo image failed to load: ${s.src}`);
   }

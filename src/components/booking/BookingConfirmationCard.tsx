@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { CustomerConfirmationDetails } from '../../types/customerBooking';
 import { getLocalDateTimeUtcMs } from '../../lib/supabaseClient';
+import { BrandLogo } from '../BrandLogo';
 
 interface BookingConfirmationCardProps {
   details: CustomerConfirmationDetails;
@@ -70,7 +71,7 @@ export const BookingConfirmationCard: React.FC<BookingConfirmationCardProps> = (
     const icsContent = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//LockaCourt//Customer Booking//EN',
+      'PRODID:-//LockACourt//Customer Booking//EN',
       'BEGIN:VEVENT',
       `UID:${details.referenceCode}-${Date.now()}@lockacourt.com`,
       `DTSTAMP:${dtStamp}`,
@@ -88,7 +89,7 @@ export const BookingConfirmationCard: React.FC<BookingConfirmationCardProps> = (
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `LockaCourt-${details.referenceCode}.ics`);
+    link.setAttribute('download', `LockACourt-${details.referenceCode}.ics`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -123,18 +124,21 @@ export const BookingConfirmationCard: React.FC<BookingConfirmationCardProps> = (
       {/* Official Booking Pass Ticket */}
       <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
         {/* Ticket Header */}
-        <div className="p-6 bg-slate-900 text-white flex items-center justify-between">
-          <div>
-            <div className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
-              {details.isDemo ? 'Demo Reference Code' : 'Booking Reference'}
-            </div>
-            <div className={`text-xl sm:text-2xl font-black font-mono tracking-wider ${details.isDemo ? 'text-amber-400' : 'text-emerald-400'} mt-0.5`}>
-              {details.referenceCode}
+        <div className="p-6 bg-[#051332] text-white space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <BrandLogo variant="confirmation" surface="dark" />
+            <div className="px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-md text-xs font-bold flex items-center gap-1.5">
+              <ShieldCheck className={`w-4 h-4 ${details.isDemo ? 'text-amber-400' : 'text-[#A3E635]'}`} />
+              <span>{details.isDemo ? 'DEMO / SIMULATED' : 'Paid & Verified'}</span>
             </div>
           </div>
-          <div className="px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-md text-xs font-bold flex items-center gap-1.5">
-            <ShieldCheck className={`w-4 h-4 ${details.isDemo ? 'text-amber-400' : 'text-emerald-400'}`} />
-            <span>{details.isDemo ? 'DEMO / SIMULATED' : 'Paid & Verified'}</span>
+          <div className="pt-2 border-t border-white/10 flex items-baseline justify-between gap-3">
+            <div className="text-[10px] font-extrabold uppercase tracking-widest text-slate-300">
+              {details.isDemo ? 'Demo Reference Code' : 'Booking Reference'}
+            </div>
+            <div className={`text-xl sm:text-2xl font-black font-mono tracking-wider ${details.isDemo ? 'text-amber-400' : 'text-[#38BDF8]'}`}>
+              {details.referenceCode}
+            </div>
           </div>
         </div>
 

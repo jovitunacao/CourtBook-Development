@@ -191,23 +191,27 @@ export const HomePage: React.FC<HomePageProps> = ({
   ];
 
   return (
-    <div className="bg-white text-[#101828]">
-      {/* 1. Customer Hero Section */}
-      <section className="border-b border-slate-200/80 bg-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-22">
+    <div className="bg-white text-[#051332]">
+      {/* 1. Customer Hero Section — Strategic Midnight Navy Brand Stage */}
+      <section className="relative bg-[#051332] text-white border-b border-white/10 overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-24 right-0 w-[540px] h-[540px] rounded-full bg-[#155DFB]/15 blur-3xl"
+        />
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-22">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
             {/* Left Proposition & Actions */}
             <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
               <div className="space-y-4">
-                <p className="text-xs font-semibold tracking-wider uppercase text-[#155DFB]">
-                  LockaCourt · Sports Court Reservations
+                <p className="text-xs font-bold tracking-wider uppercase text-[#38BDF8]">
+                  LockACourt · Less Waiting. More Playing.
                 </p>
 
-                <h1 className="text-[clamp(2.25rem,4.2vw,3.75rem)] font-extrabold tracking-tight text-[#101828] leading-[1.06] text-balance">
+                <h1 className="text-[clamp(2.25rem,4.2vw,3.75rem)] font-extrabold tracking-tight text-white leading-[1.06] text-balance">
                   Your Next Game. Just a Few Taps Away.
                 </h1>
 
-                <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
+                <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
                   Discover sports venues, find your perfect schedule and spend more time doing what you love.
                 </p>
               </div>
@@ -218,7 +222,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     type="button"
                     data-testid="hero-get-started-cta"
                     onClick={handleFindCourt}
-                    className="min-h-[48px] px-7 py-3.5 bg-[#155DFB] hover:bg-[#104ad6] active:bg-[#0d3eb8] text-white font-bold text-base rounded-xl shadow-sm transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer whitespace-nowrap"
+                    className="min-h-[48px] px-7 py-3.5 bg-[#155DFB] hover:bg-[#2a6eff] active:bg-[#104ad6] text-white font-bold text-base rounded-xl shadow-md transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
                     <span>Find Your Court</span>
                     <ArrowRight className="w-4 h-4" />
@@ -228,13 +232,13 @@ export const HomePage: React.FC<HomePageProps> = ({
                     type="button"
                     data-testid="hero-for-owners-cta"
                     onClick={handleExploreBusiness}
-                    className="min-h-[48px] px-6 py-3.5 bg-[#F5F7FA] hover:bg-slate-200/70 text-[#101828] border border-slate-200 font-semibold text-sm rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                    className="min-h-[48px] px-6 py-3.5 bg-white/10 hover:bg-white/15 text-white border border-white/20 font-semibold text-sm rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                   >
                     <span>For Sports Facility Owners</span>
                   </button>
                 </div>
 
-                <p className="text-sm text-slate-600 font-medium">
+                <p className="text-sm text-[#A3E635] font-semibold">
                   No account required to book.
                 </p>
               </div>
@@ -242,19 +246,19 @@ export const HomePage: React.FC<HomePageProps> = ({
 
             {/* Right Dominant Architectural Court Visual */}
             <div className="lg:col-span-6">
-              <div className="relative h-64 sm:h-80 lg:h-full min-h-[290px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+              <div className="relative h-64 sm:h-80 lg:h-full min-h-[290px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-white/15 bg-[#081b47] shadow-2xl">
                 {!heroImageError ? (
                   <img
                     src="/images/hero_lockacourt_premier_1795782137344.jpg"
-                    alt="Premier sunlit multi-sport pickleball and tennis courts available to reserve on LockaCourt"
+                    alt="Premier sunlit multi-sport pickleball and tennis courts available to reserve on LockACourt"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImageError(true)}
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-[#101828] via-slate-900 to-[#155DFB]/40 flex flex-col items-center justify-center p-8 text-center text-white">
-                    <CalendarCheck className="w-10 h-10 text-blue-300 mb-3" />
-                    <p className="font-bold text-lg">LockaCourt Venues</p>
+                  <div className="w-full h-full bg-gradient-to-br from-[#051332] via-[#081b47] to-[#155DFB]/40 flex flex-col items-center justify-center p-8 text-center text-white">
+                    <CalendarCheck className="w-10 h-10 text-[#38BDF8] mb-3" />
+                    <p className="font-bold text-lg">LockACourt Venues</p>
                     <p className="text-sm text-slate-300 max-w-xs mt-1">
                       Real-time court schedules across active sports facilities.
                     </p>
@@ -271,10 +275,10 @@ export const HomePage: React.FC<HomePageProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="space-y-2.5 max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#155DFB]">
                 Sports Discovery
               </p>
-              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
                 Active sports open for reservation
               </h2>
               <p className="text-sm sm:text-base text-slate-600">
@@ -307,7 +311,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               data-testid="homepage-sports-empty"
               className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-xl mx-auto space-y-4"
             >
-              <h3 className="text-lg font-bold text-[#101828]">
+              <h3 className="text-lg font-bold text-[#051332]">
                 No public sports inventory currently listed
               </h3>
               <p className="text-sm text-slate-600">
@@ -338,11 +342,11 @@ export const HomePage: React.FC<HomePageProps> = ({
                     className="text-left bg-white rounded-2xl border border-slate-200 hover:border-[#155DFB] overflow-hidden transition-colors flex flex-col justify-between group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155DFB]"
                   >
                     <div>
-                      <div className="aspect-[4/3] w-full overflow-hidden bg-slate-900 relative">
+                      <div className="aspect-[4/3] w-full overflow-hidden bg-[#051332] relative">
                         {!imgFailed ? (
                           <img
                             src={sport.bannerUrl}
-                            alt={`${sport.name} court surface available to book on LockaCourt`}
+                            alt={`${sport.name} court surface available to book on LockACourt`}
                             loading="lazy"
                             referrerPolicy="no-referrer"
                             onError={() =>
@@ -351,11 +355,11 @@ export const HomePage: React.FC<HomePageProps> = ({
                             className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                           />
                         ) : (
-                          <div className="w-full h-full bg-gradient-to-br from-[#101828] to-slate-800 flex items-center justify-center p-6 text-white font-bold text-lg">
+                          <div className="w-full h-full bg-gradient-to-br from-[#051332] to-slate-800 flex items-center justify-center p-6 text-white font-bold text-lg">
                             {sport.name}
                           </div>
                         )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#101828]/60 via-transparent to-transparent" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#051332]/65 via-transparent to-transparent" />
                       </div>
 
                       <div className="p-6 space-y-2.5">
@@ -371,7 +375,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                           <span>{sport.standardDurationMinutes} min base</span>
                         </div>
 
-                        <h3 className="text-xl font-extrabold text-[#101828] group-hover:text-[#155DFB] transition-colors">
+                        <h3 className="text-xl font-extrabold text-[#051332] group-hover:text-[#155DFB] transition-colors">
                           {sport.name}
                         </h3>
 
@@ -402,10 +406,10 @@ export const HomePage: React.FC<HomePageProps> = ({
       <section className="py-16 sm:py-22 bg-white border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div className="space-y-2.5 max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#155DFB]">
               How It Works
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
               From venue discovery to confirmed court time in three steps
             </h2>
           </div>
@@ -414,12 +418,12 @@ export const HomePage: React.FC<HomePageProps> = ({
             {steps.map((step) => (
               <div
                 key={step.num}
-                className="pt-6 border-t border-slate-200 space-y-2.5"
+                className="pt-6 border-t-2 border-slate-200 space-y-2.5"
               >
                 <span className="block text-sm font-mono font-bold text-[#155DFB] tabular-nums">
                   {step.num}
                 </span>
-                <h3 className="text-lg font-extrabold text-[#101828]">
+                <h3 className="text-lg font-extrabold text-[#051332]">
                   {step.title}
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
@@ -435,10 +439,10 @@ export const HomePage: React.FC<HomePageProps> = ({
       <section className="py-16 sm:py-22 bg-[#F5F7FA] border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div className="space-y-2.5 max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#155DFB]">
               Built for Players
             </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#101828] text-balance">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#051332] text-balance">
               Simple scheduling built around how you play
             </h2>
           </div>
@@ -456,7 +460,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#155DFB] flex items-center justify-center">
                     <Icon className="w-5 h-5" />
                   </div>
-                  <h3 className="text-base font-extrabold text-[#101828]">
+                  <h3 className="text-base font-extrabold text-[#051332]">
                     {benefit.title}
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed max-w-xl">
@@ -472,11 +476,11 @@ export const HomePage: React.FC<HomePageProps> = ({
       {/* 5. Business Teaser Section */}
       <section id="for-owners" className="py-16 sm:py-22 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="rounded-2xl border border-slate-200 bg-[#101828] text-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+          <div className="rounded-2xl border border-slate-200 bg-[#051332] text-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
             <div className="lg:col-span-7 p-8 sm:p-12 lg:p-14 flex flex-col justify-center space-y-6">
               <div className="space-y-3">
-                <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">
-                  LockaCourt for Business · Operated by{' '}
+                <p className="text-xs font-bold uppercase tracking-wider text-[#38BDF8]">
+                  LockACourt for Business · Operated by{' '}
                   <a
                     href="https://aratreserve.com"
                     target="_blank"
@@ -502,17 +506,17 @@ export const HomePage: React.FC<HomePageProps> = ({
                   className="min-h-[48px] px-6 py-3 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Building2 className="w-4 h-4" />
-                  <span>Explore LockaCourt for Business</span>
+                  <span>Explore LockACourt for Business</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div className="lg:col-span-5 relative min-h-[260px] lg:min-h-[340px] bg-slate-800">
+            <div className="lg:col-span-5 relative min-h-[260px] lg:min-h-[340px] bg-[#081b47]">
               {!ownerImageError ? (
                 <img
                   src="/images/partners_facility_command_1795782137229.jpg"
-                  alt="Modern multi-court indoor sports arena managed with LockaCourt for Business"
+                  alt="Modern multi-court indoor sports arena managed with LockACourt for Business"
                   loading="lazy"
                   referrerPolicy="no-referrer"
                   onError={() => setOwnerImageError(true)}
@@ -520,8 +524,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center text-slate-300">
-                  <Building2 className="w-10 h-10 text-blue-400 mb-3" />
-                  <p className="text-sm font-bold text-white">LockaCourt for Business</p>
+                  <Building2 className="w-10 h-10 text-[#38BDF8] mb-3" />
+                  <p className="text-sm font-bold text-white">LockACourt for Business</p>
                   <p className="text-xs text-slate-400 mt-1">
                     Facility onboarding, court schedules, and staff management.
                   </p>

@@ -17,7 +17,7 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { HomePage } from './components/HomePage';
 import { VenueDirectory } from './components/VenueDirectory';
-import { AdminPage } from './components/AdminPage';
+import { AdminPage, AdminDashboardTab } from './components/AdminPage';
 import { FacilitySettingsPage } from './components/FacilitySettingsPage';
 import { AuthModal, AuthModalMode } from './components/AuthModal';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
@@ -57,6 +57,7 @@ function LockaCourtMainContent() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin');
+  const [activeAdminTab, setActiveAdminTab] = useState<AdminDashboardTab>('overview');
 
   const {
     isConfigured,
@@ -212,8 +213,10 @@ function LockaCourtMainContent() {
     // Authenticated offline demo staff session (no Supabase Auth `user`)
     if (!user && isDemoSession) {
       return (
-        <>
-          <ManagementPortalNav />
+        <ManagementPortalNav
+          activeAdminTab={activeAdminTab}
+          onSelectAdminTab={setActiveAdminTab}
+        >
           {tab === 'admin' ? (
             <AdminPage
               settings={activeSettings}
@@ -226,6 +229,8 @@ function LockaCourtMainContent() {
               onNavigateToBooking={handleStartBooking}
               onNavigateToSettings={handleOpenSettings}
               onOpenAuthModal={() => openAuthModal('signin')}
+              activeTab={activeAdminTab}
+              onTabChange={setActiveAdminTab}
             />
           ) : (
             <FacilitySettingsPage
@@ -236,7 +241,7 @@ function LockaCourtMainContent() {
               onNavigateToReservations={handleOpenAdmin}
             />
           )}
-        </>
+        </ManagementPortalNav>
       );
     }
 
@@ -248,8 +253,8 @@ function LockaCourtMainContent() {
               <Loader2 className="w-6 h-6 animate-spin" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-base font-bold text-slate-900">Opening Your Portal...</h3>
-              <p className="text-xs text-slate-500">Loading your LockaCourt partner workspace...</p>
+              <h3 className="text-base font-bold text-[#051332]">Opening Your Portal...</h3>
+              <p className="text-xs text-slate-500">Loading your LockACourt partner workspace...</p>
             </div>
           </div>
         </div>
@@ -357,8 +362,10 @@ function LockaCourtMainContent() {
     }
 
     return (
-      <>
-        <ManagementPortalNav />
+      <ManagementPortalNav
+        activeAdminTab={activeAdminTab}
+        onSelectAdminTab={setActiveAdminTab}
+      >
         {tab === 'admin' ? (
           <AdminPage
             settings={mappedFacilitySettings}
@@ -371,6 +378,8 @@ function LockaCourtMainContent() {
             onNavigateToBooking={handleStartBooking}
             onNavigateToSettings={handleOpenSettings}
             onOpenAuthModal={() => openAuthModal('signin')}
+            activeTab={activeAdminTab}
+            onTabChange={setActiveAdminTab}
           />
         ) : (
           <FacilitySettingsPage
@@ -381,7 +390,7 @@ function LockaCourtMainContent() {
             onNavigateToReservations={handleOpenAdmin}
           />
         )}
-      </>
+      </ManagementPortalNav>
     );
   };
 

@@ -55,14 +55,14 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
   const metadataRaw = fs.readFileSync(path.resolve('metadata.json'), 'utf8');
   const metadata = JSON.parse(metadataRaw);
 
-  assert.ok(indexHtml.includes('<title>LockaCourt - Sports Court Reservation Platform</title>'));
+  assert.ok(indexHtml.includes('<title>LockACourt - Sports Court Reservation Platform</title>'));
   assert.ok(indexHtml.includes('AratReserve'));
   assert.ok(indexHtml.includes('https://lockacourt.com'));
-  assert.ok(indexHtml.includes('og:site_name" content="LockaCourt"'));
+  assert.ok(indexHtml.includes('og:site_name" content="LockACourt"'));
   assert.ok(!/courtbook|booksuite/i.test(indexHtml), 'index.html must not contain CourtBook or BookSuite');
 
-  assert.equal(metadata.name, 'LockaCourt - Sports Court Reservation Platform');
-  assert.ok(metadata.description.includes('LockaCourt') && metadata.description.includes('AratReserve'));
+  assert.equal(metadata.name, 'LockACourt - Sports Court Reservation Platform');
+  assert.ok(metadata.description.includes('LockACourt') && metadata.description.includes('AratReserve'));
   assert.ok(!/courtbook|booksuite/i.test(metadataRaw), 'metadata.json must not contain CourtBook or BookSuite');
   assert.ok(
     Array.isArray(metadata.majorCapabilities) &&
@@ -82,13 +82,13 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
     })
   );
 
-  assert.ok(navbarHtml.includes('LockaCourt'), 'Navbar must render LockaCourt');
+  assert.ok(navbarHtml.includes('LockACourt'), 'Navbar must render LockACourt');
   assert.ok(navbarHtml.includes('AratReserve'), 'Navbar must credit AratReserve');
   assert.ok(navbarHtml.includes('https://aratreserve.com'), 'Navbar must link to aratreserve.com');
   assert.ok(!/courtbook|booksuite|phase 1/i.test(navbarHtml), 'Navbar must not expose CourtBook, BookSuite, or Phase 1');
 
   const footerHtml = renderWithProviders(React.createElement(Footer));
-  assert.ok(footerHtml.includes('LockaCourt'), 'Footer must render LockaCourt');
+  assert.ok(footerHtml.includes('LockACourt'), 'Footer must render LockACourt');
   assert.ok(footerHtml.includes('Operated by'), 'Footer must render Operated by AratReserve');
   assert.ok(footerHtml.includes('https://aratreserve.com'), 'Footer must link to aratreserve.com');
   assert.ok(footerHtml.includes('lockacourt.com'), 'Footer must display lockacourt.com');
@@ -108,7 +108,7 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
       activeReservationsCount: 1,
     })
   );
-  assert.ok(homeHtml.includes('LockaCourt'), 'HomePage must display LockaCourt');
+  assert.ok(homeHtml.includes('LockACourt'), 'HomePage must display LockACourt');
   assert.ok(homeHtml.includes('AratReserve'), 'HomePage must credit AratReserve');
   assert.ok(!/courtbook|booksuite/i.test(homeHtml), 'HomePage must not expose CourtBook or BookSuite');
 
@@ -122,7 +122,7 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
       onRetry: () => {},
     })
   );
-  assert.ok(dirHtml.includes('Fetching venues from LockaCourt directory...'));
+  assert.ok(dirHtml.includes('Fetching venues from LockACourt directory...'));
   assert.ok(!/courtbook|booksuite/i.test(dirHtml), 'VenueDirectory loading copy must not expose CourtBook/BookSuite');
 
   const authHtml = renderWithProviders(
@@ -143,11 +143,11 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
       onClose: () => {},
     })
   );
-  assert.ok(regAuthHtml.includes('Become a LockaCourt Partner'), 'Registration modal must display Become a LockaCourt Partner');
+  assert.ok(regAuthHtml.includes('Become a LockACourt Partner'), 'Registration modal must display Become a LockACourt Partner');
   assert.ok(regAuthHtml.includes('Start growing your sports facility today.'), 'Registration modal must display approved subtitle');
   assert.ok(regAuthHtml.includes('owner@sportsclub.com'), 'Registration modal must use owner@sportsclub.com placeholder');
   assert.ok(regAuthHtml.includes('Create My Business Account'), 'Registration modal must display Create My Business Account CTA');
-  assert.ok(regAuthHtml.includes('Already a LockaCourt partner?'), 'Registration modal must include sign-in switch link');
+  assert.ok(regAuthHtml.includes('Already a LockACourt partner?'), 'Registration modal must include sign-in switch link');
   assert.ok(!/courtbook|booksuite|supabase|multi-tenant rls|offline \/ demo mode/i.test(regAuthHtml), 'Registration modal must not expose legacy names or technical jargon');
 
   const bannerHtml = renderWithProviders(React.createElement(SupabaseStatusBanner));
@@ -159,7 +159,7 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
 
 // Test 4: Canonical domain, www normalization, and auth redirect URL resolution
 {
-  assert.equal(BRAND_NAME, 'LockaCourt');
+  assert.equal(BRAND_NAME, 'LockACourt');
   assert.equal(PARENT_BUSINESS_NAME, 'AratReserve');
   assert.equal(PARENT_BUSINESS_URL, 'https://aratreserve.com');
   assert.equal(CANONICAL_APP_BASE_URL, 'https://lockacourt.com');
@@ -191,16 +191,16 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
     path.resolve('src/components/booking/BookingConfirmationCard.tsx'),
     'utf8'
   );
-  assert.ok(cardSource.includes('PRODID:-//LockaCourt//Customer Booking//EN'));
+  assert.ok(cardSource.includes('PRODID:-//LockACourt//Customer Booking//EN'));
   assert.ok(cardSource.includes('@lockacourt.com'));
-  assert.ok(cardSource.includes('LockaCourt-${details.referenceCode}.ics'));
+  assert.ok(cardSource.includes('LockACourt-${details.referenceCode}.ics'));
   assert.ok(!/courtbook|booksuite/i.test(cardSource), 'BookingConfirmationCard must not contain CourtBook/BookSuite');
 
   const wizardSource = fs.readFileSync(
     path.resolve('src/components/OwnerOnboardingWizard.tsx'),
     'utf8'
   );
-  assert.ok(wizardSource.includes('Launch Your LockaCourt Business'));
+  assert.ok(wizardSource.includes('Launch Your LockACourt Business'));
   assert.ok(wizardSource.includes('lockacourt.com/org/'));
   assert.ok(wizardSource.includes('lockacourt.com/'));
   assert.ok(!/courtbook|booksuite/i.test(wizardSource), 'OwnerOnboardingWizard must not contain CourtBook/BookSuite');
@@ -209,9 +209,9 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
     path.resolve('src/components/BookingPage.tsx'),
     'utf8'
   );
-  assert.ok(bookingPageSource.includes('recorded in the LockaCourt system'));
-  assert.ok(bookingPageSource.includes('Official booking recorded in LockaCourt.'));
-  assert.ok(bookingPageSource.includes('recorded in the LockaCourt database.'));
+  assert.ok(bookingPageSource.includes('recorded in the LockACourt system'));
+  assert.ok(bookingPageSource.includes('Official booking recorded in LockACourt.'));
+  assert.ok(bookingPageSource.includes('recorded in the LockACourt database.'));
 
   passed++;
   console.log('✓ Test 5: Calendar export, Onboarding Wizard, and BookingPage copy verified');
@@ -268,15 +268,15 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
   assert.ok(partnersHtml.includes('You Manage the Courts. We Simplify the Bookings.'));
   assert.ok(partnersHtml.includes('Run Your Courts. Not Your IT Department.'));
   assert.ok(partnersHtml.includes('Every Partner Gets the Full Experience.'));
-  assert.ok(partnersHtml.includes('Building your own system vs. running on LockaCourt'));
+  assert.ok(partnersHtml.includes('Building your own system vs. running on LockACourt'));
   assert.ok(partnersHtml.includes('No website development costs.'));
   assert.ok(partnersHtml.includes('No monthly subscription fees.'));
   assert.ok(partnersHtml.includes('We take care of the technology so you can focus on growing your business.'));
   assert.ok(partnersHtml.includes('Coming Soon · Merchant Onboarding'));
   assert.ok(partnersHtml.includes('In Development'));
-  assert.ok(partnersHtml.includes('Become a LockaCourt Partner'));
+  assert.ok(partnersHtml.includes('Become a LockACourt Partner'));
   assert.ok(partnersHtml.includes('Model your court utilization potential'));
-  assert.ok(!/100%\s*free|free\s*platform|free\s*to\s*use|entirely\s*free/i.test(partnersHtml), 'Must not claim LockaCourt is free');
+  assert.ok(!/100%\s*free|free\s*platform|free\s*to\s*use|entirely\s*free/i.test(partnersHtml), 'Must not claim LockACourt is free');
   assert.ok(
     !partnersHtml.includes('We Earn When You Earn'),
     'PartnersPage must not feature a prominent 5% commission pricing block per Revised Commission Presentation'
@@ -296,7 +296,7 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
     })
   );
   assert.ok(regAuthHtml.includes('One Platform. All Features. No Monthly Fees.'));
-  assert.ok(regAuthHtml.includes('Enjoy access to all standard LockaCourt features without setup fees, monthly subscriptions or additional software maintenance charges.'));
+  assert.ok(regAuthHtml.includes('Enjoy access to all standard LockACourt features without setup fees, monthly subscriptions or additional software maintenance charges.'));
   assert.ok(regAuthHtml.includes('We Earn When You Earn.'));
   assert.ok(regAuthHtml.includes('5% per successful paid booking'));
   assert.ok(regAuthHtml.includes('The commission is deducted from your booking revenue.'));

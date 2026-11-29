@@ -68,6 +68,8 @@ interface AdminPageProps {
   onNavigateToBooking: () => void;
   onNavigateToSettings: () => void;
   onOpenAuthModal?: () => void;
+  activeTab?: AdminDashboardTab;
+  onTabChange?: (tab: AdminDashboardTab) => void;
 }
 
 export const AdminPage: React.FC<AdminPageProps> = ({
@@ -81,6 +83,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onNavigateToBooking,
   onNavigateToSettings,
   onOpenAuthModal,
+  activeTab: controlledActiveTab,
+  onTabChange,
 }) => {
   const {
     user,
@@ -105,7 +109,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   } = useSupabaseAuth();
 
   const [dataSource, setDataSource] = useState<'supabase' | 'local'>('supabase');
-  const [activeTab, setActiveTab] = useState<AdminDashboardTab>('overview');
+  const [internalActiveTab, setInternalActiveTab] = useState<AdminDashboardTab>('overview');
+  const activeTab = controlledActiveTab ?? internalActiveTab;
+  const setActiveTab = (tab: AdminDashboardTab) => {
+    setInternalActiveTab(tab);
+    onTabChange?.(tab);
+  };
   const [cancelFeedback, setCancelFeedback] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
 
@@ -367,12 +376,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <Loader2 className="w-6 h-6 animate-spin" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-[#101828]">
+              <h3 className="text-base font-bold text-[#051332]">
                 Verifying Organization Membership
               </h3>
               <p className="text-xs text-slate-500 mt-1">
                 Checking organization access and roles for{' '}
-                <strong className="text-[#101828]">{user.email}</strong>...
+                <strong className="text-[#051332]">{user.email}</strong>...
               </p>
             </div>
           </div>
@@ -432,19 +441,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     ID: {user.id.slice(0, 8)}...
                   </span>
                 </div>
-                <h2 className="text-xl font-extrabold text-[#101828] tracking-tight">
+                <h2 className="text-xl font-extrabold text-[#051332] tracking-tight">
                   Organization Setup Required
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Signed in as <strong className="text-[#101828]">{user.email}</strong>
+                  Signed in as <strong className="text-[#051332]">{user.email}</strong>
                 </p>
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F5F7FA] border border-slate-200 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#101828]">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#051332]">
                 <Info className="w-4 h-4 text-[#155DFB] shrink-0" />
-                <span>Welcome to LockaCourt!</span>
+                <span>Welcome to LockACourt!</span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Your owner account has been registered and verified. However, you do not have an active
@@ -474,7 +483,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <button
                   type="button"
                   onClick={() => signOut()}
-                  className="px-3.5 py-2.5 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="px-3.5 py-2.5 rounded-xl bg-[#051332] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Sign Out</span>
@@ -503,7 +512,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             aria-label="Switch organization"
                             value={staffData.activeOrganization?.id || ''}
                             onChange={(e) => switchOrganization(e.target.value)}
-                            className="appearance-none bg-[#F5F7FA] border border-slate-200 rounded-xl px-3 py-1.5 pr-8 text-xs font-bold text-[#101828] focus:outline-none focus:ring-2 focus:ring-[#155DFB] cursor-pointer"
+                            className="appearance-none bg-[#F5F7FA] border border-slate-200 rounded-xl px-3 py-1.5 pr-8 text-xs font-bold text-[#051332] focus:outline-none focus:ring-2 focus:ring-[#155DFB] cursor-pointer"
                           >
                             {staffData.userOrganizations.map((uo) => (
                               <option key={uo.organization.id} value={uo.organization.id}>
@@ -515,7 +524,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         </div>
                       ) : (
                         <div className="flex items-center gap-2">
-                          <span className="text-sm font-extrabold text-[#101828]">
+                          <span className="text-sm font-extrabold text-[#051332]">
                             {staffData.activeOrganization?.name || 'Authorized Organization'}
                           </span>
                           <span className="text-[11px] uppercase font-bold px-2 py-0.5 rounded-md bg-blue-50 text-[#155DFB] border border-blue-200">
@@ -539,7 +548,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             data-testid="facility-switcher"
                             value={staffData.activeFacility?.id || ''}
                             onChange={(e) => switchFacility(e.target.value)}
-                            className="appearance-none bg-[#F5F7FA] border border-slate-200 rounded-xl px-3 py-1.5 pr-8 text-xs font-bold text-[#101828] focus:outline-none focus:ring-2 focus:ring-[#155DFB] cursor-pointer"
+                            className="appearance-none bg-[#F5F7FA] border border-slate-200 rounded-xl px-3 py-1.5 pr-8 text-xs font-bold text-[#051332] focus:outline-none focus:ring-2 focus:ring-[#155DFB] cursor-pointer"
                           >
                             {staffData.availableFacilities.map((f) => (
                               <option key={f.id} value={f.id}>
@@ -565,7 +574,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <Shield className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span>
                       Tenant Isolation Active &bull;{' '}
-                      <strong className="text-[#101828] uppercase">{staffData.activeRole}</strong> Scope
+                      <strong className="text-[#051332] uppercase">{staffData.activeRole}</strong> Scope
                     </span>
                   </div>
                 </div>
@@ -583,8 +592,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       onClick={() => setDataSource('supabase')}
                       className={`px-3 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
                         isDisplayingSupabase
-                          ? 'bg-[#101828] text-white font-bold'
-                          : 'text-slate-600 hover:text-[#101828]'
+                          ? 'bg-[#051332] text-white font-bold'
+                          : 'text-slate-600 hover:text-[#051332]'
                       }`}
                     >
                       <Database className="w-3.5 h-3.5" />
@@ -600,7 +609,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       className={`px-3 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
                         !isDisplayingSupabase
                           ? 'bg-[#155DFB] text-white font-bold'
-                          : 'text-slate-600 hover:text-[#101828]'
+                          : 'text-slate-600 hover:text-[#051332]'
                       }`}
                     >
                       <Layers className="w-3.5 h-3.5" />
@@ -622,8 +631,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         onClick={() => setDemoRolePreview('owner')}
                         className={`px-2.5 py-1 rounded-md cursor-pointer ${
                           activePortalRole === 'owner'
-                            ? 'bg-white text-[#101828] font-bold shadow-xs'
-                            : 'text-slate-600 hover:text-[#101828]'
+                            ? 'bg-white text-[#051332] font-bold shadow-xs'
+                            : 'text-slate-600 hover:text-[#051332]'
                         }`}
                       >
                         Owner
@@ -634,8 +643,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         onClick={() => setDemoRolePreview('staff')}
                         className={`px-2.5 py-1 rounded-md cursor-pointer ${
                           activePortalRole === 'staff'
-                            ? 'bg-white text-[#101828] font-bold shadow-xs'
-                            : 'text-slate-600 hover:text-[#101828]'
+                            ? 'bg-white text-[#051332] font-bold shadow-xs'
+                            : 'text-slate-600 hover:text-[#051332]'
                         }`}
                       >
                         Staff (Masked Finance)
@@ -662,7 +671,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     ? 'Owner Business Dashboard & Intelligence Center'
                     : 'Staff Operations & Scheduling Console'}
                 </p>
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-[#101828] tracking-tight mt-0.5">
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-[#051332] tracking-tight mt-0.5">
                   {settings.name}
                 </h1>
                 <p className="text-slate-600 text-xs sm:text-sm mt-1">
@@ -681,7 +690,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   type="button"
                   data-testid="export-csv-btn"
                   onClick={handleExportCsv}
-                  className="px-3.5 py-2 bg-white hover:bg-slate-50 text-[#101828] border border-slate-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-3.5 py-2 bg-white hover:bg-slate-50 text-[#051332] border border-slate-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                   <span>Export CSV</span>
@@ -781,8 +790,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       onClick={() => setActiveTab(tab.id)}
                       className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                         active
-                          ? 'bg-[#101828] text-white'
-                          : 'bg-[#F5F7FA] text-slate-600 hover:text-[#101828] hover:bg-slate-200/60'
+                          ? 'bg-[#051332] text-white'
+                          : 'bg-[#F5F7FA] text-slate-600 hover:text-[#051332] hover:bg-slate-200/60'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -824,8 +833,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         onClick={() => setDateFilter(preset.id)}
                         className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                           dateFilter === preset.id
-                            ? 'bg-white text-[#101828] shadow-xs font-bold'
-                            : 'text-slate-600 hover:text-[#101828]'
+                            ? 'bg-white text-[#051332] shadow-xs font-bold'
+                            : 'text-slate-600 hover:text-[#051332]'
                         }`}
                       >
                         {preset.label}
@@ -896,7 +905,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     Active Bookings ({dateBounds.label})
                   </span>
                   <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-black text-[#101828] font-mono tabular-nums">
+                    <span className="text-2xl font-black text-[#051332] font-mono tabular-nums">
                       {activeBookingsInView}
                     </span>
                     <span className="text-xs text-slate-500 font-medium tabular-nums">
@@ -925,7 +934,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </span>
                   {financialMetrics.isFinancialAuthorized ? (
                     <div>
-                      <span className="text-2xl font-black text-[#101828] font-mono tabular-nums block">
+                      <span className="text-2xl font-black text-[#051332] font-mono tabular-nums block">
                         {formatMoney(financialMetrics.confirmedBookingValue)}
                       </span>
                       <span className="text-[11px] text-slate-500">
@@ -1018,7 +1027,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
                 <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold text-[#101828]">
+                    <h2 className="text-base font-bold text-[#051332]">
                       {isDisplayingSupabase
                         ? isDemoSession
                           ? 'Preview Facility Reservations'
@@ -1042,7 +1051,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center mb-3">
                       <Calendar className="w-6 h-6" />
                     </div>
-                    <h3 className="text-base font-bold text-[#101828] mb-1">
+                    <h3 className="text-base font-bold text-[#051332] mb-1">
                       {isDisplayingSupabase && !isDemoSession
                         ? 'No Live Reservations Found'
                         : 'No Reservations Match Current Filters'}
@@ -1106,7 +1115,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                     {item.customerName.charAt(0).toUpperCase()}
                                   </div>
                                   <div>
-                                    <div className="font-bold text-[#101828]">
+                                    <div className="font-bold text-[#051332]">
                                       {item.customerName}
                                     </div>
                                     {item.customerPhone && (
@@ -1143,7 +1152,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               </td>
 
                               {financialMetrics.isFinancialAuthorized && (
-                                <td className="px-3 py-3.5 whitespace-nowrap font-bold text-[#101828] font-mono tabular-nums">
+                                <td className="px-3 py-3.5 whitespace-nowrap font-bold text-[#051332] font-mono tabular-nums">
                                   {settings.currency}
                                   {item.price}
                                 </td>

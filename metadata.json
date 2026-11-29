@@ -1,6 +1,6 @@
 {
-  "name": "LockaCourt - Sports Court Reservation Platform",
-  "description": "Book pickleball, badminton, tennis, and sports courts in seconds on LockaCourt, operated by AratReserve.",
+  "name": "LockACourt - Sports Court Reservation Platform",
+  "description": "Book pickleball, badminton, tennis, and sports courts in seconds on LockACourt, operated by AratReserve.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

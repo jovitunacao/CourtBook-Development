@@ -2,8 +2,13 @@
 
 @layer base {
   :root {
+    --lc-midnight-navy: #051332;
+    --lc-deep-navy: #081b47;
     --lc-electric-blue: #155DFB;
-    --lc-midnight-navy: #101828;
+    --lc-cyan-accent: #00AEEF;
+    --lc-cyan-bright: #38BDF8;
+    --lc-lime-accent: #84CC16;
+    --lc-lime-bright: #A3E635;
     --lc-cloud-white: #F5F7FA;
   }
 
@@ -13,7 +18,7 @@
 
   body {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    color: #101828;
+    color: #051332;
     background-color: #ffffff;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

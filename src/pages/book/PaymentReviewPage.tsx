@@ -325,7 +325,7 @@ export const PaymentReviewPage: React.FC = () => {
     <BookingPageLayout
       currentStep={6}
       title="Review & Complete Payment"
-      subtitle="Pay securely via LockaCourt Checkout (GCash, Maya, Cards, Online Banking, QR Ph)"
+      subtitle="Pay securely via LockACourt Checkout (GCash, Maya, Cards, Online Banking, QR Ph)"
       backUrl="/book/details"
     >
       <PaymentCheckoutBridge

@@ -82,7 +82,7 @@ export const UtilizationCalculator: React.FC = () => {
             <p className="text-xs font-semibold uppercase tracking-wider text-[#155DFB]">
               Court Utilization Estimator
             </p>
-            <h3 className="text-xl sm:text-2xl font-extrabold text-[#101828] tracking-tight">
+            <h3 className="text-xl sm:text-2xl font-extrabold text-[#051332] tracking-tight">
               Explore facility capacity &amp; gross revenue potential
             </h3>
             <p className="text-sm text-slate-600">
@@ -93,7 +93,7 @@ export const UtilizationCalculator: React.FC = () => {
           <div className="space-y-5">
             {/* Number of courts */}
             <div>
-              <div className="flex items-center justify-between text-xs font-bold text-[#101828] mb-1.5">
+              <div className="flex items-center justify-between text-xs font-bold text-[#051332] mb-1.5">
                 <label htmlFor="calc-courts">Number of courts</label>
                 <span className="font-mono tabular-nums text-[#155DFB]" data-testid="calc-courts-val">
                   {metrics.safeCourts} courts
@@ -116,14 +116,14 @@ export const UtilizationCalculator: React.FC = () => {
                   max={100}
                   value={courtsCount}
                   onChange={(e) => setCourtsCount(Number(e.target.value) || 1)}
-                  className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono tabular-nums text-right text-[#101828]"
+                  className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono tabular-nums text-right text-[#051332]"
                 />
               </div>
             </div>
 
             {/* Hourly rate */}
             <div>
-              <div className="flex items-center justify-between text-xs font-bold text-[#101828] mb-1.5">
+              <div className="flex items-center justify-between text-xs font-bold text-[#051332] mb-1.5">
                 <label htmlFor="calc-rate">Hourly court rental rate (PHP)</label>
                 <span className="font-mono tabular-nums text-[#155DFB]">
                   {formatPhp(metrics.safeRate)} / hr
@@ -148,7 +148,7 @@ export const UtilizationCalculator: React.FC = () => {
                   step={50}
                   value={hourlyRate}
                   onChange={(e) => setHourlyRate(Number(e.target.value) || 50)}
-                  className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono tabular-nums text-right text-[#101828]"
+                  className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono tabular-nums text-right text-[#051332]"
                 />
               </div>
             </div>
@@ -156,7 +156,7 @@ export const UtilizationCalculator: React.FC = () => {
             {/* Daily operating hours cap & current booked hours */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <div className="flex items-center justify-between text-xs font-bold text-[#101828] mb-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-[#051332] mb-1.5">
                   <label htmlFor="calc-current-hours">Current booked hrs/court/day</label>
                   <span className="font-mono tabular-nums text-[#155DFB]">
                     {metrics.clampedCurrentHours} hrs
@@ -175,7 +175,7 @@ export const UtilizationCalculator: React.FC = () => {
               </div>
 
               <div>
-                <div className="flex items-center justify-between text-xs font-bold text-[#101828] mb-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-[#051332] mb-1.5">
                   <label htmlFor="calc-extra-hours">Hypothetical extra hrs/day</label>
                   <span className="font-mono tabular-nums text-[#155DFB]">
                     +{metrics.clampedAdditionalHours} hrs
@@ -197,7 +197,7 @@ export const UtilizationCalculator: React.FC = () => {
             {/* Operating days & daily operating hour capacity */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <div className="flex items-center justify-between text-xs font-bold text-[#101828] mb-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-[#051332] mb-1.5">
                   <label htmlFor="calc-days">Operating days / month</label>
                   <span className="font-mono tabular-nums text-[#155DFB]">
                     {metrics.safeDays} days
@@ -215,7 +215,7 @@ export const UtilizationCalculator: React.FC = () => {
               </div>
 
               <div>
-                <div className="flex items-center justify-between text-xs font-bold text-[#101828] mb-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-[#051332] mb-1.5">
                   <label htmlFor="calc-op-hours">Daily operating capacity</label>
                   <span className="font-mono tabular-nums text-slate-700">
                     {metrics.safeCapHours} hrs/day
@@ -244,7 +244,7 @@ export const UtilizationCalculator: React.FC = () => {
                 <p className="text-xs font-semibold text-slate-500">Current Est. Monthly Gross</p>
                 <p
                   data-testid="calc-current-gross"
-                  className="text-2xl font-extrabold text-[#101828] font-mono tabular-nums"
+                  className="text-2xl font-extrabold text-[#051332] font-mono tabular-nums"
                 >
                   {formatPhp(metrics.currentMonthlyGross)}
                 </p>
@@ -253,7 +253,7 @@ export const UtilizationCalculator: React.FC = () => {
                 </p>
               </div>
 
-              <div className="bg-[#101828] rounded-xl p-4 space-y-1 text-white">
+              <div className="bg-[#051332] rounded-xl p-4 space-y-1 text-white">
                 <p className="text-xs font-semibold text-blue-300">Projected Monthly Gross Potential</p>
                 <p
                   data-testid="calc-projected-gross"
@@ -292,7 +292,7 @@ export const UtilizationCalculator: React.FC = () => {
 
             {/* Comparative Visual Chart */}
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-              <div className="flex items-center justify-between text-xs font-bold text-[#101828]">
+              <div className="flex items-center justify-between text-xs font-bold text-[#051332]">
                 <span>Monthly Gross Court Potential vs. Operating Capacity</span>
                 <span className="font-mono tabular-nums text-slate-500">
                   Max Capacity: {formatPhp(metrics.maxCapacityMonthlyGross)}
@@ -303,7 +303,7 @@ export const UtilizationCalculator: React.FC = () => {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-700">Current Estimate</span>
-                    <span className="font-mono tabular-nums font-bold text-[#101828]">
+                    <span className="font-mono tabular-nums font-bold text-[#051332]">
                       {formatPhp(metrics.currentMonthlyGross)}
                     </span>
                   </div>
@@ -337,7 +337,7 @@ export const UtilizationCalculator: React.FC = () => {
           <div className="pt-2 border-t border-slate-200/80 flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
             <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
             <p>
-              <strong>Illustrative estimator only:</strong> Additional bookings are not guaranteed, and daily booked hours cannot exceed configured operating capacity. Calculations assume all projected court hours are fulfilled and exclude applicable LockaCourt commission (disclosed during partner registration), payment processing fees, taxes, and operating expenses. This tool is not a financial ledger.
+              <strong>Illustrative estimator only:</strong> Additional bookings are not guaranteed, and daily booked hours cannot exceed configured operating capacity. Calculations assume all projected court hours are fulfilled and exclude applicable LockACourt commission (disclosed during partner registration), payment processing fees, taxes, and operating expenses. This tool is not a financial ledger.
             </p>
           </div>
         </div>

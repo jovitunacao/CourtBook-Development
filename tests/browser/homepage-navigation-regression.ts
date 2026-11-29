@@ -189,7 +189,7 @@ async function run() {
     assert.ok(!headerText.includes('Facility Settings'), 'Public header must NOT expose Facility Settings');
 
     const footerText = (await page.locator('footer').textContent()) || '';
-    assert.ok(footerText.includes('LockaCourt'));
+    assert.ok(footerText.includes('LockACourt'));
     assert.ok(footerText.includes('AratReserve'));
     assert.ok(footerText.includes('For Business'));
     assert.ok(!footerText.includes('Owner Reservations Portal'), 'Public footer must NOT expose admin link');
@@ -254,7 +254,7 @@ async function run() {
     const partnersText = (await page.locator('main').textContent()) || '';
     assert.ok(partnersText.includes('Run Your Courts. Not Your IT Department.'));
     assert.ok(partnersText.includes('Every Partner Gets the Full Experience.'));
-    assert.ok(partnersText.includes('Building your own system vs. running on LockaCourt'));
+    assert.ok(partnersText.includes('Building your own system vs. running on LockACourt'));
     assert.ok(partnersText.includes('No website development costs.'));
     assert.ok(!partnersText.includes('We Earn When You Earn'), '/partners must NOT show a prominent 5% pricing block');
     assert.ok(!/100%\s*free|free\s*platform|entirely\s*free/i.test(partnersText), '/partners must NOT claim the platform is free');
@@ -275,7 +275,7 @@ async function run() {
     await page.getByLabel('Number of courts numeric input').fill('14');
 
     // Verify FAQ expansion toggle
-    const earnFaqBtn = page.getByRole('button', { name: 'How does LockaCourt earn?' });
+    const earnFaqBtn = page.getByRole('button', { name: 'How does LockACourt earn?' });
     assert.equal(await earnFaqBtn.getAttribute('aria-expanded'), 'false');
     await earnFaqBtn.click();
     assert.equal(await earnFaqBtn.getAttribute('aria-expanded'), 'true');
@@ -290,9 +290,9 @@ async function run() {
     assert.equal(partnersOverflow, false, 'Desktop /partners must have zero horizontal overflow');
     await saveShot(page, 'stage424-desktop-partners.png');
 
-    // Clicking Become a LockaCourt Partner on /partners opens registration modal
+    // Clicking Become a LockACourt Partner on /partners opens registration modal
     await page.getByTestId('partners-register-cta').click();
-    await page.getByTestId('auth-modal-dialog').getByRole('heading', { name: 'Become a LockaCourt Partner' }).waitFor({ timeout: 5000 });
+    await page.getByTestId('auth-modal-dialog').getByRole('heading', { name: 'Become a LockACourt Partner' }).waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: 'Close modal' }).click();
 
     // 6. Unauthorized access to /admin and /settings MUST be blocked

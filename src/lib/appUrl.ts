@@ -6,7 +6,7 @@
 // resolution across local development, preview builds, and production.
 // ==============================================================================
 
-export const BRAND_NAME = 'LockaCourt';
+export const BRAND_NAME = 'LockACourt';
 export const PARENT_BUSINESS_NAME = 'AratReserve';
 export const PARENT_BUSINESS_URL = 'https://aratreserve.com';
 export const CANONICAL_APP_BASE_URL = 'https://lockacourt.com';
