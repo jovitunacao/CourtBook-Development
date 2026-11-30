@@ -9,11 +9,15 @@ import { useNavigate } from 'react-router-dom';
 import { UserCheck, AlertCircle, ArrowLeft } from 'lucide-react';
 import { BookingPageLayout } from '../../components/booking/BookingPageLayout';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
+import { GuestEquipmentSelector, rentalLinePrice, type GuestRental } from '../../components/booking/GuestEquipmentSelector';
 import { GuestCheckoutForm } from '../../components/booking/GuestCheckoutForm';
 
 export const GuestDetailsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
+    inventorySource,
+    rentalQuantities,
+    setRentalQuantities,
     activeFacility,
     activeCourt,
     selectedDate,
@@ -24,6 +28,9 @@ export const GuestDetailsPage: React.FC = () => {
     customerEmail,
     setGuestDetails,
   } = useCustomerBooking();
+
+  const [catalog, setCatalog] = React.useState<GuestRental[]>([]);
+  const showRentals = import.meta.env.VITE_GUEST_RENTALS_ENABLED === 'true' && inventorySource === 'live';
 
   // If missing previous required scheduling state, redirect back to schedule
   if (!activeFacility || !activeCourt || !selectedStartTimeIso) {
@@ -56,7 +63,12 @@ export const GuestDetailsPage: React.FC = () => {
     );
   }
 
+  const hasUnverifiedRentals = showRentals && Object.entries(rentalQuantities).some(([id, quantity]) =>
+    !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
+  );
   const handleProceedToPayment = () => {
+    if (hasUnverifiedRentals) return;
+    if (!showRentals && Object.keys(rentalQuantities).length) setRentalQuantities({});
     navigate('/book/payment');
   };
 
@@ -69,6 +81,29 @@ export const GuestDetailsPage: React.FC = () => {
     >
       <div className="bg-white rounded-3xl border border-slate-200/90 p-5 sm:p-8 shadow-xs">
         <GuestCheckoutForm
+          rentalSubtotal={showRentals ? catalog.reduce((sum, item) =>
+            sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0}
+          canProceed={!hasUnverifiedRentals}
+          equipmentSelector={showRentals && (
+            <>
+            <GuestEquipmentSelector
+              key={activeCourt.id}
+              facilityId={activeFacility.id}
+              court={activeCourt}
+              quantities={rentalQuantities}
+              onChange={setRentalQuantities}
+              onCatalog={setCatalog}
+            />
+            {hasUnverifiedRentals && (
+              <div role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+                Some previously selected equipment is still loading or unavailable.
+                <button type="button" className="ml-2 font-bold underline" onClick={() => setRentalQuantities({})}>
+                  Clear equipment selection
+                </button>
+              </div>
+            )}
+            </>
+          )}
           facility={activeFacility}
           court={activeCourt}
           selectedDate={selectedDate}

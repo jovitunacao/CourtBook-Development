@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   ChevronLeft,
@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { FacilitySettings, Reservation, formatHour12 } from '../../types/booking';
-import { addDaysToDateString, getTodayStringInTimezone } from '../../lib/supabaseClient';
+import { addDaysToDateString, getTodayStringInTimezone, supabase } from '../../lib/supabaseClient';
 import { parseReservationTimeSpan } from '../../lib/dashboardAnalytics';
 import { formatDatePretty } from '../../utils/storage';
 
@@ -75,6 +75,22 @@ export const CourtScheduleCalendar: React.FC<CourtScheduleCalendarProps> = ({
     () => reservations.find((r) => r.id === selectedReservationId) || null,
     [reservations, selectedReservationId]
   );
+
+  const [rentalDetails, setRentalDetails] = useState<{
+    reservationId: string;
+    items: { equipment_item_id: string; name: string; quantity: number }[];
+  } | null>(null);
+  useEffect(() => {
+    if (!supabase || !selectedReservationId || import.meta.env.VITE_GUEST_RENTALS_ENABLED !== 'true') return;
+    let active = true;
+    void supabase.from('reservation_equipment_items')
+      .select('equipment_item_id, name, quantity')
+      .eq('reservation_id', selectedReservationId)
+      .then(({ data }) => {
+        if (active) setRentalDetails({ reservationId: selectedReservationId, items: data ?? [] });
+      });
+    return () => { active = false; };
+  }, [selectedReservationId]);
 
   // Build quick lookup: courtId -> hour -> reservation covering that hour
   const dayOccupancyMap = useMemo(() => {
@@ -491,6 +507,17 @@ export const CourtScheduleCalendar: React.FC<CourtScheduleCalendarProps> = ({
                 </div>
               )}
             </div>
+
+            {rentalDetails?.reservationId === selectedReservation.id && rentalDetails.items.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm">
+                <h4 className="mb-2 font-semibold">Equipment rentals</h4>
+                <ul className="space-y-1">
+                  {rentalDetails.items.map(item => (
+                    <li key={item.equipment_item_id}>{item.quantity} × {item.name}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {selectedReservation.status === 'pending' && (
               <div className="space-y-2.5">

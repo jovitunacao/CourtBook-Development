@@ -1,0 +1,1184 @@
+From 3942c4be2be885ade7c5ec594e343829ccc05111 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 30 Nov 2026 20:41:01 +0800
+Subject: [PATCH] Add guest equipment rentals to sandbox checkout
+
+---
+ .env.example                                  |   3 +
+ .../admin/CourtScheduleCalendar.tsx           |  31 +-
+ src/components/booking/GuestCheckoutForm.tsx  |  13 +-
+ .../booking/GuestEquipmentSelector.tsx        |  85 ++++
+ .../booking/PaymentCheckoutBridge.tsx         |   5 +
+ src/context/CustomerBookingContext.tsx        |  24 +
+ src/lib/supabaseClient.ts                     |  11 +
+ src/pages/book/GuestDetailsPage.tsx           |  35 ++
+ src/pages/book/PaymentReviewPage.tsx          |  22 +-
+ .../create-checkout-session/handler.ts        |  15 +-
+ .../migrations/006b_guest_rental_checkout.sql | 475 ++++++++++++++++++
+ tests/payments/hitpay-integration.test.ts     |  24 +
+ tests/supabase/run-006a-validation-gate.ts    |  55 +-
+ 13 files changed, 789 insertions(+), 9 deletions(-)
+ create mode 100644 src/components/booking/GuestEquipmentSelector.tsx
+ create mode 100644 supabase/migrations/006b_guest_rental_checkout.sql
+
+diff --git a/.env.example b/.env.example
+index b149623..e2ed649 100644
+--- a/.env.example
++++ b/.env.example
+@@ -14,6 +14,7 @@ VITE_SUPABASE_URL="https://your-project.supabase.co"
+ VITE_SUPABASE_PUBLISHABLE_KEY="your-anon-publishable-key"
+ # Optional canonical frontend origin for Supabase auth email verification & redirects
+ VITE_APP_BASE_URL="https://lockacourt.com"
++VITE_GUEST_RENTALS_ENABLED="false"
+ 
+ # Supabase Testing Configuration (BookSuite-Dev)
+ SUPABASE_URL="https://your-project.supabase.co"
+@@ -38,6 +39,8 @@ APP_BASE_URL="https://lockacourt.com"
+ ACTIVE_PAYMENT_PROVIDER="paymongo"
+ ALLOWED_PAYMENT_PROVIDERS="paymongo"
+ HITPAY_ENV="sandbox"
++# Enable only alongside the frontend flag on an isolated sandbox with 006B installed.
++GUEST_RENTALS_ENABLED="false"
+ HITPAY_SANDBOX_API_URL="https://api.sandbox.hit-pay.com"
+ # Optional during development & offline testing. Real HitPay checkout stays disabled
+ # (returning `provider_not_configured`) until both values are configured from HitPay Sandbox.
+diff --git a/src/components/admin/CourtScheduleCalendar.tsx b/src/components/admin/CourtScheduleCalendar.tsx
+index b28847e..824392a 100644
+--- a/src/components/admin/CourtScheduleCalendar.tsx
++++ b/src/components/admin/CourtScheduleCalendar.tsx
+@@ -1,4 +1,4 @@
+-import React, { useMemo, useState } from 'react';
++import React, { useEffect, useMemo, useState } from 'react';
+ import {
+   Calendar,
+   ChevronLeft,
+@@ -12,7 +12,7 @@ import {
+   X,
+ } from 'lucide-react';
+ import { FacilitySettings, Reservation, formatHour12 } from '../../types/booking';
+-import { addDaysToDateString, getTodayStringInTimezone } from '../../lib/supabaseClient';
++import { addDaysToDateString, getTodayStringInTimezone, supabase } from '../../lib/supabaseClient';
+ import { parseReservationTimeSpan } from '../../lib/dashboardAnalytics';
+ import { formatDatePretty } from '../../utils/storage';
+ 
+@@ -76,6 +76,22 @@ export const CourtScheduleCalendar: React.FC<CourtScheduleCalendarProps> = ({
+     [reservations, selectedReservationId]
+   );
+ 
++  const [rentalDetails, setRentalDetails] = useState<{
++    reservationId: string;
++    items: { equipment_item_id: string; name: string; quantity: number }[];
++  } | null>(null);
++  useEffect(() => {
++    if (!supabase || !selectedReservationId || import.meta.env.VITE_GUEST_RENTALS_ENABLED !== 'true') return;
++    let active = true;
++    void supabase.from('reservation_equipment_items')
++      .select('equipment_item_id, name, quantity')
++      .eq('reservation_id', selectedReservationId)
++      .then(({ data }) => {
++        if (active) setRentalDetails({ reservationId: selectedReservationId, items: data ?? [] });
++      });
++    return () => { active = false; };
++  }, [selectedReservationId]);
++
+   // Build quick lookup: courtId -> hour -> reservation covering that hour
+   const dayOccupancyMap = useMemo(() => {
+     const map = new Map<string, Reservation>();
+@@ -492,6 +508,17 @@ export const CourtScheduleCalendar: React.FC<CourtScheduleCalendarProps> = ({
+               )}
+             </div>
+ 
++            {rentalDetails?.reservationId === selectedReservation.id && rentalDetails.items.length > 0 && (
++              <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm">
++                <h4 className="mb-2 font-semibold">Equipment rentals</h4>
++                <ul className="space-y-1">
++                  {rentalDetails.items.map(item => (
++                    <li key={item.equipment_item_id}>{item.quantity} × {item.name}</li>
++                  ))}
++                </ul>
++              </div>
++            )}
++
+             {selectedReservation.status === 'pending' && (
+               <div className="space-y-2.5">
+                 <input
+diff --git a/src/components/booking/GuestCheckoutForm.tsx b/src/components/booking/GuestCheckoutForm.tsx
+index 2a4ccf6..25ecb6a 100644
+--- a/src/components/booking/GuestCheckoutForm.tsx
++++ b/src/components/booking/GuestCheckoutForm.tsx
+@@ -28,6 +28,9 @@ interface GuestCheckoutFormProps {
+   onEmailChange: (email: string) => void;
+   onProceedToPayment: () => void;
+   onBack: () => void;
++  canProceed?: boolean;
++  rentalSubtotal?: number;
++  equipmentSelector?: React.ReactNode;
+ }
+ 
+ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
+@@ -44,6 +47,9 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
+   onEmailChange,
+   onProceedToPayment,
+   onBack,
++  canProceed = true,
++  rentalSubtotal = 0,
++  equipmentSelector,
+ }) => {
+   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+ 
+@@ -60,6 +66,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
+ 
+   const handleSubmit = (e: React.FormEvent) => {
+     e.preventDefault();
++    if (!canProceed) return;
+     setErrorMsg(null);
+ 
+     const name = customerName.trim();
+@@ -136,6 +143,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
+             <div className="text-xs font-semibold text-slate-600">
+               Court Rate: {facility.currency || '₱'}{hourlyRate.toFixed(2)}/hr × {(durationMinutes / 60).toFixed(1)} hrs
+             </div>
++            {rentalSubtotal > 0 && <div className="text-xs font-semibold text-slate-600">Equipment rentals · ₱{rentalSubtotal.toFixed(2)}</div>}
+             <div className="text-[11px] text-emerald-600 font-bold flex items-center gap-1">
+               <CheckCircle2 className="w-3.5 h-3.5" />
+               <span>Zero booking fees or hidden charges (100% transparent pricing)</span>
+@@ -144,12 +152,14 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
+           <div className="text-right">
+             <div className="text-[10px] uppercase font-bold text-slate-400">Total Due</div>
+             <div className="text-xl font-extrabold text-slate-900">
+-              {facility.currency || '₱'}{totalPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
++              {facility.currency || '₱'}{(totalPrice + rentalSubtotal).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+             </div>
+           </div>
+         </div>
+       </div>
+ 
++      {equipmentSelector}
++
+       {/* Guest Checkout Inputs */}
+       <form onSubmit={handleSubmit} className="space-y-4">
+         <div className="flex items-center justify-between">
+@@ -238,6 +248,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
+           </button>
+           <button
+             type="submit"
++            disabled={!canProceed}
+             className="px-7 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-sm shadow-blue-500/20"
+           >
+             <span>Proceed to Payment</span>
+diff --git a/src/components/booking/GuestEquipmentSelector.tsx b/src/components/booking/GuestEquipmentSelector.tsx
+new file mode 100644
+index 0000000..24a684e
+--- /dev/null
++++ b/src/components/booking/GuestEquipmentSelector.tsx
+@@ -0,0 +1,85 @@
++import { useEffect, useState } from 'react';
++import { resolveEquipmentDisplayImage } from '../../data/equipmentImageLibrary';
++import { supabase, type SupabaseCourt } from '../../lib/supabaseClient';
++
++export interface GuestRental {
++  id: string;
++  name: string;
++  unit_price: number;
++  pricing_mode: 'per_hour' | 'per_booking';
++  max_per_booking: number;
++  sport_types: string[];
++  restrict_to_courts: boolean;
++  eligible_court_ids: string[];
++  has_available_stock: boolean;
++  item_type: string;
++}
++
++export function rentalLinePrice(item: GuestRental, quantity: number, minutes: number) {
++  const cents = Math.round(Number(item.unit_price) * 100);
++  return Math.round(cents * quantity * (item.pricing_mode === 'per_hour' ? minutes / 60 : 1)) / 100;
++}
++
++export function GuestEquipmentSelector({ facilityId, court, quantities, onChange, onCatalog }: {
++  facilityId: string;
++  court: SupabaseCourt;
++  quantities: Record<string, number>;
++  onChange: (quantities: Record<string, number>) => void;
++  onCatalog: (items: GuestRental[]) => void;
++}) {
++  const [items, setItems] = useState<GuestRental[]>([]);
++  const [error, setError] = useState(false);
++
++  useEffect(() => {
++    if (!supabase) return;
++    let active = true;
++    void supabase.rpc('get_public_facility_equipment_catalog', { p_facility_id: facilityId }).then(({ data, error }) => {
++      if (!active) return;
++      const eligible = error ? [] : ((data ?? []) as GuestRental[]).filter(item =>
++        item.item_type === 'rental' && item.has_available_stock &&
++        (!item.restrict_to_courts || item.eligible_court_ids.includes(court.id)) &&
++        (!item.sport_types.length || item.sport_types.some(sport => sport.toLowerCase() === court.sport_type.toLowerCase()))
++      );
++      setError(Boolean(error));
++      setItems(eligible);
++      onCatalog(eligible);
++    });
++    return () => { active = false; };
++  }, [facilityId, court.id, court.sport_type, onCatalog]);
++
++  if (error) return <p className="text-sm text-slate-600">Equipment could not be loaded. You can still book the court.</p>;
++  if (!items.length) return null;
++
++  return (
++    <section aria-label="Equipment rentals" className="space-y-3 rounded-2xl border border-slate-200 p-5">
++      <h3 className="font-bold text-slate-900">Add Equipment <span className="text-sm font-normal text-slate-500">(optional)</span></h3>
++      <p className="text-sm text-slate-600">Availability is confirmed at checkout.</p>
++      {items.map(item => (
++        <label key={item.id} className="flex items-center gap-3 border-t border-slate-100 pt-3">
++          <img alt="" className="h-12 w-12 rounded-lg bg-slate-50 p-2" src={resolveEquipmentDisplayImage({
++            itemName: item.name, itemType: 'rental', sportTypes: item.sport_types,
++          }).src} />
++          <span className="min-w-0 flex-1">
++            <span className="block font-semibold text-slate-900">{item.name}</span>
++            <span className="text-sm text-slate-600">₱{Number(item.unit_price).toFixed(2)} {item.pricing_mode === 'per_hour' ? 'per hour' : 'per booking'}</span>
++          </span>
++          <select
++            aria-label={`Quantity for ${item.name}`}
++            className="rounded-lg border border-slate-300 px-2 py-1"
++            value={quantities[item.id] ?? 0}
++            disabled={!quantities[item.id] && Object.keys(quantities).length >= 16}
++            onChange={event => {
++              const next = { ...quantities };
++              delete next[item.id];
++              const quantity = Number(event.target.value);
++              if (quantity) next[item.id] = quantity;
++              onChange(next);
++            }}
++          >
++            {Array.from({ length: item.max_per_booking + 1 }, (_, i) => <option key={i} value={i}>{i}</option>)}
++          </select>
++        </label>
++      ))}
++    </section>
++  );
++}
+diff --git a/src/components/booking/PaymentCheckoutBridge.tsx b/src/components/booking/PaymentCheckoutBridge.tsx
+index ba59e10..08aab1b 100644
+--- a/src/components/booking/PaymentCheckoutBridge.tsx
++++ b/src/components/booking/PaymentCheckoutBridge.tsx
+@@ -164,6 +164,11 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
+           </div>
+           <div className="text-right">
+             <div className="text-[10px] uppercase font-bold text-slate-400">Total Amount</div>
++            {checkoutResult.rental_items?.map(item => (
++              <div key={item.equipment_item_id} className="text-sm text-slate-600">
++                {item.quantity} × {item.name} · ₱{Number(item.line_total).toFixed(2)}
++              </div>
++            ))}
+             <div className="text-2xl font-extrabold text-slate-900">
+               {checkoutResult.currency || '₱'}{Number(checkoutResult.expected_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+             </div>
+diff --git a/src/context/CustomerBookingContext.tsx b/src/context/CustomerBookingContext.tsx
+index 54d5322..1b77bfa 100644
+--- a/src/context/CustomerBookingContext.tsx
++++ b/src/context/CustomerBookingContext.tsx
+@@ -52,6 +52,9 @@ export interface CustomerBookingContextType {
+   selectedStartTimeIso: string | null;
+   durationMinutes: number;
+ 
++  rentalQuantities: Record<string, number>;
++  setRentalQuantities: (quantities: Record<string, number>) => void;
++
+   // Guest Details (Non-sensitive contact details for guest checkout)
+   customerName: string;
+   customerPhone: string;
+@@ -256,6 +259,22 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> =
+     return '';
+   });
+ 
++  const [rentalDraft, setRentalDraft] = useState<{ slot: string; quantities: Record<string, number> } | null>(() => {
++    try {
++      return JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}').rentalDraft ?? null;
++    } catch {
++      return null;
++    }
++  });
++  const rentalSlot = JSON.stringify([inventorySource, selectedFacilityId, selectedCourtId, selectedStartTimeIso, durationMinutes]);
++  const rentalQuantities = useMemo(
++    () => rentalDraft?.slot === rentalSlot ? rentalDraft.quantities : {},
++    [rentalDraft, rentalSlot],
++  );
++  const setRentalQuantities = useCallback((quantities: Record<string, number>) => {
++    setRentalDraft({ slot: rentalSlot, quantities });
++  }, [rentalSlot]);
++
+   const [checkoutResult, setCheckoutResult] = useState<CreateBookingCheckoutResult | null>(() => {
+     try {
+       const stored = sessionStorage.getItem(STORAGE_KEY);
+@@ -299,6 +318,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> =
+         customerName,
+         customerPhone,
+         customerEmail,
++        rentalDraft,
+         checkoutResult: sanitizedCheckoutResult,
+         confirmedPassDetails,
+       };
+@@ -317,6 +337,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> =
+     customerName,
+     customerPhone,
+     customerEmail,
++    rentalDraft,
+     checkoutResult,
+     confirmedPassDetails,
+   ]);
+@@ -572,6 +593,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> =
+   }, []);
+ 
+   const resetBooking = useCallback(() => {
++    setRentalDraft(null);
+     setSelectedSportState(null);
+     setSelectedLocationState(null);
+     setSelectedFacilityIdState(null);
+@@ -615,6 +637,8 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> =
+         confirmedPassDetails,
+         activeFacility,
+         activeCourt,
++        rentalQuantities,
++        setRentalQuantities,
+         setSelectedSport,
+         setSelectedLocation,
+         setSelectedFacilityId,
+diff --git a/src/lib/supabaseClient.ts b/src/lib/supabaseClient.ts
+index 6ac5873..ac80367 100644
+--- a/src/lib/supabaseClient.ts
++++ b/src/lib/supabaseClient.ts
+@@ -1253,6 +1253,7 @@ export interface CreateBookingCheckoutInput {
+   start_time: string; // ISO 8601 UTC
+   duration_minutes: number;
+   idempotency_key: string;
++  rentals?: Record<string, number>;
+   provider_name?: 'paymongo' | 'hitpay' | 'xendit' | 'manual_test';
+   is_demo?: boolean;
+   is_frontend_demo?: boolean; // Explicit flag for frontend-only fictional inventory
+@@ -1270,6 +1271,7 @@ export interface CreateBookingCheckoutResult {
+   provider_name?: string;
+   checkout_session_id?: string;
+   expected_amount?: number;
++  rental_items?: { equipment_item_id: string; name: string; quantity: number; line_total: number }[];
+   currency?: string;
+   commission_rate?: number;
+   commission_amount?: number;
+@@ -1373,6 +1375,7 @@ export async function createBookingCheckoutSession(
+           start_time: input.start_time,
+           duration_minutes: input.duration_minutes,
+           idempotency_key: idempotencyKey,
++          ...(input.rentals ? { rentals: input.rentals } : {}),
+           ...(input.provider_name ? { provider_name: input.provider_name } : {}),
+         }),
+       });
+@@ -1380,6 +1383,13 @@ export async function createBookingCheckoutSession(
+       const json = await res.json().catch(() => null);
+ 
+       if (res.ok && json?.success) {
++        if (input.rentals && (!Array.isArray(json.rental_items) ||
++            json.rental_items.length !== Object.keys(input.rentals).length ||
++            Object.entries(input.rentals).some(([id, quantity]) =>
++              !json.rental_items.some((item: { equipment_item_id: string; quantity: number }) =>
++                item.equipment_item_id === id && item.quantity === quantity)))) {
++          return { success: false, error: 'Checkout could not confirm your rental selection.' };
++        }
+         return {
+           success: true,
+           reservation_id: json.reservation_id,
+@@ -1388,6 +1398,7 @@ export async function createBookingCheckoutSession(
+           provider_name: json.provider_name,
+           checkout_session_id: json.checkout_session_id,
+           expected_amount: Number(json.expected_amount),
++          rental_items: json.rental_items,
+           currency: json.currency || '₱',
+           commission_rate: Number(json.commission_rate || 0.05),
+           commission_amount: Number(json.commission_amount || 0),
+diff --git a/src/pages/book/GuestDetailsPage.tsx b/src/pages/book/GuestDetailsPage.tsx
+index 9bec696..684ffde 100644
+--- a/src/pages/book/GuestDetailsPage.tsx
++++ b/src/pages/book/GuestDetailsPage.tsx
+@@ -9,11 +9,15 @@ import { useNavigate } from 'react-router-dom';
+ import { UserCheck, AlertCircle, ArrowLeft } from 'lucide-react';
+ import { BookingPageLayout } from '../../components/booking/BookingPageLayout';
+ import { useCustomerBooking } from '../../context/CustomerBookingContext';
++import { GuestEquipmentSelector, rentalLinePrice, type GuestRental } from '../../components/booking/GuestEquipmentSelector';
+ import { GuestCheckoutForm } from '../../components/booking/GuestCheckoutForm';
+ 
+ export const GuestDetailsPage: React.FC = () => {
+   const navigate = useNavigate();
+   const {
++    inventorySource,
++    rentalQuantities,
++    setRentalQuantities,
+     activeFacility,
+     activeCourt,
+     selectedDate,
+@@ -25,6 +29,9 @@ export const GuestDetailsPage: React.FC = () => {
+     setGuestDetails,
+   } = useCustomerBooking();
+ 
++  const [catalog, setCatalog] = React.useState<GuestRental[]>([]);
++  const showRentals = import.meta.env.VITE_GUEST_RENTALS_ENABLED === 'true' && inventorySource === 'live';
++
+   // If missing previous required scheduling state, redirect back to schedule
+   if (!activeFacility || !activeCourt || !selectedStartTimeIso) {
+     return (
+@@ -56,7 +63,12 @@ export const GuestDetailsPage: React.FC = () => {
+     );
+   }
+ 
++  const hasUnverifiedRentals = showRentals && Object.entries(rentalQuantities).some(([id, quantity]) =>
++    !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
++  );
+   const handleProceedToPayment = () => {
++    if (hasUnverifiedRentals) return;
++    if (!showRentals && Object.keys(rentalQuantities).length) setRentalQuantities({});
+     navigate('/book/payment');
+   };
+ 
+@@ -69,6 +81,29 @@ export const GuestDetailsPage: React.FC = () => {
+     >
+       <div className="bg-white rounded-3xl border border-slate-200/90 p-5 sm:p-8 shadow-xs">
+         <GuestCheckoutForm
++          rentalSubtotal={showRentals ? catalog.reduce((sum, item) =>
++            sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0}
++          canProceed={!hasUnverifiedRentals}
++          equipmentSelector={showRentals && (
++            <>
++            <GuestEquipmentSelector
++              key={activeCourt.id}
++              facilityId={activeFacility.id}
++              court={activeCourt}
++              quantities={rentalQuantities}
++              onChange={setRentalQuantities}
++              onCatalog={setCatalog}
++            />
++            {hasUnverifiedRentals && (
++              <div role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
++                Some previously selected equipment is still loading or unavailable.
++                <button type="button" className="ml-2 font-bold underline" onClick={() => setRentalQuantities({})}>
++                  Clear equipment selection
++                </button>
++              </div>
++            )}
++            </>
++          )}
+           facility={activeFacility}
+           court={activeCourt}
+           selectedDate={selectedDate}
+diff --git a/src/pages/book/PaymentReviewPage.tsx b/src/pages/book/PaymentReviewPage.tsx
+index c3d4b8d..01187f1 100644
+--- a/src/pages/book/PaymentReviewPage.tsx
++++ b/src/pages/book/PaymentReviewPage.tsx
+@@ -22,6 +22,7 @@ export const PaymentReviewPage: React.FC = () => {
+   const [searchParams] = useSearchParams();
+   const {
+     inventorySource,
++    rentalQuantities,
+     activeFacility,
+     activeCourt,
+     selectedDate,
+@@ -35,6 +36,7 @@ export const PaymentReviewPage: React.FC = () => {
+     setConfirmedPassDetails,
+   } = useCustomerBooking();
+ 
++  const [retryCount, setRetryCount] = useState(0);
+   const [isLoading, setIsLoading] = useState<boolean>(false);
+   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+   const [isSimulating, setIsSimulating] = useState<boolean>(false);
+@@ -58,7 +60,9 @@ export const PaymentReviewPage: React.FC = () => {
+     !customerPhone.trim();
+ 
+   // Stable signature of current booking slot to avoid duplicate session creations
+-  const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}`;
++  const rentalEntries = Object.entries(rentalQuantities).sort(([a], [b]) => a.localeCompare(b));
++  const rentalSignature = rentalEntries.length ? JSON.stringify(rentalEntries) : '';
++  const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}${rentalSignature}`;
+   const inFlightRef = React.useRef<boolean>(false);
+   const lastCreatedSignatureRef = React.useRef<string | null>(null);
+ 
+@@ -98,6 +102,7 @@ export const PaymentReviewPage: React.FC = () => {
+ 
+     async function initCheckout() {
+       setIsLoading(true);
++      setErrorMessage(null);
+       // Generate or retrieve a persistent booking-attempt token for this exact slot
+       // Guarantees stable idempotency across page refreshes, remounts, and network retries
+       const attemptStorageKey = `courtbook_attempt_${currentSlotSignature}`;
+@@ -129,6 +134,7 @@ export const PaymentReviewPage: React.FC = () => {
+         start_time: selectedStartTimeIso!,
+         duration_minutes: durationMinutes,
+         idempotency_key: idempotencyKey,
++        rentals: rentalEntries.length ? Object.fromEntries(rentalEntries) : undefined,
+         is_demo: Boolean(activeFacility?.is_demo),
+         is_frontend_demo: isFrontendDemo,
+         hourly_rate: Number(activeCourt!.hourly_rate),
+@@ -145,6 +151,9 @@ export const PaymentReviewPage: React.FC = () => {
+           lastCreatedSignatureRef.current = currentSlotSignature;
+           setCheckoutResult(res);
+         } else {
++          if (res.code === 'rental_hold_expired') {
++            try { sessionStorage.removeItem(attemptStorageKey); } catch {}
++          }
+           setErrorMessage(res.error || 'Failed to initialize payment checkout session.');
+         }
+       }
+@@ -159,6 +168,7 @@ export const PaymentReviewPage: React.FC = () => {
+   }, [
+     isMissingPrerequisites,
+     currentSlotSignature,
++    retryCount,
+     activeFacility,
+     activeCourt,
+     selectedStartTimeIso,
+@@ -313,12 +323,16 @@ export const PaymentReviewPage: React.FC = () => {
+ 
+   const handleRetry = async () => {
+     const attemptStorageKey = `courtbook_attempt_${currentSlotSignature}`;
+-    try {
+-      sessionStorage.removeItem(attemptStorageKey);
+-    } catch {}
++    if (!rentalSignature || (checkoutResult?.hold_expires_at &&
++        Date.parse(checkoutResult.hold_expires_at) <= Date.now())) {
++      try {
++        sessionStorage.removeItem(attemptStorageKey);
++      } catch {}
++    }
+     lastCreatedSignatureRef.current = null;
+     inFlightRef.current = false;
+     setCheckoutResult(null);
++    setRetryCount(count => count + 1);
+   };
+ 
+   return (
+diff --git a/supabase/functions/create-checkout-session/handler.ts b/supabase/functions/create-checkout-session/handler.ts
+index 2c563bb..61ed9d2 100644
+--- a/supabase/functions/create-checkout-session/handler.ts
++++ b/supabase/functions/create-checkout-session/handler.ts
+@@ -35,6 +35,7 @@ export type ActiveCheckoutProvider = 'paymongo' | 'hitpay';
+ export interface CreateCheckoutBody {
+   facility_id: string;
+   court_id: string;
++  rentals?: Record<string, number>;
+   customer_name: string;
+   customer_phone?: string;
+   customer_email?: string;
+@@ -232,8 +233,13 @@ export async function handleCreateCheckoutSessionRequest(
+       return jsonResponse({ error: 'Server environment misconfiguration.' }, 500);
+     }
+ 
++    const hasRentals = body.rentals !== undefined;
++    if (hasRentals && (env.GUEST_RENTALS_ENABLED !== 'true' || providerName !== 'hitpay')) {
++      return jsonResponse({ success: false, error: 'Equipment rental checkout is unavailable.' }, 400);
++    }
++
+     // 2. Call database procedure to initialize hold and compute server-authoritative rates
+-    const { data, error } = await deps.supabaseAdmin.rpc('create_booking_checkout_session', {
++    const { data, error } = await deps.supabaseAdmin.rpc(hasRentals ? 'create_rental_checkout_session' : 'create_booking_checkout_session', {
+       p_idempotency_key: cleanIdempotencyKey,
+       p_facility_id: body.facility_id,
+       p_court_id: body.court_id,
+@@ -244,11 +250,18 @@ export async function handleCreateCheckoutSessionRequest(
+       p_start_time: body.start_time,
+       p_duration_minutes: body.duration_minutes || 60,
+       p_provider_name: providerName,
++      ...(hasRentals ? { p_rentals: body.rentals } : {}),
+     });
+ 
+     if (error || !data) {
+       const errMsg = error?.message || '';
+       console.error('[create-checkout-session] create_booking_checkout_session RPC error:', errMsg);
++      if (error?.code === 'P0602') {
++        return jsonResponse({ success: false, code: 'rental_hold_expired', error: 'Your rental hold ended. Try again to check current availability.' }, 400);
++      }
++      if (error?.code === 'P0601') {
++        return jsonResponse({ success: false, error: 'The selected equipment or quantity is unavailable. Return to Details to update your selection.' }, 400);
++      }
+       const isConflict =
+         errMsg.includes('already reserved') || errMsg.includes('exclusion_violation');
+       return jsonResponse(
+diff --git a/supabase/migrations/006b_guest_rental_checkout.sql b/supabase/migrations/006b_guest_rental_checkout.sql
+new file mode 100644
+index 0000000..b76606a
+--- /dev/null
++++ b/supabase/migrations/006b_guest_rental_checkout.sql
+@@ -0,0 +1,475 @@
++-- Guest rental checkout. Existing court-only callers retain their RPC.
++BEGIN;
++
++CREATE TABLE public.reservation_equipment_items (
++    reservation_id uuid NOT NULL REFERENCES public.reservations(id) ON DELETE CASCADE,
++    equipment_item_id uuid NOT NULL,
++    facility_id uuid NOT NULL,
++    name text NOT NULL,
++    quantity int NOT NULL CHECK (quantity BETWEEN 1 AND 100),
++    pricing_mode text NOT NULL CHECK (pricing_mode IN ('per_hour', 'per_booking')),
++    unit_price numeric(10,2) NOT NULL CHECK (unit_price > 0),
++    line_total numeric(10,2) NOT NULL CHECK (line_total >= 0),
++    PRIMARY KEY (reservation_id, equipment_item_id),
++    FOREIGN KEY (equipment_item_id, facility_id)
++        REFERENCES public.facility_equipment_items(id, facility_id) ON DELETE RESTRICT
++);
++CREATE INDEX ON public.reservation_equipment_items(equipment_item_id, reservation_id);
++ALTER TABLE public.reservation_equipment_items ENABLE ROW LEVEL SECURITY;
++REVOKE ALL ON public.reservation_equipment_items FROM PUBLIC, anon, authenticated;
++GRANT SELECT (reservation_id, equipment_item_id, name, quantity)
++    ON public.reservation_equipment_items TO authenticated;
++CREATE POLICY facility_staff_read_rental_items ON public.reservation_equipment_items
++    FOR SELECT TO authenticated USING (public.is_facility_staff(facility_id));
++
++-- A rental's quoted duration and allocation are fixed to the paid checkout.
++-- Cancellation and expiry still release the allocation through reservation state.
++CREATE FUNCTION public.prevent_rental_reservation_reschedule()
++RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
++BEGIN
++    IF (NEW.facility_id, NEW.court_id, NEW.start_time, NEW.end_time, NEW.duration_minutes, NEW.booking_date)
++          IS DISTINCT FROM
++       (OLD.facility_id, OLD.court_id, OLD.start_time, OLD.end_time, OLD.duration_minutes, OLD.booking_date)
++       AND EXISTS (SELECT FROM public.reservation_equipment_items WHERE reservation_id = OLD.id) THEN
++        RAISE EXCEPTION 'Bookings with equipment rentals require a new checkout to change court or time.';
++    END IF;
++    RETURN NEW;
++END;
++$$;
++REVOKE ALL ON FUNCTION public.prevent_rental_reservation_reschedule() FROM PUBLIC, anon, authenticated;
++CREATE TRIGGER prevent_rental_reservation_reschedule
++BEFORE UPDATE OF facility_id, court_id, start_time, end_time, duration_minutes, booking_date ON public.reservations FOR EACH ROW EXECUTE FUNCTION public.prevent_rental_reservation_reschedule();
++
++CREATE FUNCTION public.create_rental_checkout_session(
++    p_idempotency_key TEXT,
++    p_facility_id UUID,
++    p_court_id UUID,
++    p_customer_name TEXT,
++    p_customer_phone TEXT,
++    p_customer_email TEXT,
++    p_booking_date DATE,
++    p_start_time TIMESTAMPTZ,
++    p_duration_minutes INT,
++    p_provider_name TEXT,
++    p_rentals JSONB
++)
++RETURNS JSONB
++LANGUAGE plpgsql
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++DECLARE
++    v_clean_key TEXT;
++    v_facility RECORD;
++    v_court RECORD;
++    v_end_time TIMESTAMPTZ;
++    v_local_start TIMESTAMP;
++    v_local_end TIMESTAMP;
++    v_local_open TIMESTAMP;
++    v_local_close TIMESTAMP;
++    v_total_price NUMERIC(10, 2);
++    v_commission_rate NUMERIC(6, 4) := 0.0500;
++    v_commission_amount NUMERIC(10, 2);
++    v_owner_gross_share NUMERIC(10, 2);
++    v_reference_code TEXT;
++    v_reservation_id UUID;
++    v_payment_id UUID;
++    v_time_slot_label TEXT;
++    v_hold_minutes INT;
++    v_hold_expires_at TIMESTAMPTZ;
++    v_existing_idemp RECORD;
++    v_clean_provider VARCHAR(50);
++    v_fingerprint TEXT;
++    v_active_holds INT;
++    v_entry RECORD;
++    v_item public.facility_equipment_items%ROWTYPE;
++    v_peak INT;
++    v_rental_total NUMERIC := 0;
++    v_line_total NUMERIC;
++    v_lines JSONB := '[]';
++    v_response JSONB;
++BEGIN
++    v_clean_key := NULLIF(trim(COALESCE(p_idempotency_key, '')), '');
++    IF v_clean_key IS NULL THEN
++        RAISE EXCEPTION 'p_idempotency_key is required and cannot be NULL or empty.';
++    END IF;
++
++    IF length(v_clean_key) < 16 OR length(v_clean_key) > 128 THEN
++        RAISE EXCEPTION 'Invalid idempotency_key length. Must be between 16 and 128 characters.';
++    END IF;
++
++    IF p_facility_id IS NULL OR
++       p_court_id IS NULL OR
++       p_customer_name IS NULL OR
++       p_booking_date IS NULL OR
++       p_start_time IS NULL OR
++       p_duration_minutes IS NULL THEN
++        RAISE EXCEPTION 'Required booking parameters (facility_id, court_id, customer_name, booking_date, start_time, duration_minutes) cannot be NULL.';
++    END IF;
++
++    IF char_length(trim(p_customer_name)) < 2 OR char_length(trim(p_customer_name)) > 100 THEN
++        RAISE EXCEPTION 'Customer name must be between 2 and 100 characters.';
++    END IF;
++
++    IF trim(p_customer_name) ~* '[\r\n\t<>]' THEN
++        RAISE EXCEPTION 'Customer name contains invalid characters.';
++    END IF;
++
++    IF (p_customer_phone IS NULL OR trim(p_customer_phone) = '') AND
++       (p_customer_email IS NULL OR trim(p_customer_email) = '') THEN
++        RAISE EXCEPTION 'At least one contact method (phone or email) is required.';
++    END IF;
++
++    IF p_customer_email IS NOT NULL AND trim(p_customer_email) != '' THEN
++        IF p_customer_email !~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' OR char_length(p_customer_email) > 255 THEN
++            RAISE EXCEPTION 'Invalid customer email address format.';
++        END IF;
++    END IF;
++
++    IF p_duration_minutes < 30 OR p_duration_minutes > 480 OR (p_duration_minutes % 30 != 0) THEN
++        RAISE EXCEPTION 'Booking duration must be between 30 minutes and 8 hours in 30-minute intervals.';
++    END IF;
++
++    IF p_start_time <= now() THEN
++        RAISE EXCEPTION 'Cannot book reservations in the past.';
++    END IF;
++
++    v_clean_provider := lower(trim(COALESCE(p_provider_name, 'paymongo')));
++    IF v_clean_provider NOT IN ('hitpay', 'manual_test') THEN
++        RAISE EXCEPTION 'Rental checkout requires a sandbox provider; received "%".', v_clean_provider;
++    END IF;
++
++    IF jsonb_typeof(p_rentals) IS DISTINCT FROM 'object' OR p_rentals = '{}'::jsonb THEN
++        RAISE EXCEPTION 'Invalid rental selection.' USING ERRCODE = 'P0601';
++    END IF;
++    IF (SELECT count(*) FROM jsonb_each(p_rentals)) > 16 OR EXISTS (
++        SELECT FROM jsonb_each_text(p_rentals) entry
++        WHERE entry.key !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
++           OR entry.value !~ '^[1-9][0-9]{0,2}$'
++           OR jsonb_typeof(p_rentals -> entry.key) <> 'number'
++    ) THEN
++        RAISE EXCEPTION 'Invalid rental selection.' USING ERRCODE = 'P0601';
++    END IF;
++
++    PERFORM pg_advisory_xact_lock(hashtextextended(v_clean_key, 0));
++
++    v_fingerprint := md5(
++        p_facility_id::text || '|' ||
++        p_court_id::text || '|' ||
++        p_booking_date::text || '|' ||
++        p_start_time::text || '|' ||
++        p_duration_minutes::text || '|' ||
++        lower(trim(p_customer_name)) || '|' ||
++        COALESCE(trim(p_customer_phone), '') || '|' ||
++        COALESCE(lower(trim(p_customer_email)), '') || '|' ||
++        v_clean_provider || '|' || p_rentals::text
++    );
++
++    SELECT * INTO v_existing_idemp
++    FROM public.booking_idempotency_keys
++    WHERE idempotency_key = v_clean_key;
++
++    IF FOUND THEN
++        IF v_existing_idemp.request_fingerprint != v_fingerprint THEN
++            RAISE EXCEPTION 'Idempotency conflict: Key % was previously used with different booking request parameters.', v_clean_key;
++        END IF;
++
++        IF v_existing_idemp.status = 'completed' AND v_existing_idemp.response_payload IS NOT NULL THEN
++            IF EXISTS (
++                SELECT FROM public.reservations r
++                WHERE r.id = v_existing_idemp.reservation_id
++                  AND (r.status = 'confirmed' OR (r.status = 'pending' AND r.hold_expires_at > now()))
++            ) THEN
++                RETURN v_existing_idemp.response_payload || jsonb_build_object('idempotent_replayed', true);
++            END IF;
++            RAISE EXCEPTION 'Rental checkout hold is no longer active.' USING ERRCODE = 'P0602';
++        END IF;
++    END IF;
++
++    SELECT COUNT(*) INTO v_active_holds
++    FROM public.reservations
++    WHERE status = 'pending'
++      AND hold_expires_at > now()
++      AND (
++          (p_customer_phone IS NOT NULL AND customer_phone = trim(p_customer_phone)) OR
++          (p_customer_email IS NOT NULL AND lower(customer_email) = lower(trim(p_customer_email)))
++      );
++
++    IF v_active_holds >= 3 THEN
++        RAISE EXCEPTION 'Anti-abuse limit exceeded: Too many active pending checkout holds for this contact. Please complete or wait for existing holds to expire.';
++    END IF;
++
++    UPDATE public.reservations
++    SET status = 'expired', updated_at = now()
++    WHERE court_id = p_court_id
++      AND status = 'pending'
++      AND hold_expires_at <= now();
++
++    UPDATE public.payments
++    SET status = 'cancelled', updated_at = now()
++    WHERE facility_id = p_facility_id
++      AND status = 'pending'
++      AND expires_at <= now();
++
++    SELECT default_commission_rate INTO v_commission_rate
++    FROM public.platform_billing_config
++    WHERE id = 1;
++
++    IF NOT FOUND OR v_commission_rate IS NULL THEN
++        v_commission_rate := 0.0500;
++    END IF;
++
++    SELECT * INTO v_facility
++    FROM public.facilities
++    WHERE id = p_facility_id AND is_active = true;
++
++    IF NOT FOUND THEN
++        RAISE EXCEPTION 'Facility is not active or does not exist.';
++    END IF;
++
++    SELECT * INTO v_court
++    FROM public.courts
++    WHERE id = p_court_id AND facility_id = p_facility_id
++    FOR UPDATE;
++
++    IF NOT FOUND THEN
++        RAISE EXCEPTION 'Court % not found in facility %.', p_court_id, p_facility_id;
++    END IF;
++
++    IF NOT v_court.is_enabled THEN
++        RAISE EXCEPTION 'Court % is not currently active for bookings.', v_court.name;
++    END IF;
++
++    v_end_time := p_start_time + (p_duration_minutes || ' minutes')::INTERVAL;
++    v_local_start := p_start_time AT TIME ZONE v_facility.timezone;
++    v_local_end   := v_end_time AT TIME ZONE v_facility.timezone;
++
++    IF v_local_start::date != p_booking_date THEN
++        RAISE EXCEPTION 'Booking date (%) does not match the facility local start date (%).',
++            p_booking_date, v_local_start::date;
++    END IF;
++
++    v_local_open  := date_trunc('day', v_local_start) + (v_facility.open_hour || ' hours')::INTERVAL;
++    v_local_close := date_trunc('day', v_local_start) + (v_facility.close_hour || ' hours')::INTERVAL;
++
++    IF v_local_start < v_local_open OR v_local_end > v_local_close THEN
++        RAISE EXCEPTION 'Selected booking time falls outside facility operating hours (%:00 – %:00 %)',
++            v_facility.open_hour, v_facility.close_hour, v_facility.timezone;
++    END IF;
++
++    IF EXISTS (
++        SELECT 1
++        FROM public.court_blocked_times
++        WHERE court_id = p_court_id
++          AND tstzrange(start_time, end_time, '[)') && tstzrange(p_start_time, v_end_time, '[)')
++    ) THEN
++        RAISE EXCEPTION 'Court is blocked for maintenance or private club event during this time slot.';
++    END IF;
++
++    -- Inventory is shared across courts. Lock items in UUID order before checking
++    -- peak concurrent use. Expired holds and cancelled reservations consume no stock.
++    FOR v_entry IN SELECT key::uuid AS id, value::int AS quantity
++                   FROM jsonb_each_text(p_rentals) ORDER BY key LOOP
++        SELECT * INTO v_item FROM public.facility_equipment_items
++        WHERE id = v_entry.id AND facility_id = p_facility_id AND is_active
++        FOR UPDATE;
++        IF NOT FOUND OR v_item.item_type <> 'rental'
++           OR v_entry.quantity > v_item.max_per_booking
++           OR (cardinality(v_item.sport_types) > 0 AND NOT EXISTS (
++               SELECT FROM unnest(v_item.sport_types) AS sport
++               WHERE lower(sport) = lower(v_court.sport_type)
++           ))
++           OR (v_item.restrict_to_courts AND NOT EXISTS (
++               SELECT FROM public.court_equipment_eligibility e
++               WHERE e.equipment_item_id = v_item.id AND e.court_id = p_court_id
++           )) THEN
++            RAISE EXCEPTION 'Selected equipment is unavailable.' USING ERRCODE = 'P0601';
++        END IF;
++
++        WITH overlapping_allocations AS (
++            SELECT greatest(r.start_time, p_start_time) AS starts,
++                   least(r.end_time, v_end_time) AS ends, line.quantity
++            FROM public.reservation_equipment_items line
++            JOIN public.reservations r ON r.id = line.reservation_id
++            WHERE line.equipment_item_id = v_item.id
++              AND r.start_time < v_end_time AND r.end_time > p_start_time
++              AND (r.status IN ('confirmed', 'completed') OR (r.status = 'pending' AND r.hold_expires_at > now()))
++        ), changes AS (
++            SELECT starts AS instant, quantity AS delta FROM overlapping_allocations
++            UNION ALL
++            SELECT ends, -quantity FROM overlapping_allocations
++        ), concurrent_use AS (
++            SELECT sum(sum(delta)) OVER (ORDER BY instant) AS in_use
++            FROM changes GROUP BY instant
++        )
++        SELECT coalesce(max(in_use), 0) INTO v_peak FROM concurrent_use;
++
++        IF v_peak + v_entry.quantity > v_item.usable_quantity THEN
++            RAISE EXCEPTION 'Selected equipment has insufficient stock.' USING ERRCODE = 'P0601';
++        END IF;
++
++        v_line_total := round(v_item.unit_price * v_entry.quantity *
++            CASE WHEN v_item.pricing_mode = 'per_hour' THEN p_duration_minutes / 60.0 ELSE 1 END, 2);
++        v_rental_total := v_rental_total + v_line_total;
++        v_lines := v_lines || jsonb_build_object('equipment_item_id', v_item.id, 'name', v_item.name,
++            'quantity', v_entry.quantity, 'pricing_mode', v_item.pricing_mode,
++            'unit_price', v_item.unit_price, 'line_total', v_line_total);
++    END LOOP;
++
++    v_total_price := ROUND((v_court.hourly_rate * (p_duration_minutes::NUMERIC / 60.0)), 2) + v_rental_total;
++    v_commission_amount := ROUND((v_total_price * v_commission_rate), 2);
++    v_owner_gross_share := v_total_price - v_commission_amount;
++
++    v_hold_minutes := LEAST(GREATEST(COALESCE(v_facility.hold_duration_minutes, 15), 5), 30);
++    v_hold_expires_at := now() + (v_hold_minutes || ' minutes')::INTERVAL;
++
++    v_reference_code := public.generate_booking_ref();
++    v_time_slot_label := to_char(v_local_start, 'HH12:MI AM') || ' – ' || to_char(v_local_end, 'HH12:MI AM');
++    v_reservation_id := gen_random_uuid();
++    v_payment_id := gen_random_uuid();
++
++    INSERT INTO public.reservations (
++        id,
++        facility_id,
++        court_id,
++        reference_code,
++        customer_name,
++        customer_phone,
++        customer_email,
++        booking_date,
++        start_time,
++        end_time,
++        time_slot_label,
++        duration_minutes,
++        price,
++        currency,
++        status,
++        hold_expires_at,
++        created_at,
++        updated_at
++    ) VALUES (
++        v_reservation_id,
++        p_facility_id,
++        p_court_id,
++        v_reference_code,
++        trim(p_customer_name),
++        NULLIF(trim(p_customer_phone), ''),
++        NULLIF(trim(p_customer_email), ''),
++        p_booking_date,
++        p_start_time,
++        v_end_time,
++        v_time_slot_label,
++        p_duration_minutes,
++        v_total_price,
++        v_facility.currency,
++        'pending',
++        v_hold_expires_at,
++        now(),
++        now()
++    );
++
++    INSERT INTO public.reservation_equipment_items (
++        reservation_id, equipment_item_id, facility_id, name, quantity, pricing_mode, unit_price, line_total
++    )
++    SELECT v_reservation_id, x.equipment_item_id, p_facility_id, x.name, x.quantity,
++           x.pricing_mode, x.unit_price, x.line_total
++    FROM jsonb_to_recordset(v_lines) AS x(
++        equipment_item_id uuid, name text, quantity int, pricing_mode text, unit_price numeric, line_total numeric
++    );
++
++    INSERT INTO public.payments (
++        id,
++        organization_id,
++        facility_id,
++        reservation_id,
++        expected_amount,
++        currency,
++        commission_rate,
++        commission_amount,
++        owner_gross_share,
++        status,
++        provider_name,
++        checkout_session_id,
++        expires_at,
++        verified_capture_evidence
++    ) VALUES (
++        v_payment_id,
++        v_facility.organization_id,
++        p_facility_id,
++        v_reservation_id,
++        v_total_price,
++        'PHP',
++        v_commission_rate,
++        v_commission_amount,
++        v_owner_gross_share,
++        'pending',
++        v_clean_provider,
++        NULL,
++        v_hold_expires_at,
++        jsonb_build_object(
++            'checkout_idempotency_key', v_clean_key,
++            'hold_duration_minutes', v_hold_minutes,
++            'reference_code', v_reference_code,
++            'provider_name', v_clean_provider
++        )
++    );
++
++    v_response := jsonb_build_object(
++        'success', true,
++        'reservation_id', v_reservation_id,
++        'payment_id', v_payment_id,
++        'reference_code', v_reference_code,
++        'provider_name', v_clean_provider,
++        'checkout_session_id', 'cs_pending_' || replace(v_payment_id::text, '-', ''),
++        'expected_amount', v_total_price,
++        'rental_total', v_rental_total,
++        'rental_items', v_lines,
++        'currency', 'PHP',
++        'commission_rate', v_commission_rate,
++        'commission_amount', v_commission_amount,
++        'owner_gross_share', v_owner_gross_share,
++        'hold_expires_at', v_hold_expires_at,
++        'time_slot_label', v_time_slot_label,
++        'court_name', v_court.name
++    );
++
++    INSERT INTO public.booking_idempotency_keys (
++        idempotency_key,
++        request_fingerprint,
++        status,
++        facility_id,
++        court_id,
++        booking_date,
++        start_time,
++        reservation_id,
++        response_payload,
++        created_at,
++        expires_at
++    ) VALUES (
++        v_clean_key,
++        v_fingerprint,
++        'completed',
++        p_facility_id,
++        p_court_id,
++        p_booking_date,
++        p_start_time,
++        v_reservation_id,
++        v_response,
++        now(),
++        now() + INTERVAL '24 hours'
++    )
++    ON CONFLICT (idempotency_key) DO UPDATE
++    SET response_payload = EXCLUDED.response_payload,
++        reservation_id = EXCLUDED.reservation_id,
++        status = 'completed';
++
++    RETURN v_response;
++EXCEPTION
++    WHEN exclusion_violation THEN
++        RAISE EXCEPTION 'Target court slot is already reserved or held for checkout by another customer.';
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.create_rental_checkout_session(text, uuid, uuid, text, text, text, date, timestamptz, int, text, jsonb) FROM PUBLIC, anon, authenticated;
++GRANT EXECUTE ON FUNCTION public.create_rental_checkout_session(text, uuid, uuid, text, text, text, date, timestamptz, int, text, jsonb) TO service_role;
++COMMIT;
+diff --git a/tests/payments/hitpay-integration.test.ts b/tests/payments/hitpay-integration.test.ts
+index 7ef85bf..d3d5660 100644
+--- a/tests/payments/hitpay-integration.test.ts
++++ b/tests/payments/hitpay-integration.test.ts
+@@ -413,6 +413,30 @@ let passed = 0;
+   assert.equal(rpcCalls[0].params.p_provider_name, 'hitpay');
+   assert.equal(rpcCalls[1].params.p_provider_name, 'hitpay');
+ 
++  const rentals = { '27bcd5f7-e587-4144-9d75-d7a44127bf24': 2 };
++  const rentalRequest = () => new Request('https://lockacourt.com/functions/v1/create-checkout-session', {
++    method: 'POST',
++    body: JSON.stringify({ ...validBody, rentals }),
++  });
++  const callsBeforeDisabled = rpcCalls.length;
++  const disabledRental = await handleCreateCheckoutSessionRequest(rentalRequest(), {
++    supabaseAdmin: mockSupabaseAdmin,
++    env: baseEnv,
++  });
++  assert.equal(disabledRental.status, 400);
++  assert.equal(rpcCalls.length, callsBeforeDisabled);
++  const unavailableRental = await handleCreateCheckoutSessionRequest(rentalRequest(), {
++    supabaseAdmin: { rpc: async (fn, params) => {
++      assert.equal(fn, 'create_rental_checkout_session');
++      assert.deepEqual(params?.p_rentals, rentals);
++      return { data: null, error: { code: 'P0601' } };
++    } },
++    env: { ...baseEnv, GUEST_RENTALS_ENABLED: 'true' },
++    fetchFn: async () => { throw new Error('Unavailable rentals must never reach the gateway'); },
++  });
++  assert.equal(unavailableRental.status, 400);
++  assert.match((await unavailableRental.json()).error, /equipment or quantity is unavailable/);
++
+   // 3B: Rejects client forcing xendit, manual_test, unknown, or disallowed paymongo
+   for (const badProvider of ['xendit', 'manual_test', 'stripe', 'paymongo']) {
+     const countBefore = rpcCalls.length;
+diff --git a/tests/supabase/run-006a-validation-gate.ts b/tests/supabase/run-006a-validation-gate.ts
+index d871798..1032790 100644
+--- a/tests/supabase/run-006a-validation-gate.ts
++++ b/tests/supabase/run-006a-validation-gate.ts
+@@ -769,7 +769,60 @@ async function main() {
+     assert.equal(Number(checkoutRes.rows[0].res.expected_amount), 400);
+     console.log('  [PASS] 16. Existing court-only checkout compatibility preserved');
+ 
+-    console.log('\nALL 006A VALIDATION CHECKS PASSED.');
++    await db.exec(fs.readFileSync(path.join(ROOT_DIR, 'supabase/migrations/006b_guest_rental_checkout.sql'), 'utf8'));
++    const gear = await asRole(db, 'authenticated', ownerA, () =>
++      db.query<{ res: { equipment_item_id: string } }>(`
++        SELECT public.create_facility_equipment_item($1, 'Shared Racket', 'rental', 'per_hour', 72, 2, 0, 2) AS res
++      `, [facA1])
++    );
++    const gearId = gear.rows[0].res.equipment_item_id;
++    const rentalStart = new Date(futureStart.getTime() + 2 * 60 * 60 * 1000).toISOString();
++    const checkoutRental = (court: string, key: string, selection: Record<string, number>) =>
++      db.query<{ res: {
++        expected_amount: number; reservation_id: string;
++        rental_total: number; idempotent_replayed?: boolean;
++      } }>(`
++        SELECT public.create_rental_checkout_session(
++          $1, $2, $3, 'Rental Guest', '09172222222', 'rentals@example.com',
++          $4::date, $5::timestamptz, 90, 'manual_test', $6::jsonb
++        ) AS res
++      `, [key, facA1, court, bookingDate, rentalStart, JSON.stringify(selection)]);
++    const rentalKey = 'idem_006b_guest_rental_check_123456';
++    await expectError(() => asRole(db, 'anon', null, () =>
++      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 })), /permission denied/i, 'anonymous rental RPC');
++    const firstRental = (await asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 }))).rows[0].res;
++    assert.equal(firstRental.expected_amount, 816);
++    assert.equal(firstRental.rental_total, 216);
++    const replay = (await asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 }))).rows[0].res;
++    assert.equal(replay.reservation_id, firstRental.reservation_id);
++    assert.equal(replay.idempotent_replayed, true);
++    await expectError(() => asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1a, rentalKey, { [gearId]: 1 })), /idempotency conflict/i, 'changed rental selection');
++    const secondKey = 'idem_006b_shared_stock_check_123456';
++    await expectError(() => asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1b, secondKey, { [gearId]: 1 })), /insufficient stock/i, 'shared stock across courts');
++    await expectError(() => asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1b, secondKey, { [paddleId]: 1 })), /equipment is unavailable/i, 'court eligibility');
++
++    const readRental = () => db.query('SELECT name, quantity FROM public.reservation_equipment_items WHERE reservation_id = $1',
++      [firstRental.reservation_id]);
++    assert.equal((await asRole(db, 'authenticated', staffA, readRental)).rows.length, 1);
++    assert.equal((await asRole(db, 'authenticated', ownerB, readRental)).rows.length, 0);
++    await db.query('UPDATE public.reservations SET hold_expires_at = now() - interval \'1 minute\' WHERE id = $1',
++      [firstRental.reservation_id]);
++    await expectError(() => asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 })), /hold is no longer active/i, 'expired attempt replay');
++    const secondRental = (await asRole(db, 'service_role', null, () =>
++      checkoutRental(courtA1b, secondKey, { [gearId]: 1 }))).rows[0].res;
++    assert.equal(secondRental.expected_amount, 633);
++    const preserved = await db.query<{ price: string }>('SELECT price FROM public.reservations WHERE id = $1',
++      [checkoutRes.rows[0].res.reservation_id]);
++    assert.equal(Number(preserved.rows[0].price), 400);
++    console.log('  [PASS] 17. Guest rentals: server pricing, idempotency, shared stock, expiry, eligibility, staff scope, and preserved court-only booking');
++
++    console.log('\nALL EQUIPMENT VALIDATION CHECKS PASSED.');
+   } finally {
+     await db.close();
+   }
+-- 
+2.56.1
+

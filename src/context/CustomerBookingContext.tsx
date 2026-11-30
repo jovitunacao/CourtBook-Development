@@ -52,6 +52,9 @@ export interface CustomerBookingContextType {
   selectedStartTimeIso: string | null;
   durationMinutes: number;
 
+  rentalQuantities: Record<string, number>;
+  setRentalQuantities: (quantities: Record<string, number>) => void;
+
   // Guest Details (Non-sensitive contact details for guest checkout)
   customerName: string;
   customerPhone: string;
@@ -256,6 +259,22 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     return '';
   });
 
+  const [rentalDraft, setRentalDraft] = useState<{ slot: string; quantities: Record<string, number> } | null>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}').rentalDraft ?? null;
+    } catch {
+      return null;
+    }
+  });
+  const rentalSlot = JSON.stringify([inventorySource, selectedFacilityId, selectedCourtId, selectedStartTimeIso, durationMinutes]);
+  const rentalQuantities = useMemo(
+    () => rentalDraft?.slot === rentalSlot ? rentalDraft.quantities : {},
+    [rentalDraft, rentalSlot],
+  );
+  const setRentalQuantities = useCallback((quantities: Record<string, number>) => {
+    setRentalDraft({ slot: rentalSlot, quantities });
+  }, [rentalSlot]);
+
   const [checkoutResult, setCheckoutResult] = useState<CreateBookingCheckoutResult | null>(() => {
     try {
       const stored = sessionStorage.getItem(STORAGE_KEY);
@@ -299,6 +318,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
         customerName,
         customerPhone,
         customerEmail,
+        rentalDraft,
         checkoutResult: sanitizedCheckoutResult,
         confirmedPassDetails,
       };
@@ -317,6 +337,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     customerName,
     customerPhone,
     customerEmail,
+    rentalDraft,
     checkoutResult,
     confirmedPassDetails,
   ]);
@@ -572,6 +593,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
   }, []);
 
   const resetBooking = useCallback(() => {
+    setRentalDraft(null);
     setSelectedSportState(null);
     setSelectedLocationState(null);
     setSelectedFacilityIdState(null);
@@ -615,6 +637,8 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
         confirmedPassDetails,
         activeFacility,
         activeCourt,
+        rentalQuantities,
+        setRentalQuantities,
         setSelectedSport,
         setSelectedLocation,
         setSelectedFacilityId,

@@ -22,6 +22,7 @@ export const PaymentReviewPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const {
     inventorySource,
+    rentalQuantities,
     activeFacility,
     activeCourt,
     selectedDate,
@@ -35,6 +36,7 @@ export const PaymentReviewPage: React.FC = () => {
     setConfirmedPassDetails,
   } = useCustomerBooking();
 
+  const [retryCount, setRetryCount] = useState(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
@@ -58,7 +60,9 @@ export const PaymentReviewPage: React.FC = () => {
     !customerPhone.trim();
 
   // Stable signature of current booking slot to avoid duplicate session creations
-  const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}`;
+  const rentalEntries = Object.entries(rentalQuantities).sort(([a], [b]) => a.localeCompare(b));
+  const rentalSignature = rentalEntries.length ? JSON.stringify(rentalEntries) : '';
+  const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}${rentalSignature}`;
   const inFlightRef = React.useRef<boolean>(false);
   const lastCreatedSignatureRef = React.useRef<string | null>(null);
 
@@ -98,6 +102,7 @@ export const PaymentReviewPage: React.FC = () => {
 
     async function initCheckout() {
       setIsLoading(true);
+      setErrorMessage(null);
       // Generate or retrieve a persistent booking-attempt token for this exact slot
       // Guarantees stable idempotency across page refreshes, remounts, and network retries
       const attemptStorageKey = `courtbook_attempt_${currentSlotSignature}`;
@@ -129,6 +134,7 @@ export const PaymentReviewPage: React.FC = () => {
         start_time: selectedStartTimeIso!,
         duration_minutes: durationMinutes,
         idempotency_key: idempotencyKey,
+        rentals: rentalEntries.length ? Object.fromEntries(rentalEntries) : undefined,
         is_demo: Boolean(activeFacility?.is_demo),
         is_frontend_demo: isFrontendDemo,
         hourly_rate: Number(activeCourt!.hourly_rate),
@@ -145,6 +151,9 @@ export const PaymentReviewPage: React.FC = () => {
           lastCreatedSignatureRef.current = currentSlotSignature;
           setCheckoutResult(res);
         } else {
+          if (res.code === 'rental_hold_expired') {
+            try { sessionStorage.removeItem(attemptStorageKey); } catch {}
+          }
           setErrorMessage(res.error || 'Failed to initialize payment checkout session.');
         }
       }
@@ -159,6 +168,7 @@ export const PaymentReviewPage: React.FC = () => {
   }, [
     isMissingPrerequisites,
     currentSlotSignature,
+    retryCount,
     activeFacility,
     activeCourt,
     selectedStartTimeIso,
@@ -313,12 +323,16 @@ export const PaymentReviewPage: React.FC = () => {
 
   const handleRetry = async () => {
     const attemptStorageKey = `courtbook_attempt_${currentSlotSignature}`;
-    try {
-      sessionStorage.removeItem(attemptStorageKey);
-    } catch {}
+    if (!rentalSignature || (checkoutResult?.hold_expires_at &&
+        Date.parse(checkoutResult.hold_expires_at) <= Date.now())) {
+      try {
+        sessionStorage.removeItem(attemptStorageKey);
+      } catch {}
+    }
     lastCreatedSignatureRef.current = null;
     inFlightRef.current = false;
     setCheckoutResult(null);
+    setRetryCount(count => count + 1);
   };
 
   return (

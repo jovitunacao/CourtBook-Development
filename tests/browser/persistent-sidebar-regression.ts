@@ -261,12 +261,24 @@ async function run() {
       await page.locator('form button[type="submit"]').click();
       await page.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
       await page.getByTestId('portal-overview-page').waitFor({ timeout: 5000 });
+      await page.waitForTimeout(250);
 
       // 1. Expanded by default (250–270px), two-column side-by-side, NO backdrop/overlay, NO hamburger
       const sidebar = page.getByTestId('management-portal-nav');
-      const mainEl = page.locator('main');
-      const initialSidebarRect = await sidebar.evaluate((el: Element) => el.getBoundingClientRect());
-      const initialMainRect = await mainEl.evaluate((el: Element) => el.getBoundingClientRect());
+      const mainEl = page.locator('[data-testid="management-portal-nav"] ~ div main').first();
+      const mainShellEl = page.locator('[data-testid="management-portal-nav"] ~ div').last();
+      const initialSidebarRect = await sidebar.evaluate((el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      });
+      const initialMainShellRect = await mainShellEl.evaluate((el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      });
+      const initialMainRect = await mainEl.evaluate((el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      });
       const sidebarPosition = await sidebar.evaluate((el: Element) => window.getComputedStyle(el).position);
       const sidebarBg = await sidebar.evaluate((el: Element) => window.getComputedStyle(el).backgroundColor);
 
@@ -282,7 +294,8 @@ async function run() {
       if (width === 900) await saveShot(page, 'sidebar-laptop-900-expanded.png');
 
       // 2. Clicking outside sidebar MUST NOT close or collapse it
-      await mainEl.click({ position: { x: 40, y: 40 } });
+      await page.locator('[role="dialog"]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+      await page.getByTestId('portal-overview-page').locator('h1, h2').first().click();
       await page.waitForTimeout(150);
       const afterOutsideClickRect = await sidebar.evaluate((el: Element) => el.getBoundingClientRect());
       assert.ok(afterOutsideClickRect.width >= 250, `Clicking outside sidebar must keep it expanded at ${width}px`);
@@ -306,10 +319,12 @@ async function run() {
       await page.getByTestId('sidebar-collapse-btn').click();
       await page.waitForTimeout(260);
       const collapsedRect = await sidebar.evaluate((el: Element) => el.getBoundingClientRect());
+      const mainShellCollapsedRect = await mainShellEl.evaluate((el: Element) => el.getBoundingClientRect());
       const mainCollapsedRect = await mainEl.evaluate((el: Element) => el.getBoundingClientRect());
 
       assert.ok(collapsedRect.width >= 64 && collapsedRect.width <= 72, `Collapsed width (${collapsedRect.width}px) must be 64–72px at ${width}px`);
-      assert.ok(mainCollapsedRect.width > initialMainRect.width + 150, `Main content width must expand when sidebar collapses at ${width}px (${initialMainRect.width} -> ${mainCollapsedRect.width})`);
+      assert.ok(mainShellCollapsedRect.width > initialMainShellRect.width + 150, `Main content shell width must expand when sidebar collapses at ${width}px (${initialMainShellRect.width} -> ${mainShellCollapsedRect.width})`);
+      assert.ok(mainCollapsedRect.width >= initialMainRect.width, `Inner main content width must expand or preserve max-w-7xl at ${width}px (${initialMainRect.width} -> ${mainCollapsedRect.width})`);
 
       // Verify standalone emblem image renders in collapsed rail
       const emblemSrc = await sidebar.locator('img:visible').first().getAttribute('src');
@@ -337,6 +352,8 @@ async function run() {
       await page.getByTestId('sidebar-collapse-btn').click();
       await page.waitForTimeout(260);
       await page.reload({ waitUntil: 'networkidle' });
+      await page.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
+      await page.waitForTimeout(200);
       const reloadedExpandedRect = await page.getByTestId('management-portal-nav').evaluate((el: Element) => el.getBoundingClientRect());
       assert.ok(reloadedExpandedRect.width >= 250 && reloadedExpandedRect.width <= 270, `Expanded state must persist after page reload at ${width}px`);
 
@@ -403,9 +420,10 @@ async function run() {
 
     console.log('\nALL PERSISTENT OWNER SIDEBAR MULTI-VIEWPORT REGRESSION TESTS PASSED!');
   } finally {
-    await new Promise<void>((resolve) => mock.server.close(() => resolve()));
-    await stopChild(vite);
     await browser.close();
+    await stopChild(vite);
+    mock.server.closeAllConnections?.();
+    await new Promise<void>((resolve) => mock.server.close(() => resolve()));
   }
 }
 

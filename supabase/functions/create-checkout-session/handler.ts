@@ -35,6 +35,7 @@ export type ActiveCheckoutProvider = 'paymongo' | 'hitpay';
 export interface CreateCheckoutBody {
   facility_id: string;
   court_id: string;
+  rentals?: Record<string, number>;
   customer_name: string;
   customer_phone?: string;
   customer_email?: string;
@@ -232,8 +233,13 @@ export async function handleCreateCheckoutSessionRequest(
       return jsonResponse({ error: 'Server environment misconfiguration.' }, 500);
     }
 
+    const hasRentals = body.rentals !== undefined;
+    if (hasRentals && (env.GUEST_RENTALS_ENABLED !== 'true' || providerName !== 'hitpay')) {
+      return jsonResponse({ success: false, error: 'Equipment rental checkout is unavailable.' }, 400);
+    }
+
     // 2. Call database procedure to initialize hold and compute server-authoritative rates
-    const { data, error } = await deps.supabaseAdmin.rpc('create_booking_checkout_session', {
+    const { data, error } = await deps.supabaseAdmin.rpc(hasRentals ? 'create_rental_checkout_session' : 'create_booking_checkout_session', {
       p_idempotency_key: cleanIdempotencyKey,
       p_facility_id: body.facility_id,
       p_court_id: body.court_id,
@@ -244,11 +250,18 @@ export async function handleCreateCheckoutSessionRequest(
       p_start_time: body.start_time,
       p_duration_minutes: body.duration_minutes || 60,
       p_provider_name: providerName,
+      ...(hasRentals ? { p_rentals: body.rentals } : {}),
     });
 
     if (error || !data) {
       const errMsg = error?.message || '';
       console.error('[create-checkout-session] create_booking_checkout_session RPC error:', errMsg);
+      if (error?.code === 'P0602') {
+        return jsonResponse({ success: false, code: 'rental_hold_expired', error: 'Your rental hold ended. Try again to check current availability.' }, 400);
+      }
+      if (error?.code === 'P0601') {
+        return jsonResponse({ success: false, error: 'The selected equipment or quantity is unavailable. Return to Details to update your selection.' }, 400);
+      }
       const isConflict =
         errMsg.includes('already reserved') || errMsg.includes('exclusion_violation');
       return jsonResponse(

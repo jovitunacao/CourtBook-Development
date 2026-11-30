@@ -164,6 +164,11 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
           </div>
           <div className="text-right">
             <div className="text-[10px] uppercase font-bold text-slate-400">Total Amount</div>
+            {checkoutResult.rental_items?.map(item => (
+              <div key={item.equipment_item_id} className="text-sm text-slate-600">
+                {item.quantity} × {item.name} · ₱{Number(item.line_total).toFixed(2)}
+              </div>
+            ))}
             <div className="text-2xl font-extrabold text-slate-900">
               {checkoutResult.currency || '₱'}{Number(checkoutResult.expected_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </div>

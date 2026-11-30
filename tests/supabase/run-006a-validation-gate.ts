@@ -769,7 +769,60 @@ async function main() {
     assert.equal(Number(checkoutRes.rows[0].res.expected_amount), 400);
     console.log('  [PASS] 16. Existing court-only checkout compatibility preserved');
 
-    console.log('\nALL 006A VALIDATION CHECKS PASSED.');
+    await db.exec(fs.readFileSync(path.join(ROOT_DIR, 'supabase/migrations/006b_guest_rental_checkout.sql'), 'utf8'));
+    const gear = await asRole(db, 'authenticated', ownerA, () =>
+      db.query<{ res: { equipment_item_id: string } }>(`
+        SELECT public.create_facility_equipment_item($1, 'Shared Racket', 'rental', 'per_hour', 72, 2, 0, 2) AS res
+      `, [facA1])
+    );
+    const gearId = gear.rows[0].res.equipment_item_id;
+    const rentalStart = new Date(futureStart.getTime() + 2 * 60 * 60 * 1000).toISOString();
+    const checkoutRental = (court: string, key: string, selection: Record<string, number>) =>
+      db.query<{ res: {
+        expected_amount: number; reservation_id: string;
+        rental_total: number; idempotent_replayed?: boolean;
+      } }>(`
+        SELECT public.create_rental_checkout_session(
+          $1, $2, $3, 'Rental Guest', '09172222222', 'rentals@example.com',
+          $4::date, $5::timestamptz, 90, 'manual_test', $6::jsonb
+        ) AS res
+      `, [key, facA1, court, bookingDate, rentalStart, JSON.stringify(selection)]);
+    const rentalKey = 'idem_006b_guest_rental_check_123456';
+    await expectError(() => asRole(db, 'anon', null, () =>
+      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 })), /permission denied/i, 'anonymous rental RPC');
+    const firstRental = (await asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 }))).rows[0].res;
+    assert.equal(firstRental.expected_amount, 816);
+    assert.equal(firstRental.rental_total, 216);
+    const replay = (await asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 }))).rows[0].res;
+    assert.equal(replay.reservation_id, firstRental.reservation_id);
+    assert.equal(replay.idempotent_replayed, true);
+    await expectError(() => asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1a, rentalKey, { [gearId]: 1 })), /idempotency conflict/i, 'changed rental selection');
+    const secondKey = 'idem_006b_shared_stock_check_123456';
+    await expectError(() => asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1b, secondKey, { [gearId]: 1 })), /insufficient stock/i, 'shared stock across courts');
+    await expectError(() => asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1b, secondKey, { [paddleId]: 1 })), /equipment is unavailable/i, 'court eligibility');
+
+    const readRental = () => db.query('SELECT name, quantity FROM public.reservation_equipment_items WHERE reservation_id = $1',
+      [firstRental.reservation_id]);
+    assert.equal((await asRole(db, 'authenticated', staffA, readRental)).rows.length, 1);
+    assert.equal((await asRole(db, 'authenticated', ownerB, readRental)).rows.length, 0);
+    await db.query('UPDATE public.reservations SET hold_expires_at = now() - interval \'1 minute\' WHERE id = $1',
+      [firstRental.reservation_id]);
+    await expectError(() => asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1a, rentalKey, { [gearId]: 2 })), /hold is no longer active/i, 'expired attempt replay');
+    const secondRental = (await asRole(db, 'service_role', null, () =>
+      checkoutRental(courtA1b, secondKey, { [gearId]: 1 }))).rows[0].res;
+    assert.equal(secondRental.expected_amount, 633);
+    const preserved = await db.query<{ price: string }>('SELECT price FROM public.reservations WHERE id = $1',
+      [checkoutRes.rows[0].res.reservation_id]);
+    assert.equal(Number(preserved.rows[0].price), 400);
+    console.log('  [PASS] 17. Guest rentals: server pricing, idempotency, shared stock, expiry, eligibility, staff scope, and preserved court-only booking');
+
+    console.log('\nALL EQUIPMENT VALIDATION CHECKS PASSED.');
   } finally {
     await db.close();
   }

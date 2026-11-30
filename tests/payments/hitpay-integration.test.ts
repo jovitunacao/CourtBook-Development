@@ -413,6 +413,30 @@ let passed = 0;
   assert.equal(rpcCalls[0].params.p_provider_name, 'hitpay');
   assert.equal(rpcCalls[1].params.p_provider_name, 'hitpay');
 
+  const rentals = { '27bcd5f7-e587-4144-9d75-d7a44127bf24': 2 };
+  const rentalRequest = () => new Request('https://lockacourt.com/functions/v1/create-checkout-session', {
+    method: 'POST',
+    body: JSON.stringify({ ...validBody, rentals }),
+  });
+  const callsBeforeDisabled = rpcCalls.length;
+  const disabledRental = await handleCreateCheckoutSessionRequest(rentalRequest(), {
+    supabaseAdmin: mockSupabaseAdmin,
+    env: baseEnv,
+  });
+  assert.equal(disabledRental.status, 400);
+  assert.equal(rpcCalls.length, callsBeforeDisabled);
+  const unavailableRental = await handleCreateCheckoutSessionRequest(rentalRequest(), {
+    supabaseAdmin: { rpc: async (fn, params) => {
+      assert.equal(fn, 'create_rental_checkout_session');
+      assert.deepEqual(params?.p_rentals, rentals);
+      return { data: null, error: { code: 'P0601' } };
+    } },
+    env: { ...baseEnv, GUEST_RENTALS_ENABLED: 'true' },
+    fetchFn: async () => { throw new Error('Unavailable rentals must never reach the gateway'); },
+  });
+  assert.equal(unavailableRental.status, 400);
+  assert.match((await unavailableRental.json()).error, /equipment or quantity is unavailable/);
+
   // 3B: Rejects client forcing xendit, manual_test, unknown, or disallowed paymongo
   for (const badProvider of ['xendit', 'manual_test', 'stripe', 'paymongo']) {
     const countBefore = rpcCalls.length;

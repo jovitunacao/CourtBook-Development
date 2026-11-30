@@ -1253,6 +1253,7 @@ export interface CreateBookingCheckoutInput {
   start_time: string; // ISO 8601 UTC
   duration_minutes: number;
   idempotency_key: string;
+  rentals?: Record<string, number>;
   provider_name?: 'paymongo' | 'hitpay' | 'xendit' | 'manual_test';
   is_demo?: boolean;
   is_frontend_demo?: boolean; // Explicit flag for frontend-only fictional inventory
@@ -1270,6 +1271,7 @@ export interface CreateBookingCheckoutResult {
   provider_name?: string;
   checkout_session_id?: string;
   expected_amount?: number;
+  rental_items?: { equipment_item_id: string; name: string; quantity: number; line_total: number }[];
   currency?: string;
   commission_rate?: number;
   commission_amount?: number;
@@ -1373,6 +1375,7 @@ export async function createBookingCheckoutSession(
           start_time: input.start_time,
           duration_minutes: input.duration_minutes,
           idempotency_key: idempotencyKey,
+          ...(input.rentals ? { rentals: input.rentals } : {}),
           ...(input.provider_name ? { provider_name: input.provider_name } : {}),
         }),
       });
@@ -1380,6 +1383,13 @@ export async function createBookingCheckoutSession(
       const json = await res.json().catch(() => null);
 
       if (res.ok && json?.success) {
+        if (input.rentals && (!Array.isArray(json.rental_items) ||
+            json.rental_items.length !== Object.keys(input.rentals).length ||
+            Object.entries(input.rentals).some(([id, quantity]) =>
+              !json.rental_items.some((item: { equipment_item_id: string; quantity: number }) =>
+                item.equipment_item_id === id && item.quantity === quantity)))) {
+          return { success: false, error: 'Checkout could not confirm your rental selection.' };
+        }
         return {
           success: true,
           reservation_id: json.reservation_id,
@@ -1388,6 +1398,7 @@ export async function createBookingCheckoutSession(
           provider_name: json.provider_name,
           checkout_session_id: json.checkout_session_id,
           expected_amount: Number(json.expected_amount),
+          rental_items: json.rental_items,
           currency: json.currency || '₱',
           commission_rate: Number(json.commission_rate || 0.05),
           commission_amount: Number(json.commission_amount || 0),

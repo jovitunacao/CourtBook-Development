@@ -28,6 +28,9 @@ interface GuestCheckoutFormProps {
   onEmailChange: (email: string) => void;
   onProceedToPayment: () => void;
   onBack: () => void;
+  canProceed?: boolean;
+  rentalSubtotal?: number;
+  equipmentSelector?: React.ReactNode;
 }
 
 export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
@@ -44,6 +47,9 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
   onEmailChange,
   onProceedToPayment,
   onBack,
+  canProceed = true,
+  rentalSubtotal = 0,
+  equipmentSelector,
 }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -60,6 +66,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canProceed) return;
     setErrorMsg(null);
 
     const name = customerName.trim();
@@ -136,6 +143,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
             <div className="text-xs font-semibold text-slate-600">
               Court Rate: {facility.currency || '₱'}{hourlyRate.toFixed(2)}/hr × {(durationMinutes / 60).toFixed(1)} hrs
             </div>
+            {rentalSubtotal > 0 && <div className="text-xs font-semibold text-slate-600">Equipment rentals · ₱{rentalSubtotal.toFixed(2)}</div>}
             <div className="text-[11px] text-emerald-600 font-bold flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Zero booking fees or hidden charges (100% transparent pricing)</span>
@@ -144,11 +152,13 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
           <div className="text-right">
             <div className="text-[10px] uppercase font-bold text-slate-400">Total Due</div>
             <div className="text-xl font-extrabold text-slate-900">
-              {facility.currency || '₱'}{totalPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+              {facility.currency || '₱'}{(totalPrice + rentalSubtotal).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </div>
           </div>
         </div>
       </div>
+
+      {equipmentSelector}
 
       {/* Guest Checkout Inputs */}
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -238,6 +248,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
           </button>
           <button
             type="submit"
+            disabled={!canProceed}
             className="px-7 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-sm shadow-blue-500/20"
           >
             <span>Proceed to Payment</span>
