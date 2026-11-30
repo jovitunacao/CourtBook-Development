@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Shield,
   Calendar,
   SlidersHorizontal,
   LogIn,
+  LogOut,
   UserPlus,
   ArrowLeft,
   PanelLeftClose,
@@ -15,10 +16,57 @@ import {
   ListChecks,
   Lock,
   ExternalLink,
+  Bell,
+  Building2,
+  Package,
+  Users,
+  UserCheck,
+  Receipt,
+  HelpCircle,
+  Menu,
+  X,
+  ChevronDown,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
-import type { AdminDashboardTab } from './AdminPage';
+import {
+  buildDashboardNotifications,
+  computeFinancialBreakdown,
+} from '../lib/dashboardAnalytics';
+import { DEFAULT_FACILITY_SETTINGS } from '../types/booking';
+
+export type PortalModuleId =
+  | 'overview'
+  | 'reservations'
+  | 'schedule'
+  | 'notifications'
+  | 'facilities'
+  | 'equipment'
+  | 'customers'
+  | 'staff'
+  | 'financials'
+  | 'analytics'
+  | 'payouts'
+  | 'settings'
+  | 'support';
+
+export const NOTIF_READ_EVENT = 'lockacourt:notif-read-updated';
+
+export function resolvePortalModuleFromPath(pathname: string): PortalModuleId {
+  if (pathname === '/settings' || pathname.startsWith('/admin/settings')) return 'settings';
+  if (pathname.startsWith('/admin/reservations')) return 'reservations';
+  if (pathname.startsWith('/admin/schedule')) return 'schedule';
+  if (pathname.startsWith('/admin/notifications')) return 'notifications';
+  if (pathname.startsWith('/admin/facilities')) return 'facilities';
+  if (pathname.startsWith('/admin/equipment')) return 'equipment';
+  if (pathname.startsWith('/admin/customers')) return 'customers';
+  if (pathname.startsWith('/admin/staff')) return 'staff';
+  if (pathname.startsWith('/admin/financials')) return 'financials';
+  if (pathname.startsWith('/admin/analytics')) return 'analytics';
+  if (pathname.startsWith('/admin/payouts')) return 'payouts';
+  if (pathname.startsWith('/admin/support')) return 'support';
+  return 'overview';
+}
 
 interface ProtectedManagementGateProps {
   targetLabel: string;
@@ -101,207 +149,504 @@ export const ProtectedManagementGate: React.FC<ProtectedManagementGateProps> = (
   );
 };
 
+interface SidebarNavItem {
+  id: PortalModuleId;
+  label: string;
+  path: string;
+  icon: React.ComponentType<{ className?: string }>;
+  badgeCount?: number;
+}
+
+interface SidebarNavGroup {
+  title: string;
+  items: SidebarNavItem[];
+}
+
 interface ManagementPortalNavProps {
-  activeAdminTab?: AdminDashboardTab;
-  onSelectAdminTab?: (tab: AdminDashboardTab) => void;
   children?: React.ReactNode;
 }
 
-export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({
-  activeAdminTab = 'overview',
-  onSelectAdminTab,
-  children,
-}) => {
+export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { staffData, demoProfile, isDemoSession, activePortalRole } = useSupabaseAuth();
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const {
+    user,
+    staffData,
+    demoProfile,
+    isDemoSession,
+    activePortalRole,
+    setDemoRolePreview,
+    supabaseReservations,
+    financialSnapshot,
+    mappedFacilitySettings,
+    switchOrganization,
+    switchFacility,
+    signOut,
+  } = useSupabaseAuth();
 
-  const isAdmin = location.pathname.startsWith('/admin');
-  const isSettings = location.pathname.startsWith('/settings');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [readNotifVersion, setReadNotifVersion] = useState(0);
+
+  const activeModule = resolvePortalModuleFromPath(location.pathname);
   const orgName = staffData?.activeOrganization?.name || demoProfile?.orgName || 'LockACourt Portal';
+  const facilityName =
+    staffData?.activeFacility?.name || mappedFacilitySettings?.name || demoProfile?.facilityName || 'Primary Venue';
   const roleLabel = activePortalRole || staffData?.activeRole || demoProfile?.role || 'staff';
   const isFinancialAuthorized = roleLabel === 'owner' || roleLabel === 'admin';
+  const isPreviewOnly = Boolean(isDemoSession && !user);
+  const userEmail = user?.email || demoProfile?.email || 'Partner Account';
 
-  const adminSections: Array<{
-    id: AdminDashboardTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { id: 'overview', label: 'Executive Overview', icon: LayoutGrid },
-    { id: 'calendar', label: 'Schedule Calendar', icon: Calendar },
-    { id: 'analytics', label: 'Occupancy & Courts', icon: BarChart3 },
+  const activeSettings = mappedFacilitySettings || DEFAULT_FACILITY_SETTINGS;
+  const notifStorageKey = `lockacourt_notif_read_${activeSettings.id || activeSettings.name}_${roleLabel}`;
+
+  useEffect(() => {
+    const onNotifUpdate = () => setReadNotifVersion((v) => v + 1);
+    window.addEventListener(NOTIF_READ_EVENT, onNotifUpdate);
+    return () => window.removeEventListener(NOTIF_READ_EVENT, onNotifUpdate);
+  }, []);
+
+  // Close mobile drawer on route navigation or Escape key
+  useEffect(() => {
+    setMobileDrawerOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileDrawerOpen]);
+
+  const unreadNotificationCount = useMemo(() => {
+    void readNotifVersion;
+    let readMap: Record<string, boolean> = {};
+    try {
+      const saved = localStorage.getItem(notifStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') readMap = parsed;
+      }
+    } catch {
+      readMap = {};
+    }
+    const financialMetrics = computeFinancialBreakdown(
+      supabaseReservations,
+      financialSnapshot,
+      roleLabel,
+      { preset: 'all', dayCount: 30, label: 'All Dates', startDate: null, endDate: null }
+    );
+    const items = buildDashboardNotifications(
+      supabaseReservations,
+      financialMetrics,
+      roleLabel,
+      facilityName
+    );
+    return items.filter((n) => !readMap[n.id]).length;
+  }, [
+    readNotifVersion,
+    notifStorageKey,
+    supabaseReservations,
+    financialSnapshot,
+    roleLabel,
+    facilityName,
+  ]);
+
+  const navigationGroups: SidebarNavGroup[] = [
     {
-      id: 'financials',
-      label: isFinancialAuthorized ? 'Financial Intelligence' : 'Financial Access',
-      icon: isFinancialAuthorized ? Wallet : Lock,
+      title: 'Workspace',
+      items: [
+        { id: 'overview', label: 'Overview', path: '/admin', icon: LayoutGrid },
+        { id: 'reservations', label: 'Reservations', path: '/admin/reservations', icon: ListChecks },
+        { id: 'schedule', label: 'Court Schedule', path: '/admin/schedule', icon: Calendar },
+        {
+          id: 'notifications',
+          label: 'Notifications',
+          path: '/admin/notifications',
+          icon: Bell,
+          badgeCount: unreadNotificationCount,
+        },
+      ],
     },
-    { id: 'reservations', label: 'Reservations Log', icon: ListChecks },
+    {
+      title: 'Facility Management',
+      items: [
+        { id: 'facilities', label: 'Facilities & Courts', path: '/admin/facilities', icon: Building2 },
+        { id: 'equipment', label: 'Equipment & Rentals', path: '/admin/equipment', icon: Package },
+        { id: 'customers', label: 'Customers', path: '/admin/customers', icon: Users },
+        { id: 'staff', label: 'Staff Management', path: '/admin/staff', icon: UserCheck },
+      ],
+    },
+    {
+      title: 'Business',
+      items: [
+        {
+          id: 'financials',
+          label: 'Financial Reports',
+          path: '/admin/financials',
+          icon: isFinancialAuthorized ? Wallet : Lock,
+        },
+        { id: 'analytics', label: 'Business Analytics', path: '/admin/analytics', icon: BarChart3 },
+        {
+          id: 'payouts',
+          label: 'Payouts',
+          path: '/admin/payouts',
+          icon: isFinancialAuthorized ? Receipt : Lock,
+        },
+      ],
+    },
+    {
+      title: 'Preferences',
+      items: [
+        { id: 'settings', label: 'Settings', path: '/settings', icon: SlidersHorizontal },
+        { id: 'support', label: 'Help & Support', path: '/admin/support', icon: HelpCircle },
+      ],
+    },
   ];
 
-  const handleNavigateAdminSection = (tab: AdminDashboardTab) => {
-    if (!isAdmin) {
-      navigate('/admin');
+  const activeMeta = useMemo(() => {
+    for (const g of navigationGroups) {
+      const found = g.items.find((i) => i.id === activeModule);
+      if (found) return { groupTitle: g.title, label: found.label };
     }
-    onSelectAdminTab?.(tab);
+    return { groupTitle: 'Workspace', label: 'Overview' };
+  }, [activeModule, unreadNotificationCount, isFinancialAuthorized]);
+
+  const handleNavClick = (path: string) => {
+    navigate(path);
+    setMobileDrawerOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSignOut = async () => {
+    setMobileDrawerOpen(false);
+    await signOut();
   };
 
   return (
-    <div className="min-h-[calc(100vh-96px)] bg-[#F5F7FA] lg:flex">
-      {/* Persistent Midnight Navy Sidebar (Desktop) & Top Portal Strip (< lg) */}
+    <div className="min-h-screen bg-[#F5F7FA] lg:flex">
+      {/* Mobile Drawer Backdrop Overlay (< lg) */}
+      {mobileDrawerOpen && (
+        <div
+          aria-hidden="true"
+          data-testid="mobile-portal-backdrop"
+          onClick={() => setMobileDrawerOpen(false)}
+          className="fixed inset-0 z-40 bg-[#051332]/60 backdrop-blur-[1px] lg:hidden"
+        />
+      )}
+
+      {/* Persistent Midnight Navy Left Sidebar (Desktop) & Slide-Out Drawer (Mobile < lg) */}
       <aside
         data-testid="management-portal-nav"
-        className={`bg-[#051332] text-white border-b lg:border-b-0 lg:border-r border-white/10 shrink-0 transition-all duration-200 ${
-          sidebarCollapsed ? 'lg:w-[82px]' : 'lg:w-64'
+        aria-label="Partner Portal Sidebar"
+        className={`fixed inset-y-0 left-0 z-50 w-[264px] bg-[#051332] text-white border-r border-white/10 flex flex-col justify-between transition-all duration-200 ease-out ${
+          mobileDrawerOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
+        } lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:shadow-none ${
+          sidebarCollapsed ? 'lg:w-[80px]' : 'lg:w-[260px]'
         }`}
       >
-        <div className="px-3 sm:px-5 py-3 lg:p-4 lg:sticky lg:top-[104px] lg:h-[calc(100vh-104px)] flex flex-col justify-between gap-3 lg:gap-4">
-          <div className="space-y-3 lg:space-y-5">
-            {/* Brand Header + Collapse Control */}
-            <div
-              className={`flex items-center justify-between gap-2 ${
-                sidebarCollapsed ? 'lg:flex-col lg:gap-3' : ''
-              }`}
+        <div className="flex flex-col min-h-0 flex-1">
+          {/* Sidebar Brand Header + Desktop Collapse / Mobile Close */}
+          <div
+            className={`px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 ${
+              sidebarCollapsed ? 'lg:flex-col lg:gap-2.5 lg:px-2' : ''
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => handleNavClick('/admin')}
+              className="flex items-center focus-visible:outline-2 focus-visible:outline-[#38BDF8] rounded cursor-pointer"
+              aria-label="LockACourt Portal Overview"
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                {/* Mobile / Tablet emblem (< lg) */}
-                <div className="lg:hidden shrink-0">
-                  <BrandLogo variant="sidebar-collapsed" surface="dark" />
-                </div>
-                {/* Desktop full LockACourt logo when expanded, standalone emblem when collapsed */}
-                <div className="hidden lg:flex items-center shrink-0">
-                  <BrandLogo
-                    variant={sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}
-                    surface="dark"
-                  />
-                </div>
-                <div className="lg:hidden min-w-0">
-                  <span className="font-bold text-xs sm:text-sm truncate block text-white">
-                    {orgName}
-                  </span>
-                  <span className="text-[11px] text-slate-300 capitalize block">
-                    {roleLabel}
-                    {isDemoSession ? ' (Preview)' : ''}
-                  </span>
-                </div>
-              </div>
+              <span className="lg:hidden">
+                <BrandLogo variant="sidebar-expanded" surface="dark" />
+              </span>
+              <span className="hidden lg:inline-flex">
+                <BrandLogo
+                  variant={sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}
+                  surface="dark"
+                />
+              </span>
+            </button>
 
-              <button
-                type="button"
-                data-testid="sidebar-collapse-btn"
-                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                onClick={() => setSidebarCollapsed((c) => !c)}
-                className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-              >
-                {sidebarCollapsed ? (
-                  <PanelLeftOpen className="w-4 h-4" />
-                ) : (
-                  <PanelLeftClose className="w-4 h-4" />
-                )}
-              </button>
+            <button
+              type="button"
+              data-testid="sidebar-collapse-btn"
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="mobile-drawer-close-btn"
+              aria-label="Close portal navigation"
+              onClick={() => setMobileDrawerOpen(false)}
+              className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Organization / Facility Summary */}
+          {!sidebarCollapsed && (
+            <div className="mx-3 mt-3 rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2.5 space-y-0.5 shrink-0">
+              <p className="text-xs font-bold text-white truncate">{orgName}</p>
+              <p className="text-[11px] text-slate-300 truncate">{facilityName}</p>
             </div>
+          )}
 
-            {/* Desktop Organization / Role Summary */}
-            {!sidebarCollapsed && (
-              <div className="hidden lg:block rounded-xl bg-white/[0.06] border border-white/10 p-3 space-y-1">
-                <p className="text-xs font-bold text-white truncate">{orgName}</p>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-[#38BDF8] font-semibold capitalize">
-                    {roleLabel}
-                    {isDemoSession ? ' (Preview)' : ''}
-                  </span>
-                  <span className="text-[#A3E635] font-semibold">Tenant Active</span>
-                </div>
-              </div>
-            )}
-
-            {/* Primary Portal Navigation */}
-            <nav
-              aria-label="Management portal navigation"
-              className="flex flex-wrap lg:flex-col items-center lg:items-stretch gap-1.5"
-            >
-              <button
-                type="button"
-                onClick={() => navigate('/admin')}
-                title="Owner Admin"
-                className={`min-h-[38px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  sidebarCollapsed ? 'lg:justify-center lg:px-2' : ''
-                } ${
-                  isAdmin
-                    ? 'bg-[#155DFB] text-white shadow-xs'
-                    : 'text-slate-300 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                <Calendar className="w-4 h-4 shrink-0" />
-                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Owner Admin</span>
-              </button>
-
-              {/* Desktop Expanded Quick Section Links inside Admin */}
-              {isAdmin && !sidebarCollapsed && (
-                <div className="hidden lg:flex flex-col gap-1 pl-3 ml-2 border-l border-white/15 py-1">
-                  {adminSections.map((sec) => {
-                    const Icon = sec.icon;
-                    const active = activeAdminTab === sec.id;
+          {/* 4-Group Modular Navigation */}
+          <nav
+            aria-label="Management portal navigation"
+            className="flex-1 overflow-y-auto px-3 py-3 space-y-5"
+          >
+            {navigationGroups.map((group) => (
+              <div key={group.title} className="space-y-1">
+                {!sidebarCollapsed ? (
+                  <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {group.title}
+                  </p>
+                ) : (
+                  <div className="mx-2 my-1 border-t border-white/10" aria-hidden="true" />
+                )}
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeModule === item.id;
                     return (
                       <button
-                        key={sec.id}
+                        key={item.id}
                         type="button"
-                        data-testid={`sidebar-section-${sec.id}`}
-                        onClick={() => handleNavigateAdminSection(sec.id)}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-2 transition-colors cursor-pointer text-left ${
+                        data-testid={`nav-${item.id}`}
+                        title={item.label}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => handleNavClick(item.path)}
+                        className={`w-full min-h-[38px] px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                          sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between'
+                        } ${
                           active
-                            ? 'bg-white/15 text-[#38BDF8]'
+                            ? 'bg-[#155DFB] text-white font-bold'
                             : 'text-slate-300 hover:text-white hover:bg-white/10'
                         }`}
                       >
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{sec.label}</span>
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                            {item.label}
+                          </span>
+                        </span>
+                        {!sidebarCollapsed && typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/15 text-[#38BDF8] font-mono text-[10px] leading-none shrink-0">
+                            {item.badgeCount}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
                 </div>
-              )}
+              </div>
+            ))}
+          </nav>
+        </div>
 
-              <button
-                type="button"
-                onClick={() => navigate('/settings')}
-                title="Facility Settings"
-                className={`min-h-[38px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  sidebarCollapsed ? 'lg:justify-center lg:px-2' : ''
-                } ${
-                  isSettings
-                    ? 'bg-[#155DFB] text-white shadow-xs'
-                    : 'text-slate-300 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Facility Settings</span>
-              </button>
-            </nav>
-          </div>
-
-          {/* Desktop Sidebar Footer Attribution */}
+        {/* Sidebar Footer */}
+        <div className="p-3 border-t border-white/10 shrink-0 space-y-1.5">
+          <button
+            type="button"
+            onClick={() => handleNavClick('/book/sport')}
+            title="Public Booking Site"
+            className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors flex items-center text-xs font-semibold cursor-pointer ${
+              sidebarCollapsed ? 'lg:justify-center' : 'justify-between'
+            }`}
+          >
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Public Booking Site</span>
+            <ExternalLink className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+          </button>
           {!sidebarCollapsed && (
-            <div className="hidden lg:block pt-3 border-t border-white/10 text-[11px] text-slate-400 space-y-1.5">
-              <button
-                type="button"
-                onClick={() => navigate('/book/sport')}
-                className="w-full px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors flex items-center justify-between text-xs font-semibold cursor-pointer"
-              >
-                <span>Public Booking Flow</span>
-                <ExternalLink className="w-3.5 h-3.5 text-[#38BDF8]" />
-              </button>
-              <p className="px-2.5 text-[10px] text-slate-400">
-                LockACourt · Operated by AratReserve
-              </p>
-            </div>
+            <p className="px-2.5 text-[10px] text-slate-400">
+              LockACourt · AratReserve
+            </p>
           )}
         </div>
       </aside>
 
-      {/* Main Portal Workspace */}
-      <div className="flex-1 min-w-0">{children}</div>
+      {/* Main Content Shell */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        {/* Dedicated Portal Top Header (Strictly separate from customer marketing Navbar) */}
+        <header
+          data-testid="portal-top-header"
+          className="sticky top-0 z-30 bg-white border-b border-slate-200 px-3 sm:px-6 h-16 flex items-center justify-between gap-3 shrink-0"
+        >
+          {/* Left Zone: Mobile Drawer Toggle + Breadcrumb */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              data-testid="mobile-sidebar-toggle"
+              aria-label="Open portal navigation"
+              aria-expanded={mobileDrawerOpen}
+              onClick={() => setMobileDrawerOpen(true)}
+              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 text-[#051332] hover:bg-slate-50 cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <span className="lg:hidden shrink-0" aria-hidden="true">
+              <BrandLogo variant="sidebar-collapsed" surface="light" />
+            </span>
+
+            <nav aria-label="Breadcrumb" className="min-w-0 flex items-center gap-1.5 text-xs">
+              <span className="hidden md:inline text-slate-400 font-medium whitespace-nowrap">
+                LockACourt Portal
+              </span>
+              <span className="hidden md:inline text-slate-300">/</span>
+              <span className="hidden sm:inline text-slate-500 font-medium whitespace-nowrap">
+                {activeMeta.groupTitle}
+              </span>
+              <span className="hidden sm:inline text-slate-300">/</span>
+              <span className="font-extrabold text-[#051332] truncate">{activeMeta.label}</span>
+            </nav>
+          </div>
+
+          {/* Right Zone: Switchers (when applicable) + Notification Bell + Account / Sign Out */}
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {staffData && staffData.userOrganizations.length > 1 && (
+              <div className="relative hidden xl:inline-block">
+                <select
+                  aria-label="Switch organization"
+                  value={staffData.activeOrganization?.id || ''}
+                  onChange={(e) => switchOrganization(e.target.value)}
+                  className="appearance-none bg-[#F5F7FA] border border-slate-200 rounded-xl pl-3 pr-7 py-1.5 text-xs font-bold text-[#051332] focus:outline-none focus:ring-2 focus:ring-[#155DFB] cursor-pointer max-w-[180px] truncate"
+                >
+                  {staffData.userOrganizations.map((uo) => (
+                    <option key={uo.organization.id} value={uo.organization.id}>
+                      {uo.organization.name} ({uo.role})
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2.5 pointer-events-none" />
+              </div>
+            )}
+
+            {staffData && staffData.availableFacilities.length > 1 && (
+              <div className="relative inline-block">
+                <select
+                  aria-label="Switch facility"
+                  data-testid="facility-switcher"
+                  value={staffData.activeFacility?.id || ''}
+                  onChange={(e) => switchFacility(e.target.value)}
+                  className="appearance-none bg-[#F5F7FA] border border-slate-200 rounded-xl pl-2.5 sm:pl-3 pr-7 py-1.5 text-xs font-bold text-[#051332] focus:outline-none focus:ring-2 focus:ring-[#155DFB] cursor-pointer max-w-[140px] sm:max-w-[200px] truncate"
+                >
+                  {staffData.availableFacilities.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2.5 pointer-events-none" />
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="notification-center-trigger"
+              aria-label={`Notifications (${unreadNotificationCount} unread)`}
+              onClick={() => handleNavClick('/admin/notifications')}
+              className={`min-h-[40px] min-w-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeModule === 'notifications'
+                  ? 'bg-[#051332] text-white border-[#051332]'
+                  : 'bg-white hover:bg-slate-50 text-[#051332] border-slate-200'
+              }`}
+            >
+              <Bell className="w-4 h-4 text-[#155DFB]" />
+              {unreadNotificationCount > 0 && (
+                <span
+                  data-testid="notification-unread-badge"
+                  className="px-1.5 py-0.5 rounded bg-[#155DFB] text-white font-mono text-[10px] leading-none tabular-nums"
+                >
+                  {unreadNotificationCount}
+                </span>
+              )}
+            </button>
+
+            <div className="hidden md:flex flex-col items-end leading-tight pl-1">
+              <span className="text-xs font-bold text-[#051332] max-w-[170px] truncate">
+                {userEmail}
+              </span>
+              <span className="text-[11px] font-semibold text-slate-500 capitalize">
+                {roleLabel}
+                {isPreviewOnly ? ' · Preview' : ''}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              aria-label="Sign out"
+              data-testid="portal-signout-btn"
+              onClick={handleSignOut}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Preview-Only Role Switcher (strictly hidden in live authenticated sessions) */}
+        {isPreviewOnly && (
+          <div
+            data-testid="preview-role-bar"
+            className="bg-amber-50/70 border-b border-amber-200 px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-semibold text-amber-950">
+              Preview Environment · Sample {demoProfile?.sportType || 'Venue'} Portal
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold text-amber-900">Preview Role:</span>
+              <div className="inline-flex rounded-lg border border-amber-200 p-0.5 bg-white">
+                <button
+                  type="button"
+                  data-testid="preview-role-owner-btn"
+                  onClick={() => setDemoRolePreview('owner')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    activePortalRole === 'owner'
+                      ? 'bg-[#051332] text-white font-bold'
+                      : 'text-slate-600 hover:text-[#051332]'
+                  }`}
+                >
+                  Owner
+                </button>
+                <button
+                  type="button"
+                  data-testid="preview-role-staff-btn"
+                  onClick={() => setDemoRolePreview('staff')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    activePortalRole === 'staff'
+                      ? 'bg-[#051332] text-white font-bold'
+                      : 'text-slate-600 hover:text-[#051332]'
+                  }`}
+                >
+                  Staff (Masked Finance)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Main Portal Viewport */}
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 max-w-7xl w-full mx-auto">
+          {children}
+        </main>
+      </div>
     </div>
   );
 };

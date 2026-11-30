@@ -298,9 +298,9 @@ async function run() {
     await aPage.locator('header').getByRole('button', { name: 'Sign In' }).click();
     await aPage.getByRole('button', { name: /Sample Pickleball Facility/i }).click();
     await aPage.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
-    await aPage.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
+    await aPage.getByTestId('nav-overview').click();
     await aPage.waitForURL('**/admin', { timeout: 5000 });
-    await aPage.getByTestId('financial-intelligence-section').waitFor({ timeout: 5000 });
+    await aPage.getByTestId('portal-overview-page').waitFor({ timeout: 5000 });
 
     // Expanded sidebar checks
     const sidebarBg = await aPage.getByTestId('management-portal-nav').evaluate((el: Element) => window.getComputedStyle(el).backgroundColor);
@@ -312,11 +312,11 @@ async function run() {
     await assertZeroOverflow(aPage, '/admin expanded sidebar 1440px');
     await saveShot(aPage, 'stage426-desktop-dashboard-expanded.png', false);
 
-    // Click sidebar section link -> switches dashboard tab
-    await aPage.getByTestId('sidebar-section-calendar').click();
+    // Click sidebar section link -> switches portal module route
+    await aPage.getByTestId('nav-schedule').click();
     await aPage.getByTestId('court-schedule-calendar').waitFor({ timeout: 5000 });
-    await aPage.getByTestId('sidebar-section-overview').click();
-    await aPage.getByTestId('financial-intelligence-section').waitFor({ timeout: 5000 });
+    await aPage.getByTestId('nav-overview').click();
+    await aPage.getByTestId('portal-overview-page').waitFor({ timeout: 5000 });
 
     // Collapse sidebar -> switches to standalone emblem cleanly
     await aPage.getByTestId('sidebar-collapse-btn').click();
@@ -328,8 +328,8 @@ async function run() {
     await assertZeroOverflow(aPage, '/admin collapsed sidebar 1440px');
     await saveShot(aPage, 'stage426-desktop-dashboard-collapsed.png', false);
 
-    // Navigate to Facility Settings from collapsed sidebar
-    await aPage.getByTestId('management-portal-nav').getByRole('button', { name: 'Facility Settings' }).click();
+    // Navigate to Settings from collapsed sidebar
+    await aPage.getByTestId('nav-settings').click();
     await aPage.waitForURL('**/settings', { timeout: 5000 });
     await aPage.getByRole('heading', { name: /Facility Settings & Court Catalog/i }).waitFor({ timeout: 5000 });
     await assertZeroOverflow(aPage, '/settings 1440px');
@@ -346,13 +346,18 @@ async function run() {
       await mPage.getByRole('button', { name: 'Toggle navigation menu' }).click();
       await mPage.locator('header').getByRole('button', { name: 'Sign In' }).click();
       await mPage.getByRole('button', { name: /Sample Pickleball Facility/i }).click();
-      await mPage.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
+      await mPage.getByTestId('mobile-sidebar-toggle').click();
+      await mPage.getByTestId('nav-overview').click();
       await mPage.waitForURL('**/admin', { timeout: 5000 });
-      await mPage.getByTestId('financial-intelligence-section').waitFor({ timeout: 5000 });
+      await mPage.getByTestId('portal-overview-page').waitFor({ timeout: 5000 });
 
+      // Open mobile drawer and verify full dark brand logo renders inside Navy drawer cleanly
+      await mPage.getByTestId('mobile-sidebar-toggle').click();
+      await mPage.waitForTimeout(250);
       const mobilePortalLogos = await inspectVisibleBrandLogos(mPage, '[data-testid="management-portal-nav"]');
       assert.equal(mobilePortalLogos.length, 1);
-      assert.ok(mobilePortalLogos[0].src.includes('lockacourt-emblem-dark.png'));
+      assert.ok(mobilePortalLogos[0].src.includes('lockacourt-logo-full-dark.png'));
+      await mPage.getByTestId('mobile-drawer-close-btn').click();
       await assertZeroOverflow(mPage, `/admin mobile ${mw}px`);
       await mCtx.close();
     }

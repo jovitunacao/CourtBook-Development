@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Generic consumable sports item illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <ellipse cx="60" cy="96" rx="26" ry="5" fill="#E2E8F0"/>
+  <!-- Sports Drink Bottle / Grip Tape Kit Pack -->
+  <rect x="44" y="24" width="32" height="10" rx="3" fill="#051332"/>
+  <rect x="40" y="34" width="40" height="56" rx="10" fill="#FFFFFF" stroke="#051332" stroke-width="4"/>
+  <!-- Label Band -->
+  <rect x="40" y="49" width="40" height="22" fill="#155DFB" stroke="#051332" stroke-width="3"/>
+  <!-- Plus / Supply Cross Emblem -->
+  <path d="M60 54V66M54 60H66" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <!-- Cap Highlight -->
+  <path d="M51 28H69" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/>
+</svg>

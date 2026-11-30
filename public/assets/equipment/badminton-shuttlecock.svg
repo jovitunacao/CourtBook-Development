@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Badminton shuttlecock illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <circle cx="60" cy="60" r="38" stroke="#E2E8F0" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <g transform="rotate(30 60 60)">
+    <!-- Feather Skirt -->
+    <path d="M40 24L80 24L69 72H51L40 24Z" fill="#FFFFFF" stroke="#051332" stroke-width="4" stroke-linejoin="round"/>
+    <!-- Feather Quills & Ribbing -->
+    <line x1="48" y1="24" x2="54" y2="72" stroke="#94A3B8" stroke-width="1.6"/>
+    <line x1="60" y1="24" x2="60" y2="72" stroke="#155DFB" stroke-width="2"/>
+    <line x1="72" y1="24" x2="66" y2="72" stroke="#94A3B8" stroke-width="1.6"/>
+    <!-- String Bands -->
+    <path d="M44 41H76" stroke="#155DFB" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M48 56H72" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/>
+    <!-- Cork Collar -->
+    <rect x="49" y="70" width="22" height="7" rx="2" fill="#155DFB" stroke="#051332" stroke-width="2.5"/>
+    <!-- Rounded Cork Base -->
+    <path d="M50 77H70C70 86 66 93 60 93C54 93 50 86 50 77Z" fill="#051332"/>
+    <path d="M55 82C56 85 58 87 62 88" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>

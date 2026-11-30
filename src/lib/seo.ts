@@ -41,10 +41,26 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
     };
   }
   if (pathname.startsWith('/admin') || pathname.startsWith('/settings')) {
+    const portalTitles: Array<[string, string]> = [
+      ['/admin/reservations', 'Reservations - LockACourt Partner Portal'],
+      ['/admin/schedule', 'Court Schedule - LockACourt Partner Portal'],
+      ['/admin/notifications', 'Notifications - LockACourt Partner Portal'],
+      ['/admin/facilities', 'Facilities & Courts - LockACourt Partner Portal'],
+      ['/admin/equipment', 'Equipment & Rentals - LockACourt Partner Portal'],
+      ['/admin/customers', 'Customers - LockACourt Partner Portal'],
+      ['/admin/staff', 'Staff Management - LockACourt Partner Portal'],
+      ['/admin/financials', 'Financial Reports - LockACourt Partner Portal'],
+      ['/admin/analytics', 'Business Analytics - LockACourt Partner Portal'],
+      ['/admin/payouts', 'Payouts - LockACourt Partner Portal'],
+      ['/admin/support', 'Help & Support - LockACourt Partner Portal'],
+      ['/admin/settings', 'Settings - LockACourt Partner Portal'],
+      ['/settings', 'Settings - LockACourt Partner Portal'],
+    ];
+    const matched = portalTitles.find(([prefix]) => pathname.startsWith(prefix));
     return {
-      title: 'Partner Management Portal - LockACourt',
+      title: matched ? matched[1] : 'Overview - LockACourt Partner Portal',
       description:
-        'Manage venue reservations, court catalogs, and facility operating settings in your LockACourt Partner Portal.',
+        'Manage venue reservations, court schedules, equipment catalogs, analytics, and settings in your LockACourt Partner Portal.',
       canonicalPath: pathname,
       robots: 'noindex,nofollow',
     };

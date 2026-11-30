@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Squash racket illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <path d="M22 98L98 22" stroke="#E2E8F0" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <g transform="rotate(42 60 60)">
+    <!-- Teardrop Squash Head -->
+    <path d="M60 12C74 12 82 24 80 40C78 54 67 74 60 78C53 74 42 54 40 40C38 24 46 12 60 12Z" fill="#FFFFFF" stroke="#051332" stroke-width="4.5" stroke-linejoin="round"/>
+    <!-- String Bed -->
+    <path d="M49 20V56M55 15V66M60 14V73M65 15V66M71 20V56" stroke="#94A3B8" stroke-width="1.2"/>
+    <path d="M43 26H77M41 34H79M43 42H77M47 50H73" stroke="#94A3B8" stroke-width="1.2"/>
+    <!-- Narrow Neck Accent -->
+    <path d="M56 76H64L62 85H58L56 76Z" fill="#155DFB"/>
+    <!-- Handle -->
+    <rect x="55.5" y="83" width="9" height="24" rx="2.5" fill="#051332"/>
+    <path d="M55.5 89L64.5 92M55.5 96L64.5 99" stroke="#84CC16" stroke-width="2"/>
+  </g>
+</svg>

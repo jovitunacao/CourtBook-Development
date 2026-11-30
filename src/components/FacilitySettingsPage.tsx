@@ -33,6 +33,7 @@ interface FacilitySettingsPageProps {
   onResetSettings: () => void;
   onNavigateToBooking: () => void;
   onNavigateToReservations: () => void;
+  embeddedInPortal?: boolean;
 }
 
 export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
@@ -41,6 +42,7 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
   onResetSettings,
   onNavigateToBooking,
   onNavigateToReservations,
+  embeddedInPortal = false,
 }) => {
   const {
     isConfigured,
@@ -258,8 +260,8 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
   const totalSlotsCount = Math.max(0, closeHour - openHour);
 
   return (
-    <div className="bg-[#F5F7FA] min-h-[calc(100vh-64px)] py-8 sm:py-12">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+    <div className={embeddedInPortal ? 'space-y-6' : 'bg-[#F5F7FA] min-h-[calc(100vh-64px)] py-8 sm:py-12'}>
+      <div className={embeddedInPortal ? 'space-y-6' : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8'}>
         {user && onboardingState === 'needs_onboarding' ? (
           <div className="bg-white rounded-2xl border border-slate-200/90 p-6 sm:p-10 shadow-xs space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-100">
@@ -345,9 +347,9 @@ export const FacilitySettingsPage: React.FC<FacilitySettingsPageProps> = ({
           <div className="flex items-center gap-2">
             <button
               onClick={onNavigateToReservations}
-              className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
+              className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
             >
-              Reservations Table
+              Reservations
             </button>
             <button
               onClick={onNavigateToBooking}

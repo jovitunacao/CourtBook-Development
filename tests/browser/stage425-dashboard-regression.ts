@@ -160,9 +160,14 @@ async function run() {
     await page.getByRole('button', { name: /Sample Pickleball Facility/i }).click();
     await page.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
 
-    // Navigate to Owner Admin dashboard
-    await page.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
+    // Navigate to Overview then Financial Reports
+    await page.getByTestId('nav-overview').click();
     await page.waitForURL('**/admin', { timeout: 5000 });
+    await page.getByTestId('portal-overview-page').waitFor({ timeout: 5000 });
+    await saveShot(page, 'stage425-desktop-owner-dashboard.png');
+
+    await page.getByTestId('nav-financials').click();
+    await page.waitForURL('**/admin/financials', { timeout: 5000 });
     await page.getByTestId('financial-intelligence-section').waitFor({ timeout: 5000 });
 
     // Verify financial separation: confirmed booking value > 0 while verified paid revenue == ₱0.00
@@ -173,26 +178,24 @@ async function run() {
     assert.ok(verifiedPaidText.includes('₱0.00'), `Verified paid must remain ₱0.00 without captured payments, got ${verifiedPaidText}`);
     assert.ok(commissionText.includes('₱0.00'), `Platform commission must remain ₱0.00 when paid revenue is ₱0.00, got ${commissionText}`);
 
-    // Verify zero horizontal overflow & capture Overview screenshot
+    // Verify zero horizontal overflow
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2),
       false,
       'Desktop dashboard overview must have zero horizontal overflow'
     );
-    await saveShot(page, 'stage425-desktop-owner-dashboard.png');
 
-    // 3. Test Notification Center open + mark read
+    // 3. Test Notifications module + mark read
     await page.getByTestId('notification-center-trigger').click();
-    await page.getByTestId('notification-center-panel').waitFor({ timeout: 5000 });
+    await page.getByTestId('notifications-page').waitFor({ timeout: 5000 });
     const badgeBefore = Number((await page.getByTestId('notification-unread-badge').textContent()) || '0');
     assert.ok(badgeBefore >= 1, 'Notification Center must list unread alerts');
     await saveShot(page, 'stage425-desktop-notifications.png');
     await page.getByRole('button', { name: 'Mark all read' }).click();
     assert.equal(await page.getByTestId('notification-unread-badge').count(), 0);
-    await page.getByRole('button', { name: 'Close notifications' }).click();
 
     // 4. Test Interactive Schedule Calendar (Day Grid -> click pending booking -> Approve Hold -> Week Grid)
-    await page.getByTestId('dashboard-tab-calendar').click();
+    await page.getByTestId('nav-schedule').click();
     await page.getByTestId('court-schedule-calendar').waitFor({ timeout: 5000 });
     await page.getByTestId('calendar-slot-PKB-DEMO-03').click();
     await page.getByTestId('calendar-reservation-inspector').waitFor({ timeout: 5000 });
@@ -205,8 +208,8 @@ async function run() {
     await page.getByRole('button', { name: '7-Day Week' }).click();
     await page.getByRole('button', { name: 'Day Grid' }).click();
 
-    // 5. Test Occupancy & Courts tab + Date filters
-    await page.getByTestId('dashboard-tab-analytics').click();
+    // 5. Test Business Analytics module + Date filters
+    await page.getByTestId('nav-analytics').click();
     await page.getByTestId('occupancy-analytics-card').waitFor({ timeout: 5000 });
     await page.getByTestId('court-performance-table').waitFor({ timeout: 5000 });
     await page.getByTestId('date-filter-today').click();
@@ -214,12 +217,14 @@ async function run() {
 
     // 6. Test Preview Staff Privacy switcher (must hide financials!)
     await page.getByTestId('preview-role-staff-btn').click();
-    await page.getByTestId('dashboard-tab-overview').click();
+    await page.getByTestId('nav-financials').click();
     await page.getByTestId('staff-financial-privacy-notice').waitFor({ timeout: 5000 });
     await saveShot(page, 'stage425-desktop-staff-privacy.png');
 
-    // Switch back to Owner preview & verify Export CSV triggers download
+    // Switch back to Owner preview & verify Export CSV triggers download on Reservations page
     await page.getByTestId('preview-role-owner-btn').click();
+    await page.getByTestId('nav-reservations').click();
+    await page.getByTestId('reservations-management-view').waitFor({ timeout: 5000 });
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByTestId('export-csv-btn').click(),
@@ -239,8 +244,9 @@ async function run() {
     await mPage.getByRole('button', { name: 'Toggle navigation menu' }).click();
     await mPage.locator('header').getByRole('button', { name: 'Sign In' }).click();
     await mPage.getByRole('button', { name: /Sample Pickleball Facility/i }).click();
-    await mPage.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
-    await mPage.waitForURL('**/admin', { timeout: 5000 });
+    await mPage.getByTestId('mobile-sidebar-toggle').click();
+    await mPage.getByTestId('nav-financials').click();
+    await mPage.waitForURL('**/admin/financials', { timeout: 5000 });
     await mPage.getByTestId('financial-intelligence-section').waitFor({ timeout: 5000 });
     const mobileDashOverflow = await mPage.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2
@@ -572,8 +578,8 @@ async function run() {
     await oPage.locator('#auth-password-input').fill('StrongPass123!');
     await oPage.locator('form button[type="submit"]').click();
     await oPage.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
-    await oPage.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
-    await oPage.waitForURL('**/admin', { timeout: 5000 });
+    await oPage.getByTestId('nav-financials').click();
+    await oPage.waitForURL('**/admin/financials', { timeout: 5000 });
 
     await oPage.getByTestId('financial-intelligence-section').waitFor({ timeout: 5000 });
     // Confirmed value = ₱1,500.00 (1000 + 500), Verified Paid = ₱1,000.00, Refund = ₱200.00, Commission = ₱40.00, Entitlement = ₱760.00
@@ -582,13 +588,11 @@ async function run() {
     assert.ok(((await oPage.getByTestId('metric-refund-adjustments').textContent()) || '').includes('200.00'));
     assert.ok(((await oPage.getByTestId('metric-actual-commission').textContent()) || '').includes('40.00'));
     assert.ok(((await oPage.getByTestId('metric-owner-entitlement').textContent()) || '').includes('760.00'));
-
-    await oPage.getByTestId('dashboard-tab-financials').click();
-    await oPage.waitForTimeout(150);
     await saveShot(oPage, 'stage425-desktop-financial-ledger.png');
 
     // Facility switcher to Makati Rooftop Annex MUST show 0 live rows (authentic empty isolation)
     await oPage.getByTestId('facility-switcher').selectOption(facEmptyId);
+    await oPage.getByTestId('nav-reservations').click();
     await oPage.getByRole('heading', { name: 'No Live Reservations Found' }).waitFor({ timeout: 5000 });
     await ownerCtx.close();
 
@@ -601,8 +605,8 @@ async function run() {
     await sPage.locator('#auth-password-input').fill('StaffPass123!');
     await sPage.locator('form button[type="submit"]').click();
     await sPage.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
-    await sPage.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
-    await sPage.waitForURL('**/admin', { timeout: 5000 });
+    await sPage.getByTestId('nav-financials').click();
+    await sPage.waitForURL('**/admin/financials', { timeout: 5000 });
     await sPage.getByTestId('staff-financial-privacy-notice').waitFor({ timeout: 5000 });
     assert.equal(await sPage.getByTestId('metric-verified-paid-revenue').count(), 0);
     await staffCtx.close();

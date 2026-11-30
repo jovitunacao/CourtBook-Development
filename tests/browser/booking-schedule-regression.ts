@@ -210,6 +210,9 @@ async function run() {
     );
 
     // 5. Test Full Monthly Calendar + Month Navigation (> and <) + Past Date Disabling + Date > 7 Days
+    if (tomorrowManila.slice(0, 7) !== todayManila.slice(0, 7)) {
+      await page.getByRole('button', { name: 'Previous month' }).click();
+    }
     const monthLabelBefore = await page.getByTestId('calendar-month-label').textContent();
     await page.getByRole('button', { name: 'Previous month' }).isDisabled().then((disabled: boolean) => {
       assert.equal(disabled, true, 'Previous month must be disabled on current month');

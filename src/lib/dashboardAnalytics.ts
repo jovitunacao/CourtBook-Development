@@ -79,6 +79,14 @@ export interface HourlyDemandMetric {
   utilizationPercent: number;
 }
 
+export interface CourtOccupancyAnalytics {
+  overallOccupancyPercent: number;
+  totalBookedHours: number;
+  totalCapacityHours: number;
+  courtMetrics: CourtPerformanceMetric[];
+  hourlyDemand: HourlyDemandMetric[];
+}
+
 export interface DashboardNotificationItem {
   id: string;
   category: 'action_required' | 'booking' | 'cancellation' | 'finance' | 'system';

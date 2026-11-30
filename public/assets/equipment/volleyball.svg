@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Volleyball illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <ellipse cx="60" cy="96" rx="25" ry="5" fill="#E2E8F0"/>
+  <!-- Base Circle -->
+  <circle cx="60" cy="56" r="33" fill="#FFFFFF" stroke="#051332" stroke-width="4.5"/>
+  <!-- Blue & Gold Signature Panels -->
+  <path d="M60 23C74 23 86 32 91 44C76 42 63 47 54 57C47 45 49 31 60 23Z" fill="#155DFB" stroke="#051332" stroke-width="2.5"/>
+  <path d="M29 44C34 32 46 23 60 23C50 34 50 48 56 59C43 57 34 52 29 44Z" fill="#FACC15" stroke="#051332" stroke-width="2.5"/>
+  <path d="M32 73C44 84 61 89 77 84C72 72 64 63 54 59C43 60 36 65 32 73Z" fill="#38BDF8" stroke="#051332" stroke-width="2.5"/>
+  <!-- Panel Divider Arcs -->
+  <path d="M28 54C42 62 66 64 92 53" stroke="#051332" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="60" cy="56" r="33" stroke="#051332" stroke-width="4.5"/>
+</svg>

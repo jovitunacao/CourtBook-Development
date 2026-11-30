@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Tennis racket illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <circle cx="60" cy="60" r="40" stroke="#E2E8F0" stroke-width="1.5"/>
+  <g transform="rotate(40 60 60)">
+    <!-- Racket Head -->
+    <ellipse cx="60" cy="37" rx="22" ry="26" fill="#FFFFFF" stroke="#051332" stroke-width="5"/>
+    <ellipse cx="60" cy="37" rx="18.5" ry="22.5" stroke="#155DFB" stroke-width="2"/>
+    <!-- Cross Strings -->
+    <path d="M47 22V52M53 16V58M60 15V59M67 16V58M73 22V52" stroke="#64748B" stroke-width="1.3"/>
+    <path d="M42 26H78M40 34H80M40 42H80M44 50H76" stroke="#64748B" stroke-width="1.3"/>
+    <!-- Throat V -->
+    <path d="M49 59L60 80L71 59" stroke="#051332" stroke-width="4.5" stroke-linejoin="round"/>
+    <!-- Handle -->
+    <rect x="54.5" y="79" width="11" height="27" rx="3" fill="#051332"/>
+    <path d="M54.5 85L65.5 89M54.5 92L65.5 96M54.5 99L65.5 103" stroke="#38BDF8" stroke-width="2"/>
+  </g>
+</svg>

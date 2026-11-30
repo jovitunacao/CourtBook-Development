@@ -17,12 +17,16 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { HomePage } from './components/HomePage';
 import { VenueDirectory } from './components/VenueDirectory';
-import { AdminPage, AdminDashboardTab } from './components/AdminPage';
+import { AdminPage } from './components/AdminPage';
 import { FacilitySettingsPage } from './components/FacilitySettingsPage';
 import { AuthModal, AuthModalMode } from './components/AuthModal';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { OwnerOnboardingWizard } from './components/OwnerOnboardingWizard';
-import { ProtectedManagementGate, ManagementPortalNav } from './components/ManagementPortalShell';
+import {
+  ProtectedManagementGate,
+  ManagementPortalNav,
+  PortalModuleId,
+} from './components/ManagementPortalShell';
 import { PartnersPage } from './pages/PartnersPage';
 import { usePageSeo } from './lib/seo';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
@@ -57,7 +61,6 @@ function LockaCourtMainContent() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin');
-  const [activeAdminTab, setActiveAdminTab] = useState<AdminDashboardTab>('overview');
 
   const {
     isConfigured,
@@ -87,6 +90,12 @@ function LockaCourtMainContent() {
   // - Live mode requires an authenticated Supabase session (`user`).
   // - Offline mode requires either a real `user` or explicit demo staff sign-in (`isDemoSession`).
   const isAuthorizedForManagement = isConfigured ? Boolean(user) : Boolean(user || isDemoSession);
+  const isPortalRoute =
+    location.pathname.startsWith('/admin') || location.pathname.startsWith('/settings');
+  const isActivePortalShell =
+    isPortalRoute &&
+    isAuthorizedForManagement &&
+    ((!user && isDemoSession) || onboardingState === 'ready');
 
   // Initialize from localStorage
   useEffect(() => {
@@ -198,12 +207,28 @@ function LockaCourtMainContent() {
     (r) => r.status === 'confirmed'
   ).length;
 
-  // Render helper for authenticated administrative views (/admin, /settings)
-  const renderProtectedAdministrativeScreen = (tab: 'admin' | 'settings') => {
+  // Render helper for authenticated administrative views (/admin/*, /settings)
+  const renderProtectedAdministrativeScreen = (moduleId: PortalModuleId) => {
+    const targetLabels: Record<PortalModuleId, string> = {
+      overview: 'Partner Portal Overview',
+      reservations: 'Reservations Management',
+      schedule: 'Court Schedule',
+      notifications: 'Portal Notifications',
+      facilities: 'Facilities & Courts',
+      equipment: 'Equipment & Rentals',
+      customers: 'Customers Directory',
+      staff: 'Staff Management',
+      financials: 'Financial Reports',
+      analytics: 'Business Analytics',
+      payouts: 'Payouts & Settlements',
+      settings: 'Facility Settings',
+      support: 'Help & Support',
+    };
+
     if (!isAuthorizedForManagement) {
       return (
         <ProtectedManagementGate
-          targetLabel={tab === 'admin' ? 'Owner & Staff Reservations' : 'Facility Settings'}
+          targetLabel={targetLabels[moduleId]}
           onOpenSignIn={() => openAuthModal('signin')}
           onOpenPartnerRegister={() => openAuthModal('register')}
         />
@@ -213,12 +238,19 @@ function LockaCourtMainContent() {
     // Authenticated offline demo staff session (no Supabase Auth `user`)
     if (!user && isDemoSession) {
       return (
-        <ManagementPortalNav
-          activeAdminTab={activeAdminTab}
-          onSelectAdminTab={setActiveAdminTab}
-        >
-          {tab === 'admin' ? (
+        <ManagementPortalNav>
+          {moduleId === 'settings' ? (
+            <FacilitySettingsPage
+              embeddedInPortal={true}
+              settings={activeSettings}
+              onSaveSettings={handleSaveFacilitySettings}
+              onResetSettings={handleResetFacilitySettings}
+              onNavigateToBooking={handleStartBooking}
+              onNavigateToReservations={() => navigate('/admin/reservations')}
+            />
+          ) : (
             <AdminPage
+              section={moduleId}
               settings={activeSettings}
               reservations={reservations}
               onCancelReservation={handleCancelReservation}
@@ -226,19 +258,10 @@ function LockaCourtMainContent() {
               onDeleteReservation={handleDeleteReservation}
               onResetDemoData={handleResetDemoData}
               onClearAllData={handleClearAllData}
-              onNavigateToBooking={handleStartBooking}
-              onNavigateToSettings={handleOpenSettings}
-              onOpenAuthModal={() => openAuthModal('signin')}
-              activeTab={activeAdminTab}
-              onTabChange={setActiveAdminTab}
-            />
-          ) : (
-            <FacilitySettingsPage
-              settings={activeSettings}
               onSaveSettings={handleSaveFacilitySettings}
               onResetSettings={handleResetFacilitySettings}
               onNavigateToBooking={handleStartBooking}
-              onNavigateToReservations={handleOpenAdmin}
+              onNavigateToSettings={handleOpenSettings}
             />
           )}
         </ManagementPortalNav>
@@ -362,12 +385,19 @@ function LockaCourtMainContent() {
     }
 
     return (
-      <ManagementPortalNav
-        activeAdminTab={activeAdminTab}
-        onSelectAdminTab={setActiveAdminTab}
-      >
-        {tab === 'admin' ? (
+      <ManagementPortalNav>
+        {moduleId === 'settings' ? (
+          <FacilitySettingsPage
+            embeddedInPortal={true}
+            settings={mappedFacilitySettings}
+            onSaveSettings={handleSaveFacilitySettings}
+            onResetSettings={handleResetFacilitySettings}
+            onNavigateToBooking={handleStartBooking}
+            onNavigateToReservations={() => navigate('/admin/reservations')}
+          />
+        ) : (
           <AdminPage
+            section={moduleId}
             settings={mappedFacilitySettings}
             reservations={reservations}
             onCancelReservation={handleCancelReservation}
@@ -375,19 +405,10 @@ function LockaCourtMainContent() {
             onDeleteReservation={handleDeleteReservation}
             onResetDemoData={handleResetDemoData}
             onClearAllData={handleClearAllData}
-            onNavigateToBooking={handleStartBooking}
-            onNavigateToSettings={handleOpenSettings}
-            onOpenAuthModal={() => openAuthModal('signin')}
-            activeTab={activeAdminTab}
-            onTabChange={setActiveAdminTab}
-          />
-        ) : (
-          <FacilitySettingsPage
-            settings={mappedFacilitySettings}
             onSaveSettings={handleSaveFacilitySettings}
             onResetSettings={handleResetFacilitySettings}
             onNavigateToBooking={handleStartBooking}
-            onNavigateToReservations={handleOpenAdmin}
+            onNavigateToSettings={handleOpenSettings}
           />
         )}
       </ManagementPortalNav>
@@ -418,11 +439,13 @@ function LockaCourtMainContent() {
         }}
       />
 
-      {/* Public Primary Navigation */}
-      <Navbar
-        activeReservationsCount={activeReservationsCount}
-        onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)}
-      />
+      {/* Public Primary Navigation (strictly decoupled from active Partner Portal routes) */}
+      {!isActivePortalShell && (
+        <Navbar
+          activeReservationsCount={activeReservationsCount}
+          onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)}
+        />
+      )}
 
       {/* Main Routed Content */}
       <main className="flex-1">
@@ -499,7 +522,19 @@ function LockaCourtMainContent() {
           />
 
           {/* Protected Management Portal Views */}
-          <Route path="/admin" element={renderProtectedAdministrativeScreen('admin')} />
+          <Route path="/admin" element={renderProtectedAdministrativeScreen('overview')} />
+          <Route path="/admin/reservations" element={renderProtectedAdministrativeScreen('reservations')} />
+          <Route path="/admin/schedule" element={renderProtectedAdministrativeScreen('schedule')} />
+          <Route path="/admin/notifications" element={renderProtectedAdministrativeScreen('notifications')} />
+          <Route path="/admin/facilities" element={renderProtectedAdministrativeScreen('facilities')} />
+          <Route path="/admin/equipment" element={renderProtectedAdministrativeScreen('equipment')} />
+          <Route path="/admin/customers" element={renderProtectedAdministrativeScreen('customers')} />
+          <Route path="/admin/staff" element={renderProtectedAdministrativeScreen('staff')} />
+          <Route path="/admin/financials" element={renderProtectedAdministrativeScreen('financials')} />
+          <Route path="/admin/analytics" element={renderProtectedAdministrativeScreen('analytics')} />
+          <Route path="/admin/payouts" element={renderProtectedAdministrativeScreen('payouts')} />
+          <Route path="/admin/settings" element={renderProtectedAdministrativeScreen('settings')} />
+          <Route path="/admin/support" element={renderProtectedAdministrativeScreen('support')} />
           <Route path="/settings" element={renderProtectedAdministrativeScreen('settings')} />
 
           {/* Catch-all redirect to Home */}
@@ -507,8 +542,8 @@ function LockaCourtMainContent() {
         </Routes>
       </main>
 
-      {/* Public Footer */}
-      <Footer />
+      {/* Public Footer (strictly decoupled from active Partner Portal routes) */}
+      {!isActivePortalShell && <Footer />}
     </div>
   );
 }

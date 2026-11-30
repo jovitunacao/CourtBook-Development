@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Table tennis ball illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <!-- Surface Shadow & Motion Arc -->
+  <ellipse cx="60" cy="94" rx="22" ry="5" fill="#E2E8F0"/>
+  <path d="M22 46C28 32 42 22 58 20" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="4 4"/>
+  <!-- 3-Star Competition Ping Pong Ball -->
+  <circle cx="60" cy="57" r="28" fill="#FFFFFF" stroke="#051332" stroke-width="4.5"/>
+  <path d="M40 42C45 36 53 33 61 33" stroke="#E2E8F0" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Brand Ring Stamp -->
+  <circle cx="63" cy="60" r="10" stroke="#155DFB" stroke-width="2"/>
+  <path d="M58 60L62 56L67 61L62 65Z" fill="#155DFB"/>
+</svg>

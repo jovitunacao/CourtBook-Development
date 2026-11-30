@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Tennis ball illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <ellipse cx="60" cy="95" rx="24" ry="5" fill="#E2E8F0"/>
+  <!-- Felt Sphere -->
+  <circle cx="60" cy="56" r="32" fill="#A3E635" stroke="#051332" stroke-width="4.5"/>
+  <!-- Classic White Seam Curves -->
+  <path d="M35 36C45 45 45 67 35 76" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M85 36C75 45 75 67 85 76" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M35 36C45 45 45 67 35 76" stroke="#051332" stroke-width="1" stroke-opacity="0.35" stroke-linecap="round"/>
+  <path d="M85 36C75 45 75 67 85 76" stroke="#051332" stroke-width="1" stroke-opacity="0.35" stroke-linecap="round"/>
+</svg>

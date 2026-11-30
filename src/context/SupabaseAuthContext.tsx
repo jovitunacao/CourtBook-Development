@@ -24,6 +24,21 @@ import {
   FacilityReservationsResult,
 } from '../lib/supabaseClient';
 import { FacilitySettings, FacilityFinancialSnapshot, Reservation } from '../types/booking';
+import {
+  AdjustEquipmentStockInput,
+  CreateEquipmentItemInput,
+  EquipmentCatalogSnapshot,
+  EquipmentInventoryAuditEvent,
+  FacilityEquipmentItem,
+  UpdateEquipmentItemInput,
+} from '../types/equipment';
+import {
+  adjustFacilityEquipmentStockViaRpc,
+  createFacilityEquipmentItemViaRpc,
+  fetchFacilityEquipmentSnapshot,
+  setFacilityEquipmentActiveViaRpc,
+  updateFacilityEquipmentItemViaRpc,
+} from '../lib/equipmentService';
 import { getAuthEmailRedirectUrl } from '../lib/appUrl';
 
 export type OnboardingState = 'loading' | 'needs_onboarding' | 'ready' | 'error';
@@ -76,6 +91,13 @@ interface SupabaseAuthContextType {
   financialSnapshot: FacilityFinancialSnapshot | null;
   financialLoading: boolean;
   refreshFinancialData: () => Promise<void>;
+  equipmentSnapshot: EquipmentCatalogSnapshot;
+  equipmentLoading: boolean;
+  refreshEquipmentCatalog: () => Promise<void>;
+  createEquipmentItem: (input: Omit<CreateEquipmentItemInput, 'facilityId'>) => Promise<{ success: boolean; error?: string }>;
+  updateEquipmentItem: (input: UpdateEquipmentItemInput) => Promise<{ success: boolean; error?: string }>;
+  toggleEquipmentActive: (equipmentItemId: string, isActive: boolean) => Promise<{ success: boolean; error?: string }>;
+  adjustEquipmentStock: (input: AdjustEquipmentStockInput) => Promise<{ success: boolean; error?: string }>;
   activePortalRole: 'owner' | 'admin' | 'staff';
   setDemoRolePreview: (role: 'owner' | 'staff') => void;
   isUsingSupabaseData: boolean;
@@ -198,6 +220,16 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [supabaseReservations, setSupabaseReservations] = useState<Reservation[]>([]);
   const [financialSnapshot, setFinancialSnapshot] = useState<FacilityFinancialSnapshot | null>(null);
   const [financialLoading, setFinancialLoading] = useState<boolean>(false);
+  const [equipmentSnapshot, setEquipmentSnapshot] = useState<EquipmentCatalogSnapshot>({
+    status: 'available',
+    items: [],
+    auditEvents: [],
+    auditAccessible: true,
+    errorMessage: null,
+  });
+  const [equipmentLoading, setEquipmentLoading] = useState<boolean>(false);
+  const [demoEquipmentItems, setDemoEquipmentItems] = useState<FacilityEquipmentItem[]>([]);
+  const [demoEquipmentAudit, setDemoEquipmentAudit] = useState<EquipmentInventoryAuditEvent[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
 
@@ -391,11 +423,30 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         } else {
           setFinancialSnapshot(null);
         }
+
+        // Load facility equipment catalog from Migration 006A foundation (non-blocking)
+        setEquipmentLoading(true);
+        try {
+          const eqSnap = await fetchFacilityEquipmentSnapshot(
+            lookup.data.activeFacility.id,
+            lookup.data.activeRole
+          );
+          setEquipmentSnapshot(eqSnap);
+        } finally {
+          setEquipmentLoading(false);
+        }
       } catch (err: any) {
         console.error('Failed to load staff data:', err);
         setStaffData(null);
         setSupabaseReservations([]);
         setFinancialSnapshot(null);
+        setEquipmentSnapshot({
+          status: 'error',
+          items: [],
+          auditEvents: [],
+          auditAccessible: false,
+          errorMessage: 'Workspace failed to load.',
+        });
         setMembershipLookupError(err?.message || 'Failed to verify organization membership');
         setOnboardingState('error');
       }
@@ -456,6 +507,13 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
             setStaffData(null);
             setSupabaseReservations([]);
             setFinancialSnapshot(null);
+            setEquipmentSnapshot({
+              status: 'available',
+              items: [],
+              auditEvents: [],
+              auditAccessible: true,
+              errorMessage: null,
+            });
             setOnboardingState('ready');
             setMembershipLookupError(null);
           }
@@ -753,6 +811,15 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setDemoRolePreviewState('owner');
       setSupabaseReservations([]);
       setFinancialSnapshot(null);
+      setDemoEquipmentItems([]);
+      setDemoEquipmentAudit([]);
+      setEquipmentSnapshot({
+        status: 'available',
+        items: [],
+        auditEvents: [],
+        auditAccessible: true,
+        errorMessage: null,
+      });
       setAuthError(null);
       setIsPasswordRecovery(false);
       setOnboardingState('ready');
@@ -904,6 +971,169 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       error: null,
       fetchedAt: new Date().toISOString(),
     });
+
+    const demoFacId = isPickleball ? 'demo-facility-pickleball' : 'demo-facility-badminton';
+    const demoOrgId = isPickleball ? 'demo-org-pickleball' : 'demo-org-badminton';
+    const nowIso = new Date().toISOString();
+    const earlierIso = new Date(Date.now() - 86400000 * 2).toISOString();
+
+    const seedItems: FacilityEquipmentItem[] = isPickleball
+      ? [
+          {
+            id: 'eq-demo-pkb-1',
+            organizationId: demoOrgId,
+            facilityId: demoFacId,
+            name: 'Pro Carbon Pickleball Paddle',
+            description: 'T700 raw carbon fiber face paddle with cushioned octagonal grip.',
+            itemType: 'rental',
+            pricingMode: 'per_booking',
+            unitPrice: 120,
+            currency: 'PHP',
+            totalQuantity: 10,
+            usableQuantity: 8,
+            maintenanceQuantity: 2,
+            lostOrRetiredQuantity: 0,
+            maxPerBooking: 4,
+            sportTypes: ['Pickleball'],
+            restrictToCourts: true,
+            eligibleCourtIds: [primaryCourtId, secondCourtId],
+            imagePath: null,
+            categoryKey: 'pickleball_paddle',
+            isActive: true,
+            displayOrder: 1,
+            createdAt: earlierIso,
+            updatedAt: nowIso,
+          },
+          {
+            id: 'eq-demo-pkb-2',
+            organizationId: demoOrgId,
+            facilityId: demoFacId,
+            name: 'Outdoor Competition Pickleball (Pack of 3)',
+            description: '40-hole rotationally molded outdoor tournament balls.',
+            itemType: 'consumable',
+            pricingMode: 'per_unit',
+            unitPrice: 180,
+            currency: 'PHP',
+            totalQuantity: 24,
+            usableQuantity: 24,
+            maintenanceQuantity: 0,
+            lostOrRetiredQuantity: 0,
+            maxPerBooking: 5,
+            sportTypes: ['Pickleball'],
+            restrictToCourts: false,
+            eligibleCourtIds: [],
+            imagePath: null,
+            categoryKey: 'pickleball_ball',
+            isActive: true,
+            displayOrder: 2,
+            createdAt: earlierIso,
+            updatedAt: nowIso,
+          },
+          {
+            id: 'eq-demo-pkb-3',
+            organizationId: demoOrgId,
+            facilityId: demoFacId,
+            name: 'Microfiber Cooling Court Towel',
+            description: 'Freshly laundered high-absorption courtside towel.',
+            itemType: 'rental',
+            pricingMode: 'per_booking',
+            unitPrice: 50,
+            currency: 'PHP',
+            totalQuantity: 18,
+            usableQuantity: 16,
+            maintenanceQuantity: 2,
+            lostOrRetiredQuantity: 0,
+            maxPerBooking: 6,
+            sportTypes: ['Pickleball'],
+            restrictToCourts: false,
+            eligibleCourtIds: [],
+            imagePath: null,
+            categoryKey: 'sports_towel',
+            isActive: true,
+            displayOrder: 3,
+            createdAt: earlierIso,
+            updatedAt: nowIso,
+          },
+        ]
+      : [
+          {
+            id: 'eq-demo-bdm-1',
+            organizationId: demoOrgId,
+            facilityId: demoFacId,
+            name: 'Graphite Pro Badminton Racket',
+            description: 'Lightweight 4U carbon graphite frame strung at 24 lbs.',
+            itemType: 'rental',
+            pricingMode: 'per_hour',
+            unitPrice: 100,
+            currency: 'PHP',
+            totalQuantity: 12,
+            usableQuantity: 10,
+            maintenanceQuantity: 1,
+            lostOrRetiredQuantity: 1,
+            maxPerBooking: 4,
+            sportTypes: ['Badminton'],
+            restrictToCourts: false,
+            eligibleCourtIds: [],
+            imagePath: null,
+            categoryKey: 'badminton_racket',
+            isActive: true,
+            displayOrder: 1,
+            createdAt: earlierIso,
+            updatedAt: nowIso,
+          },
+          {
+            id: 'eq-demo-bdm-2',
+            organizationId: demoOrgId,
+            facilityId: demoFacId,
+            name: 'Tournament Feather Shuttlecock Tube (12s)',
+            description: 'Speed 77 goose feather shuttlecocks for match play.',
+            itemType: 'consumable',
+            pricingMode: 'per_unit',
+            unitPrice: 650,
+            currency: 'PHP',
+            totalQuantity: 20,
+            usableQuantity: 20,
+            maintenanceQuantity: 0,
+            lostOrRetiredQuantity: 0,
+            maxPerBooking: 4,
+            sportTypes: ['Badminton'],
+            restrictToCourts: false,
+            eligibleCourtIds: [],
+            imagePath: null,
+            categoryKey: 'badminton_shuttlecock',
+            isActive: true,
+            displayOrder: 2,
+            createdAt: earlierIso,
+            updatedAt: nowIso,
+          },
+        ];
+
+    const seedAudit: EquipmentInventoryAuditEvent[] = seedItems.map((it, idx) => ({
+      id: `eq-audit-init-${idx + 1}`,
+      equipmentItemId: it.id,
+      organizationId: it.organizationId,
+      facilityId: it.facilityId,
+      eventType: 'initial_stock',
+      usableDelta: it.usableQuantity,
+      maintenanceDelta: it.maintenanceQuantity,
+      lostOrRetiredDelta: it.lostOrRetiredQuantity,
+      totalDelta: it.totalQuantity,
+      usableBefore: 0,
+      usableAfter: it.usableQuantity,
+      maintenanceBefore: 0,
+      maintenanceAfter: it.maintenanceQuantity,
+      lostOrRetiredBefore: 0,
+      lostOrRetiredAfter: it.lostOrRetiredQuantity,
+      totalBefore: 0,
+      totalAfter: it.totalQuantity,
+      reason: 'Initial catalog opening stock balance',
+      createdByUserId: 'demo-owner',
+      createdByLabel: 'Facility Owner (Preview)',
+      createdAt: earlierIso,
+    }));
+
+    setDemoEquipmentItems(seedItems);
+    setDemoEquipmentAudit(seedAudit);
   };
 
   const setDemoRolePreview = (role: 'owner' | 'staff') => {
@@ -936,6 +1166,382 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setFinancialLoading(false);
       }
     }
+  };
+
+  const refreshEquipmentCatalog = async () => {
+    if (user && staffData?.activeFacility) {
+      setEquipmentLoading(true);
+      try {
+        const eqSnap = await fetchFacilityEquipmentSnapshot(
+          staffData.activeFacility.id,
+          staffData.activeRole
+        );
+        setEquipmentSnapshot(eqSnap);
+      } finally {
+        setEquipmentLoading(false);
+      }
+    }
+  };
+
+  const createEquipmentItem = async (
+    input: Omit<CreateEquipmentItemInput, 'facilityId'>
+  ): Promise<{ success: boolean; error?: string }> => {
+    const roleNow = staffData?.activeRole || (isDemoSession ? demoRolePreview : 'staff');
+    if (roleNow !== 'owner' && roleNow !== 'admin') {
+      return { success: false, error: 'Only facility owners or administrators can add equipment items.' };
+    }
+
+    if (isDemoSession) {
+      if (!input.name.trim()) return { success: false, error: 'Equipment name is required.' };
+      if (!Number.isFinite(input.unitPrice) || input.unitPrice <= 0) {
+        return { success: false, error: 'Unit price must be greater than ₱0.00.' };
+      }
+      if (input.itemType === 'consumable' && input.pricingMode !== 'per_unit') {
+        return { success: false, error: 'Consumable items must use Per Unit pricing.' };
+      }
+      if (input.itemType === 'rental' && input.pricingMode === 'per_unit') {
+        return { success: false, error: 'Rental items must use Per Hour or Per Booking pricing.' };
+      }
+      if (input.restrictToCourts && input.eligibleCourtIds.length === 0) {
+        return { success: false, error: 'Select at least one eligible court when court restriction is enabled.' };
+      }
+      const usable = Math.max(0, Math.floor(input.usableQuantity));
+      const maint = input.itemType === 'consumable' ? 0 : Math.max(0, Math.floor(input.maintenanceQuantity || 0));
+      const total = usable + maint;
+      const nowIso = new Date().toISOString();
+      const facId = demoProfile?.facilitySlug || 'demo-facility';
+      const orgId = demoProfile?.orgSlug || 'demo-org';
+      const newId = `eq-demo-${Date.now()}`;
+      const newItem: FacilityEquipmentItem = {
+        id: newId,
+        organizationId: orgId,
+        facilityId: facId,
+        name: input.name.trim(),
+        description: input.description?.trim() || null,
+        itemType: input.itemType,
+        pricingMode: input.pricingMode,
+        unitPrice: Number(input.unitPrice),
+        currency: 'PHP',
+        totalQuantity: total,
+        usableQuantity: usable,
+        maintenanceQuantity: maint,
+        lostOrRetiredQuantity: 0,
+        maxPerBooking: Math.max(1, Math.min(100, Math.floor(input.maxPerBooking))),
+        sportTypes: input.sportTypes,
+        restrictToCourts: input.restrictToCourts,
+        eligibleCourtIds: input.restrictToCourts ? input.eligibleCourtIds : [],
+        imagePath: null,
+        categoryKey: input.categoryKey,
+        isActive: true,
+        displayOrder: demoEquipmentItems.length + 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setDemoEquipmentItems((prev) => [...prev, newItem]);
+      setDemoEquipmentAudit((prev) => [
+        {
+          id: `eq-audit-${Date.now()}`,
+          equipmentItemId: newId,
+          organizationId: orgId,
+          facilityId: facId,
+          eventType: 'initial_stock',
+          usableDelta: usable,
+          maintenanceDelta: maint,
+          lostOrRetiredDelta: 0,
+          totalDelta: total,
+          usableBefore: 0,
+          usableAfter: usable,
+          maintenanceBefore: 0,
+          maintenanceAfter: maint,
+          lostOrRetiredBefore: 0,
+          lostOrRetiredAfter: 0,
+          totalBefore: 0,
+          totalAfter: total,
+          reason: input.reason?.trim() || 'Initial catalog entry via Owner Portal',
+          createdByUserId: 'demo-owner',
+          createdByLabel: 'Facility Owner (Preview)',
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+      return { success: true };
+    }
+
+    if (!staffData?.activeFacility) {
+      return { success: false, error: 'Active facility unavailable.' };
+    }
+
+    const res = await createFacilityEquipmentItemViaRpc({
+      ...input,
+      facilityId: staffData.activeFacility.id,
+    });
+    if (res.success) {
+      await refreshEquipmentCatalog();
+    }
+    return { success: res.success, error: res.error };
+  };
+
+  const updateEquipmentItem = async (
+    input: UpdateEquipmentItemInput
+  ): Promise<{ success: boolean; error?: string }> => {
+    const roleNow = staffData?.activeRole || (isDemoSession ? demoRolePreview : 'staff');
+    if (roleNow !== 'owner' && roleNow !== 'admin') {
+      return { success: false, error: 'Only facility owners or administrators can update equipment details.' };
+    }
+
+    if (isDemoSession) {
+      const target = demoEquipmentItems.find((i) => i.id === input.equipmentItemId);
+      if (!target) return { success: false, error: 'Equipment item not found.' };
+      if (!input.name.trim()) return { success: false, error: 'Equipment name is required.' };
+      if (!Number.isFinite(input.unitPrice) || input.unitPrice <= 0) {
+        return { success: false, error: 'Unit price must be greater than ₱0.00.' };
+      }
+      if (target.itemType === 'consumable' && input.pricingMode !== 'per_unit') {
+        return { success: false, error: 'Consumable items must use Per Unit pricing.' };
+      }
+      if (target.itemType === 'rental' && input.pricingMode === 'per_unit') {
+        return { success: false, error: 'Rental items must use Per Hour or Per Booking pricing.' };
+      }
+      if (input.restrictToCourts && input.eligibleCourtIds.length === 0) {
+        return { success: false, error: 'Select at least one eligible court when court restriction is enabled.' };
+      }
+      const nowIso = new Date().toISOString();
+      setDemoEquipmentItems((prev) =>
+        prev.map((item) =>
+          item.id === input.equipmentItemId
+            ? {
+                ...item,
+                name: input.name.trim(),
+                description: input.description?.trim() || null,
+                pricingMode: input.pricingMode,
+                unitPrice: Number(input.unitPrice),
+                maxPerBooking: Math.max(1, Math.min(100, Math.floor(input.maxPerBooking))),
+                sportTypes: input.sportTypes,
+                restrictToCourts: input.restrictToCourts,
+                eligibleCourtIds: input.restrictToCourts ? input.eligibleCourtIds : [],
+                categoryKey: input.categoryKey,
+                updatedAt: nowIso,
+              }
+            : item
+        )
+      );
+      setDemoEquipmentAudit((prev) => [
+        {
+          id: `eq-audit-${Date.now()}`,
+          equipmentItemId: target.id,
+          organizationId: target.organizationId,
+          facilityId: target.facilityId,
+          eventType: 'details_updated',
+          usableDelta: 0,
+          maintenanceDelta: 0,
+          lostOrRetiredDelta: 0,
+          totalDelta: 0,
+          usableBefore: target.usableQuantity,
+          usableAfter: target.usableQuantity,
+          maintenanceBefore: target.maintenanceQuantity,
+          maintenanceAfter: target.maintenanceQuantity,
+          lostOrRetiredBefore: target.lostOrRetiredQuantity,
+          lostOrRetiredAfter: target.lostOrRetiredQuantity,
+          totalBefore: target.totalQuantity,
+          totalAfter: target.totalQuantity,
+          reason: `Updated equipment details (${input.name.trim()})`,
+          createdByUserId: 'demo-owner',
+          createdByLabel: 'Facility Owner (Preview)',
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+      return { success: true };
+    }
+
+    if (!staffData?.activeFacility) {
+      return { success: false, error: 'Active facility unavailable.' };
+    }
+    const res = await updateFacilityEquipmentItemViaRpc(staffData.activeFacility.id, input);
+    if (res.success) {
+      await refreshEquipmentCatalog();
+    }
+    return res;
+  };
+
+  const toggleEquipmentActive = async (
+    equipmentItemId: string,
+    isActive: boolean
+  ): Promise<{ success: boolean; error?: string }> => {
+    const roleNow = staffData?.activeRole || (isDemoSession ? demoRolePreview : 'staff');
+    if (roleNow !== 'owner' && roleNow !== 'admin') {
+      return { success: false, error: 'Only facility owners or administrators can change item activation.' };
+    }
+
+    if (isDemoSession) {
+      const target = demoEquipmentItems.find((i) => i.id === equipmentItemId);
+      if (!target) return { success: false, error: 'Equipment item not found.' };
+      const nowIso = new Date().toISOString();
+      setDemoEquipmentItems((prev) =>
+        prev.map((i) => (i.id === equipmentItemId ? { ...i, isActive, updatedAt: nowIso } : i))
+      );
+      setDemoEquipmentAudit((prev) => [
+        {
+          id: `eq-audit-${Date.now()}`,
+          equipmentItemId: target.id,
+          organizationId: target.organizationId,
+          facilityId: target.facilityId,
+          eventType: isActive ? 'catalog_reactivated' : 'catalog_deactivated',
+          usableDelta: 0,
+          maintenanceDelta: 0,
+          lostOrRetiredDelta: 0,
+          totalDelta: 0,
+          usableBefore: target.usableQuantity,
+          usableAfter: target.usableQuantity,
+          maintenanceBefore: target.maintenanceQuantity,
+          maintenanceAfter: target.maintenanceQuantity,
+          lostOrRetiredBefore: target.lostOrRetiredQuantity,
+          lostOrRetiredAfter: target.lostOrRetiredQuantity,
+          totalBefore: target.totalQuantity,
+          totalAfter: target.totalQuantity,
+          reason: isActive ? 'Item reactivated in catalog' : 'Item deactivated from catalog',
+          createdByUserId: 'demo-owner',
+          createdByLabel: 'Facility Owner (Preview)',
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+      return { success: true };
+    }
+
+    const res = await setFacilityEquipmentActiveViaRpc(equipmentItemId, isActive);
+    if (res.success) {
+      await refreshEquipmentCatalog();
+    }
+    return res;
+  };
+
+  const adjustEquipmentStock = async (
+    input: AdjustEquipmentStockInput
+  ): Promise<{ success: boolean; error?: string }> => {
+    const roleNow = staffData?.activeRole || (isDemoSession ? demoRolePreview : 'staff');
+    if (roleNow !== 'owner' && roleNow !== 'admin') {
+      return { success: false, error: 'Only facility owners or administrators can adjust physical stock.' };
+    }
+
+    if (isDemoSession) {
+      const target = demoEquipmentItems.find((i) => i.id === input.equipmentItemId);
+      if (!target) return { success: false, error: 'Equipment item not found.' };
+      const qty = Math.floor(input.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return { success: false, error: 'Quantity must be a positive whole number.' };
+      }
+      if (input.reason.trim().length < 3) {
+        return { success: false, error: 'Please provide a descriptive reason (at least 3 characters).' };
+      }
+      if (
+        target.itemType === 'consumable' &&
+        (input.adjustmentType === 'maintenance_in' ||
+          input.adjustmentType === 'maintenance_out' ||
+          input.fromMaintenance)
+      ) {
+        return { success: false, error: 'Consumable items do not support maintenance inventory movements.' };
+      }
+
+      let uDelta = 0;
+      let mDelta = 0;
+      let lrDelta = 0;
+      let tDelta = 0;
+
+      switch (input.adjustmentType) {
+        case 'stock_addition':
+          uDelta = qty;
+          tDelta = qty;
+          break;
+        case 'maintenance_in':
+          uDelta = -qty;
+          mDelta = qty;
+          break;
+        case 'maintenance_out':
+          uDelta = qty;
+          mDelta = -qty;
+          break;
+        case 'damaged_writeoff':
+        case 'lost_writeoff':
+        case 'retired':
+          if (input.fromMaintenance) {
+            mDelta = -qty;
+          } else {
+            uDelta = -qty;
+          }
+          lrDelta = qty;
+          break;
+        case 'reconciliation_adjustment':
+          if (input.fromMaintenance) {
+            mDelta = -qty;
+          } else {
+            uDelta = -qty;
+          }
+          lrDelta = qty;
+          break;
+      }
+
+      const uAfter = target.usableQuantity + uDelta;
+      const mAfter = target.maintenanceQuantity + mDelta;
+      const lrAfter = target.lostOrRetiredQuantity + lrDelta;
+      const tAfter = target.totalQuantity + tDelta;
+
+      if (uAfter < 0 || mAfter < 0 || lrAfter < 0 || tAfter < 0) {
+        return {
+          success: false,
+          error: 'This adjustment would reduce usable or maintenance stock below zero.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      setDemoEquipmentItems((prev) =>
+        prev.map((it) =>
+          it.id === target.id
+            ? {
+                ...it,
+                usableQuantity: uAfter,
+                maintenanceQuantity: mAfter,
+                lostOrRetiredQuantity: lrAfter,
+                totalQuantity: tAfter,
+                updatedAt: nowIso,
+              }
+            : it
+        )
+      );
+      setDemoEquipmentAudit((prev) => [
+        {
+          id: `eq-audit-${Date.now()}`,
+          equipmentItemId: target.id,
+          organizationId: target.organizationId,
+          facilityId: target.facilityId,
+          eventType: input.adjustmentType,
+          usableDelta: uDelta,
+          maintenanceDelta: mDelta,
+          lostOrRetiredDelta: lrDelta,
+          totalDelta: tDelta,
+          usableBefore: target.usableQuantity,
+          usableAfter: uAfter,
+          maintenanceBefore: target.maintenanceQuantity,
+          maintenanceAfter: mAfter,
+          lostOrRetiredBefore: target.lostOrRetiredQuantity,
+          lostOrRetiredAfter: lrAfter,
+          totalBefore: target.totalQuantity,
+          totalAfter: tAfter,
+          reason: input.reason.trim(),
+          createdByUserId: 'demo-owner',
+          createdByLabel: 'Facility Owner (Preview)',
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+      return { success: true };
+    }
+
+    const res = await adjustFacilityEquipmentStockViaRpc(input);
+    if (res.success) {
+      await refreshEquipmentCatalog();
+    }
+    return res;
   };
 
   const clearAuthError = () => {
@@ -1161,6 +1767,20 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     ? demoRolePreview
     : 'staff';
 
+  const resolvedEquipmentSnapshot: EquipmentCatalogSnapshot = useMemo(() => {
+    if (isDemoSession && !user) {
+      const canAudit = activePortalRole === 'owner' || activePortalRole === 'admin';
+      return {
+        status: 'demo',
+        items: demoEquipmentItems,
+        auditEvents: canAudit ? demoEquipmentAudit : [],
+        auditAccessible: canAudit,
+        errorMessage: null,
+      };
+    }
+    return equipmentSnapshot;
+  }, [isDemoSession, user, activePortalRole, demoEquipmentItems, demoEquipmentAudit, equipmentSnapshot]);
+
   return (
     <SupabaseAuthContext.Provider
       value={{
@@ -1177,6 +1797,13 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         financialSnapshot,
         financialLoading,
         refreshFinancialData,
+        equipmentSnapshot: resolvedEquipmentSnapshot,
+        equipmentLoading,
+        refreshEquipmentCatalog,
+        createEquipmentItem,
+        updateEquipmentItem,
+        toggleEquipmentActive,
+        adjustEquipmentStock,
         activePortalRole,
         setDemoRolePreview,
         isUsingSupabaseData,

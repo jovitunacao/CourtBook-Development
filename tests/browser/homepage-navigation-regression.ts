@@ -312,8 +312,11 @@ async function run() {
     await page.getByRole('button', { name: /Sample Pickleball Facility/i }).click();
     await page.getByTestId('management-portal-nav').waitFor({ timeout: 5000 });
     await page.getByRole('heading', { name: /Facility Settings & Court Catalog/i }).waitFor({ timeout: 5000 });
-    await page.getByTestId('management-portal-nav').getByRole('button', { name: 'Owner Admin' }).click();
+    await page.getByTestId('nav-overview').click();
     await page.waitForURL('**/admin', { timeout: 5000 });
+    await page.getByTestId('portal-overview-page').waitFor({ timeout: 5000 });
+    await page.getByTestId('nav-financials').click();
+    await page.waitForURL('**/admin/financials', { timeout: 5000 });
     await page.getByRole('heading', { name: /Financial Summary & Payout Breakdown/i }).waitFor({ timeout: 5000 });
 
     // Sign out revokes portal access

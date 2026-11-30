@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Badminton racket illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <path d="M18 102C44 96 96 44 102 18" stroke="#E2E8F0" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <g transform="rotate(42 60 60)">
+    <!-- Racket Head Frame -->
+    <ellipse cx="60" cy="36" rx="20" ry="26" fill="#FFFFFF" stroke="#051332" stroke-width="4.5"/>
+    <ellipse cx="60" cy="36" rx="16.5" ry="22.5" stroke="#155DFB" stroke-width="1.5" stroke-opacity="0.45"/>
+    <!-- String Bed -->
+    <path d="M48 22V50M54 16V56M60 14V58M66 16V56M72 22V50" stroke="#94A3B8" stroke-width="1.2"/>
+    <path d="M44 26H76M42 33H78M42 40H78M45 47H75" stroke="#94A3B8" stroke-width="1.2"/>
+    <!-- T-Joint & Shaft -->
+    <path d="M53 60L60 66L67 60" stroke="#051332" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="60" y1="65" x2="60" y2="88" stroke="#051332" stroke-width="4" stroke-linecap="round"/>
+    <!-- Grip Handle -->
+    <rect x="55" y="86" width="10" height="22" rx="3" fill="#155DFB" stroke="#051332" stroke-width="3"/>
+    <path d="M55 92L65 95M55 98L65 101" stroke="#38BDF8" stroke-width="2"/>
+    <rect x="54" y="106" width="12" height="4" rx="1.5" fill="#051332"/>
+  </g>
+</svg>

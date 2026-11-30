@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Table tennis paddle illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <circle cx="60" cy="60" r="38" stroke="#E2E8F0" stroke-width="1.5"/>
+  <g transform="rotate(35 60 60)">
+    <!-- Rubber Paddle Blade -->
+    <ellipse cx="60" cy="43" rx="25" ry="28" fill="#DC2626" stroke="#051332" stroke-width="4.5"/>
+    <!-- Wood Blade Base Edge -->
+    <path d="M40 62C46 69 74 69 80 62" stroke="#F59E0B" stroke-width="4" stroke-linecap="round"/>
+    <!-- Flare Handle -->
+    <path d="M54 68H66L69 104H51L54 68Z" fill="#D97706" stroke="#051332" stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M56 76H64M55 88H65" stroke="#051332" stroke-width="2" stroke-opacity="0.4"/>
+    <!-- Specular Gloss on Rubber -->
+    <path d="M46 28C50 22 57 19 64 20" stroke="#FCA5A5" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

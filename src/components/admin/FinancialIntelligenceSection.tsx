@@ -96,7 +96,7 @@ export const FinancialIntelligenceSection: React.FC<FinancialIntelligenceSection
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#155DFB]">
-              Ledger-Backed Financial Reporting · {dateRangeLabel}
+              Income &amp; Payments · {dateRangeLabel}
             </span>
             {metrics.isReconciled === true && (
               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
@@ -135,7 +135,7 @@ export const FinancialIntelligenceSection: React.FC<FinancialIntelligenceSection
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <span>
-            Financial ledger query notice: {snapshot.error}. Unverified booking face values are not substituted for captured revenue.
+            Payment reporting update: {snapshot.error}. Scheduled booking rates are kept separate and never reported as collected revenue.
           </span>
         </div>
       )}
@@ -319,7 +319,7 @@ export const FinancialIntelligenceSection: React.FC<FinancialIntelligenceSection
                   Verified Facility Payments ({snapshot?.payments?.length || 0})
                 </h4>
               </div>
-              <span className="text-[11px] text-slate-500">payments table</span>
+              <span className="text-[11px] text-slate-500">Payment Records</span>
             </div>
 
             {!snapshot?.payments || snapshot.payments.length === 0 ? (
@@ -376,7 +376,7 @@ export const FinancialIntelligenceSection: React.FC<FinancialIntelligenceSection
                   Organization Ledger Journal ({snapshot?.transactions?.length || 0})
                 </h4>
               </div>
-              <span className="text-[11px] text-slate-500">financial_transactions</span>
+              <span className="text-[11px] text-slate-500">Account Journal</span>
             </div>
 
             {!snapshot?.transactions || snapshot.transactions.length === 0 ? (

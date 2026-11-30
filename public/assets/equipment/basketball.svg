@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="Basketball illustration">
+  <rect width="120" height="120" rx="20" fill="#F5F7FA"/>
+  <ellipse cx="60" cy="96" rx="26" ry="5" fill="#E2E8F0"/>
+  <!-- Basketball Sphere -->
+  <circle cx="60" cy="56" r="33" fill="#EA580C" stroke="#051332" stroke-width="4.5"/>
+  <!-- Seams -->
+  <line x1="60" y1="23" x2="60" y2="89" stroke="#051332" stroke-width="3.2"/>
+  <line x1="27" y1="56" x2="93" y2="56" stroke="#051332" stroke-width="3.2"/>
+  <path d="M35 34C46 43 46 69 35 78" stroke="#051332" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M85 34C74 43 74 69 85 78" stroke="#051332" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M43 32C49 28 56 27 64 28" stroke="#FDBA74" stroke-width="2.5" stroke-linecap="round"/>
+</svg>
