@@ -186,7 +186,7 @@ async function run() {
     const collapsedWidth = await dPage
       .getByTestId('management-portal-nav')
       .evaluate((el: Element) => el.getBoundingClientRect().width);
-    assert.ok(collapsedWidth <= 88, `Collapsed desktop sidebar width (${collapsedWidth}px) should be ~80px`);
+    assert.ok(collapsedWidth >= 64 && collapsedWidth <= 72, `Collapsed desktop sidebar width (${collapsedWidth}px) must be 64–72px`);
     await dPage.getByTestId('sidebar-collapse-btn').click();
     await dPage.waitForTimeout(220);
 

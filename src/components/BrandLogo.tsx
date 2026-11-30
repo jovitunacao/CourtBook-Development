@@ -50,7 +50,7 @@ const SIZE_CLASSES_BY_VARIANT: Record<BrandLogoVariant, string> = {
   footer: 'w-[236px] sm:w-[268px] h-auto object-contain block select-none',
   auth: 'w-[204px] sm:w-[228px] h-auto object-contain block select-none',
   onboarding: 'w-[196px] sm:w-[224px] h-auto object-contain block select-none',
-  'sidebar-expanded': 'w-[192px] h-auto object-contain block select-none',
+  'sidebar-expanded': 'w-[184px] h-auto object-contain block select-none',
   'sidebar-collapsed': 'w-10 h-auto object-contain block select-none',
   confirmation: 'w-[144px] sm:w-[164px] h-auto object-contain block select-none',
   gate: 'w-[216px] sm:w-[244px] h-auto object-contain block select-none',

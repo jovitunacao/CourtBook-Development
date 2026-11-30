@@ -166,6 +166,17 @@ interface ManagementPortalNavProps {
   children?: React.ReactNode;
 }
 
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'lockacourt_portal_sidebar_collapsed';
+
+function readStoredSidebarCollapsed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -184,9 +195,29 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
     signOut,
   } = useSupabaseAuth();
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readStoredSidebarCollapsed()
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [readNotifVersion, setReadNotifVersion] = useState(0);
+  const [collapsedTooltip, setCollapsedTooltip] = useState<{
+    label: string;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const toggleDesktopSidebar = () => {
+    setCollapsedTooltip(null);
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage quota / private mode restrictions
+      }
+      return next;
+    });
+  };
 
   const activeModule = resolvePortalModuleFromPath(location.pathname);
   const orgName = staffData?.activeOrganization?.name || demoProfile?.orgName || 'LockACourt Portal';
@@ -206,7 +237,20 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
     return () => window.removeEventListener(NOTIF_READ_EVENT, onNotifUpdate);
   }, []);
 
-  // Close mobile drawer on route navigation or Escape key
+  // Automatically dismiss any mobile drawer when entering desktop/laptop widths (>= 860px)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 860px)');
+    const syncDrawer = (matches: boolean) => {
+      if (matches) setMobileDrawerOpen(false);
+    };
+    syncDrawer(mq.matches);
+    const onMediaChange = (e: MediaQueryListEvent) => syncDrawer(e.matches);
+    mq.addEventListener('change', onMediaChange);
+    return () => mq.removeEventListener('change', onMediaChange);
+  }, []);
+
+  // Close mobile drawer on route navigation or Escape key (never alters desktop sidebarCollapsed)
   useEffect(() => {
     setMobileDrawerOpen(false);
   }, [location.pathname]);
@@ -325,33 +369,45 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
     await signOut();
   };
 
+  const showTooltipForTarget = (target: HTMLElement, label: string) => {
+    if (!sidebarCollapsed) return;
+    const rect = target.getBoundingClientRect();
+    setCollapsedTooltip({
+      label,
+      top: rect.top + rect.height / 2,
+      left: rect.right + 10,
+    });
+  };
+
   return (
-    <div className="min-h-screen bg-[#F5F7FA] lg:flex">
-      {/* Mobile Drawer Backdrop Overlay (< lg) */}
+    <div className="min-h-screen bg-[#F5F7FA] min-[860px]:flex">
+      {/* Mobile / Narrow-Tablet Drawer Backdrop Overlay (< 860px only) */}
       {mobileDrawerOpen && (
         <div
           aria-hidden="true"
           data-testid="mobile-portal-backdrop"
           onClick={() => setMobileDrawerOpen(false)}
-          className="fixed inset-0 z-40 bg-[#051332]/60 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-40 bg-[#051332]/60 backdrop-blur-[1px] min-[860px]:hidden"
         />
       )}
 
-      {/* Persistent Midnight Navy Left Sidebar (Desktop) & Slide-Out Drawer (Mobile < lg) */}
+      {/* Persistent Midnight Navy Left Sidebar (>= 860px) & Dismissible Drawer (< 860px) */}
       <aside
         data-testid="management-portal-nav"
         aria-label="Partner Portal Sidebar"
-        className={`fixed inset-y-0 left-0 z-50 w-[264px] bg-[#051332] text-white border-r border-white/10 flex flex-col justify-between transition-all duration-200 ease-out ${
+        className={`fixed inset-y-0 left-0 z-50 w-[260px] bg-[#051332] text-white border-r border-white/10 flex flex-col justify-between transition-[transform,width] duration-200 ease-out ${
           mobileDrawerOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
-        } lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:shadow-none ${
-          sidebarCollapsed ? 'lg:w-[80px]' : 'lg:w-[260px]'
+        } min-[860px]:translate-x-0 min-[860px]:sticky min-[860px]:top-0 min-[860px]:h-screen min-[860px]:shrink-0 min-[860px]:shadow-none ${
+          sidebarCollapsed ? 'min-[860px]:w-[68px]' : 'min-[860px]:w-[260px]'
         }`}
       >
         <div className="flex flex-col min-h-0 flex-1">
           {/* Sidebar Brand Header + Desktop Collapse / Mobile Close */}
           <div
-            className={`px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 ${
-              sidebarCollapsed ? 'lg:flex-col lg:gap-2.5 lg:px-2' : ''
+            className={`px-3.5 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 ${
+              sidebarCollapsed
+                ? 'min-[860px]:flex-col min-[860px]:gap-2.5 min-[860px]:px-2 min-[860px]:py-3'
+                : ''
             }`}
           >
             <button
@@ -360,10 +416,10 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
               className="flex items-center focus-visible:outline-2 focus-visible:outline-[#38BDF8] rounded cursor-pointer"
               aria-label="LockACourt Portal Overview"
             >
-              <span className="lg:hidden">
+              <span className="min-[860px]:hidden">
                 <BrandLogo variant="sidebar-expanded" surface="dark" />
               </span>
-              <span className="hidden lg:inline-flex">
+              <span className="hidden min-[860px]:inline-flex">
                 <BrandLogo
                   variant={sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}
                   surface="dark"
@@ -375,9 +431,10 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
               type="button"
               data-testid="sidebar-collapse-btn"
               aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!sidebarCollapsed}
               title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              onClick={() => setSidebarCollapsed((c) => !c)}
-              className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              onClick={toggleDesktopSidebar}
+              className="hidden min-[860px]:inline-flex min-w-[34px] min-h-[34px] items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="w-4 h-4" />
@@ -391,7 +448,7 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
               data-testid="mobile-drawer-close-btn"
               aria-label="Close portal navigation"
               onClick={() => setMobileDrawerOpen(false)}
-              className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              className="min-[860px]:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -405,10 +462,13 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
             </div>
           )}
 
-          {/* 4-Group Modular Navigation */}
+          {/* 4-Group Modular Navigation (Independently scrollable) */}
           <nav
             aria-label="Management portal navigation"
-            className="flex-1 overflow-y-auto px-3 py-3 space-y-5"
+            onScroll={() => setCollapsedTooltip(null)}
+            className={`flex-1 overflow-y-auto py-3 space-y-5 ${
+              sidebarCollapsed ? 'px-3 min-[860px]:px-2' : 'px-3'
+            }`}
           >
             {navigationGroups.map((group) => (
               <div key={group.title} className="space-y-1">
@@ -429,10 +489,17 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
                         type="button"
                         data-testid={`nav-${item.id}`}
                         title={item.label}
+                        aria-label={item.label}
                         aria-current={active ? 'page' : undefined}
                         onClick={() => handleNavClick(item.path)}
-                        className={`w-full min-h-[38px] px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer ${
-                          sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between'
+                        onMouseEnter={(e) => showTooltipForTarget(e.currentTarget, item.label)}
+                        onMouseLeave={() => setCollapsedTooltip(null)}
+                        onFocus={(e) => showTooltipForTarget(e.currentTarget, item.label)}
+                        onBlur={() => setCollapsedTooltip(null)}
+                        className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                          sidebarCollapsed
+                            ? 'min-[860px]:justify-center min-[860px]:px-2'
+                            : 'justify-between'
                         } ${
                           active
                             ? 'bg-[#155DFB] text-white font-bold'
@@ -441,7 +508,9 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
                           <Icon className="w-4 h-4 shrink-0" />
-                          <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                          <span
+                            className={`truncate ${sidebarCollapsed ? 'min-[860px]:hidden' : ''}`}
+                          >
                             {item.label}
                           </span>
                         </span>
@@ -465,11 +534,16 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
             type="button"
             onClick={() => handleNavClick('/book/sport')}
             title="Public Booking Site"
+            aria-label="Public Booking Site"
+            onMouseEnter={(e) => showTooltipForTarget(e.currentTarget, 'Public Booking Site')}
+            onMouseLeave={() => setCollapsedTooltip(null)}
+            onFocus={(e) => showTooltipForTarget(e.currentTarget, 'Public Booking Site')}
+            onBlur={() => setCollapsedTooltip(null)}
             className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors flex items-center text-xs font-semibold cursor-pointer ${
-              sidebarCollapsed ? 'lg:justify-center' : 'justify-between'
+              sidebarCollapsed ? 'min-[860px]:justify-center min-[860px]:px-1.5' : 'justify-between'
             }`}
           >
-            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Public Booking Site</span>
+            <span className={sidebarCollapsed ? 'min-[860px]:hidden' : ''}>Public Booking Site</span>
             <ExternalLink className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
           </button>
           {!sidebarCollapsed && (
@@ -480,6 +554,18 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
         </div>
       </aside>
 
+      {/* Non-clipped Tooltip for Collapsed Desktop Icon Rail */}
+      {sidebarCollapsed && collapsedTooltip && (
+        <div
+          role="tooltip"
+          data-testid="collapsed-sidebar-tooltip"
+          style={{ top: collapsedTooltip.top, left: collapsedTooltip.left }}
+          className="hidden min-[860px]:block fixed -translate-y-1/2 z-[60] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[#051332] text-white text-xs font-bold border border-white/15 shadow-xl whitespace-nowrap"
+        >
+          {collapsedTooltip.label}
+        </div>
+      )}
+
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         {/* Dedicated Portal Top Header (Strictly separate from customer marketing Navbar) */}
@@ -487,7 +573,7 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
           data-testid="portal-top-header"
           className="sticky top-0 z-30 bg-white border-b border-slate-200 px-3 sm:px-6 h-16 flex items-center justify-between gap-3 shrink-0"
         >
-          {/* Left Zone: Mobile Drawer Toggle + Breadcrumb */}
+          {/* Left Zone: Mobile Drawer Toggle (< 860px) + Breadcrumb */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -495,12 +581,12 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
               aria-label="Open portal navigation"
               aria-expanded={mobileDrawerOpen}
               onClick={() => setMobileDrawerOpen(true)}
-              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 text-[#051332] hover:bg-slate-50 cursor-pointer shrink-0"
+              className="min-[860px]:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 text-[#051332] hover:bg-slate-50 cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            <span className="lg:hidden shrink-0" aria-hidden="true">
+            <span className="min-[860px]:hidden shrink-0" aria-hidden="true">
               <BrandLogo variant="sidebar-collapsed" surface="light" />
             </span>
 

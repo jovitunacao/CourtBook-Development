@@ -29,6 +29,7 @@
     "test:stage425": "tsx tests/browser/stage425-dashboard-regression.ts",
     "test:stage426": "tsx tests/browser/stage426-brand-visual-regression.ts",
     "test:stage427": "tsx tests/browser/stage427-owner-portal-equipment-regression.ts",
+    "test:sidebar": "tsx tests/browser/persistent-sidebar-regression.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
