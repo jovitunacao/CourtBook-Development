@@ -17,6 +17,7 @@
     "test:005e": "tsx tests/supabase/run-005e-validation-gate.ts",
     "test:006a": "tsx tests/supabase/run-006a-validation-gate.ts",
     "test:007a": "tsx tests/supabase/run-007a-validation-gate.ts",
+    "test:007b": "tsx tests/supabase/run-007b-validation-gate.ts",
     "test:hitpay": "tsx tests/payments/hitpay-integration.test.ts",
     "test:frontend": "tsx tests/frontend/venue-directory.test.ts",
     "test:booking": "tsx tests/frontend/customer-booking-flow.test.ts",
