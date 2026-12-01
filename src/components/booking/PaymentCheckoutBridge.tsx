@@ -153,7 +153,7 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
 
       {/* Payment Details Card */}
       <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6 shadow-sm">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
               Step 7: Complete Payment
@@ -162,15 +162,33 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
               {providerDisplayName} Official Checkout
             </h3>
           </div>
-          <div className="text-right">
+          <div className="text-right space-y-1">
+            {checkoutResult.rental_items && checkoutResult.rental_items.length > 0 && (() => {
+              const displayCurrency = checkoutResult.currency === 'PHP' ? '₱' : (checkoutResult.currency || '₱');
+              const rentalTotal = checkoutResult.rental_total !== undefined
+                ? Number(checkoutResult.rental_total)
+                : checkoutResult.rental_items.reduce((sum, item) => sum + Number(item.line_total || 0), 0);
+              const courtTotal = Math.max(0, Math.round((Number(checkoutResult.expected_amount) - rentalTotal) * 100) / 100);
+              return (
+                <div className="space-y-0.5 pb-1 border-b border-slate-100">
+                  <div className="text-xs font-semibold text-slate-600">
+                    Court Rental: {displayCurrency}{courtTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-xs font-semibold text-slate-600">
+                    Equipment Rental: {displayCurrency}{rentalTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                  </div>
+                  {checkoutResult.rental_items.map(item => (
+                    <div key={item.equipment_item_id} className="text-[11px] text-slate-500">
+                      {item.quantity} × {item.name} · {displayCurrency}{Number(item.line_total).toFixed(2)}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
             <div className="text-[10px] uppercase font-bold text-slate-400">Total Amount</div>
-            {checkoutResult.rental_items?.map(item => (
-              <div key={item.equipment_item_id} className="text-sm text-slate-600">
-                {item.quantity} × {item.name} · ₱{Number(item.line_total).toFixed(2)}
-              </div>
-            ))}
             <div className="text-2xl font-extrabold text-slate-900">
-              {checkoutResult.currency || '₱'}{Number(checkoutResult.expected_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+              {(checkoutResult.currency === 'PHP' ? '₱' : (checkoutResult.currency || '₱'))}
+              {Number(checkoutResult.expected_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </div>
           </div>
         </div>

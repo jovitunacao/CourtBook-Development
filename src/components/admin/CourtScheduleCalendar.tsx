@@ -81,7 +81,9 @@ export const CourtScheduleCalendar: React.FC<CourtScheduleCalendarProps> = ({
     items: { equipment_item_id: string; name: string; quantity: number }[];
   } | null>(null);
   useEffect(() => {
-    if (!supabase || !selectedReservationId || import.meta.env.VITE_GUEST_RENTALS_ENABLED !== 'true') return;
+    const rentalsEnabled =
+      String(import.meta.env.VITE_GUEST_RENTALS_ENABLED ?? '').trim().toLowerCase() === 'true';
+    if (!supabase || !selectedReservationId || !rentalsEnabled) return;
     let active = true;
     void supabase.from('reservation_equipment_items')
       .select('equipment_item_id, name, quantity')

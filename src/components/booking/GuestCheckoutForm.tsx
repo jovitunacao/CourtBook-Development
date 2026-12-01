@@ -138,18 +138,25 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
         </div>
 
         {/* Transparent Fee Breakdown */}
-        <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
+        <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-4">
           <div className="space-y-0.5">
-            <div className="text-xs font-semibold text-slate-600">
-              Court Rate: {facility.currency || '₱'}{hourlyRate.toFixed(2)}/hr × {(durationMinutes / 60).toFixed(1)} hrs
+            <div className="text-xs font-semibold text-slate-700">
+              Court Rental: {facility.currency || '₱'}{totalPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}{' '}
+              <span className="font-normal text-slate-500">
+                ({facility.currency || '₱'}{hourlyRate.toFixed(2)}/hr × {(durationMinutes / 60).toFixed(1)} hrs)
+              </span>
             </div>
-            {rentalSubtotal > 0 && <div className="text-xs font-semibold text-slate-600">Equipment rentals · ₱{rentalSubtotal.toFixed(2)}</div>}
-            <div className="text-[11px] text-emerald-600 font-bold flex items-center gap-1">
+            {rentalSubtotal > 0 && (
+              <div className="text-xs font-semibold text-slate-700">
+                Equipment Rental: {facility.currency || '₱'}{rentalSubtotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+              </div>
+            )}
+            <div className="text-[11px] text-emerald-600 font-bold flex items-center gap-1 pt-0.5">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Zero booking fees or hidden charges (100% transparent pricing)</span>
             </div>
           </div>
-          <div className="text-right">
+          <div className="text-right shrink-0">
             <div className="text-[10px] uppercase font-bold text-slate-400">Total Due</div>
             <div className="text-xl font-extrabold text-slate-900">
               {facility.currency || '₱'}{(totalPrice + rentalSubtotal).toLocaleString('en-PH', { minimumFractionDigits: 2 })}

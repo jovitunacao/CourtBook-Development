@@ -1271,6 +1271,7 @@ export interface CreateBookingCheckoutResult {
   provider_name?: string;
   checkout_session_id?: string;
   expected_amount?: number;
+  rental_total?: number;
   rental_items?: { equipment_item_id: string; name: string; quantity: number; line_total: number }[];
   currency?: string;
   commission_rate?: number;
@@ -1356,6 +1357,15 @@ export async function createBookingCheckoutSession(
   // ============================================================================
   if (supabaseUrl) {
     try {
+      const normalizedRentals = input.rentals
+        ? Object.fromEntries(
+            Object.entries(input.rentals).filter(([, quantity]) => Number(quantity) > 0)
+          )
+        : undefined;
+      const hasNonEmptyRentals = Boolean(
+        normalizedRentals && Object.keys(normalizedRentals).length > 0
+      );
+
       const endpoint = `${supabaseUrl}/functions/v1/create-checkout-session`;
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -1375,7 +1385,7 @@ export async function createBookingCheckoutSession(
           start_time: input.start_time,
           duration_minutes: input.duration_minutes,
           idempotency_key: idempotencyKey,
-          ...(input.rentals ? { rentals: input.rentals } : {}),
+          ...(hasNonEmptyRentals ? { rentals: normalizedRentals } : {}),
           ...(input.provider_name ? { provider_name: input.provider_name } : {}),
         }),
       });
@@ -1383,9 +1393,9 @@ export async function createBookingCheckoutSession(
       const json = await res.json().catch(() => null);
 
       if (res.ok && json?.success) {
-        if (input.rentals && (!Array.isArray(json.rental_items) ||
-            json.rental_items.length !== Object.keys(input.rentals).length ||
-            Object.entries(input.rentals).some(([id, quantity]) =>
+        if (hasNonEmptyRentals && (!Array.isArray(json.rental_items) ||
+            json.rental_items.length !== Object.keys(normalizedRentals!).length ||
+            Object.entries(normalizedRentals!).some(([id, quantity]) =>
               !json.rental_items.some((item: { equipment_item_id: string; quantity: number }) =>
                 item.equipment_item_id === id && item.quantity === quantity)))) {
           return { success: false, error: 'Checkout could not confirm your rental selection.' };
@@ -1398,6 +1408,7 @@ export async function createBookingCheckoutSession(
           provider_name: json.provider_name,
           checkout_session_id: json.checkout_session_id,
           expected_amount: Number(json.expected_amount),
+          rental_total: json.rental_total !== undefined ? Number(json.rental_total) : undefined,
           rental_items: json.rental_items,
           currency: json.currency || '₱',
           commission_rate: Number(json.commission_rate || 0.05),

@@ -437,6 +437,84 @@ let passed = 0;
   assert.equal(unavailableRental.status, 400);
   assert.match((await unavailableRental.json()).error, /equipment or quantity is unavailable/);
 
+  // Empty rentals: {} must gracefully route to standard court-only checkout even when GUEST_RENTALS_ENABLED is false
+  let calledFnForEmptyRentals = '';
+  const emptyRentalsRes = await handleCreateCheckoutSessionRequest(
+    new Request('https://lockacourt.com/functions/v1/create-checkout-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...validBody, rentals: {} }),
+    }),
+    {
+      supabaseAdmin: {
+        rpc: async (fn: string, params?: Record<string, unknown>) => {
+          if (fn === 'create_booking_checkout_session') {
+            calledFnForEmptyRentals = fn;
+            return {
+              data: {
+                success: true,
+                reservation_id: '11111111-1111-4111-8111-111111111111',
+                payment_id: '22222222-2222-4222-8222-222222222222',
+                reference_code: 'CB-HP-EDGE01',
+                provider_name: params?.p_provider_name,
+                checkout_session_id: 'cs_pending_22222222',
+                expected_amount: 350,
+                currency: 'PHP',
+                commission_rate: 0.05,
+                commission_amount: 17.5,
+                owner_gross_share: 332.5,
+                hold_expires_at: new Date(Date.now() + 900_000).toISOString(),
+                time_slot_label: '09:00 AM – 10:00 AM',
+                court_name: 'Court 1',
+                idempotent_replayed: false,
+              },
+              error: null,
+            };
+          }
+          if (fn === 'bind_provider_checkout_session') {
+            return {
+              data: {
+                success: true,
+                provider_name: params?.p_provider_name,
+                checkout_session_id: params?.p_checkout_session_id,
+                status: 'bound',
+              },
+              error: null,
+            };
+          }
+          return { data: null, error: null };
+        },
+      },
+      env: baseEnv,
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            id: 'req_hp_empty_rentals',
+            url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_hp_empty_rentals',
+            status: 'pending',
+            amount: '350.00',
+            currency: 'PHP',
+            reference_number: 'CB-HP-EDGE01',
+          }),
+          { status: 201 }
+        ),
+    }
+  );
+  assert.equal(emptyRentalsRes.status, 200);
+  assert.equal(calledFnForEmptyRentals, 'create_booking_checkout_session');
+
+  // Non-empty rentals must still be rejected cleanly when active provider is paymongo (006b requires hitpay)
+  const paymongoRentalRes = await handleCreateCheckoutSessionRequest(rentalRequest(), {
+    supabaseAdmin: mockSupabaseAdmin,
+    env: {
+      ...baseEnv,
+      ACTIVE_PAYMENT_PROVIDER: 'paymongo',
+      ALLOWED_PAYMENT_PROVIDERS: 'paymongo',
+      GUEST_RENTALS_ENABLED: 'true',
+    },
+  });
+  assert.equal(paymongoRentalRes.status, 400);
+
   // 3B: Rejects client forcing xendit, manual_test, unknown, or disallowed paymongo
   for (const badProvider of ['xendit', 'manual_test', 'stripe', 'paymongo']) {
     const countBefore = rpcCalls.length;

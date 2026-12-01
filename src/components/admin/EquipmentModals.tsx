@@ -550,6 +550,9 @@ export const EquipmentFormModal: React.FC<EquipmentFormModalProps> = ({
               <span className="block text-xs font-bold text-[#051332]">
                 Applicable Sports
               </span>
+              <p className="text-[11px] text-slate-500">
+                Leave unselected to allow all sports, or choose specific sports matching your court types.
+              </p>
               <div className="flex flex-wrap gap-1.5">
                 {AVAILABLE_SPORT_TYPES.map((st) => {
                   const active = sportTypes.includes(st);

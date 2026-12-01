@@ -1437,14 +1437,175 @@ let passed = 0;
   }
 
   passed++;
-  console.log('✓ Test 32: Stage 4.2.1 fetchCourtBusySlotsStrict fail-closed error propagation passed');
+  console.log('✓ Test 32: fetchCourtBusySlotsStrict fail-closed error propagation passed');
+}
+
+// Test 33: Guest Equipment Rental Filtering, Pricing & Separated Breakdown Rendering
+{
+  const {
+    filterEligibleGuestRentals,
+    rentalLinePrice,
+  } = await import('../../src/components/booking/GuestEquipmentSelector');
+  const { PaymentCheckoutBridge } = await import('../../src/components/booking/PaymentCheckoutBridge');
+
+  const courtA = { id: 'court-a', sport_type: ' Pickleball ' };
+  const courtB = { id: 'court-b', sport_type: 'Badminton' };
+
+  const catalog = [
+    {
+      id: 'eq-paddle',
+      name: 'Carbon Pickleball Paddle',
+      unit_price: 120,
+      pricing_mode: 'per_booking' as const,
+      max_per_booking: 4,
+      sport_types: ['pickleball'],
+      restrict_to_courts: false,
+      eligible_court_ids: [],
+      has_available_stock: true,
+      item_type: 'rental',
+    },
+    {
+      id: 'eq-all-sports',
+      name: 'Portable Court Towel Set',
+      unit_price: 60,
+      pricing_mode: 'per_hour' as const,
+      max_per_booking: 2,
+      sport_types: [],
+      restrict_to_courts: true,
+      eligible_court_ids: ['court-a'],
+      has_available_stock: true,
+      item_type: 'rental',
+    },
+    {
+      id: 'eq-no-stock',
+      name: 'Out of Stock Paddle',
+      unit_price: 100,
+      pricing_mode: 'per_booking' as const,
+      max_per_booking: 2,
+      sport_types: ['Pickleball'],
+      restrict_to_courts: false,
+      eligible_court_ids: [],
+      has_available_stock: false,
+      item_type: 'rental',
+    },
+    {
+      id: 'eq-consumable',
+      name: '3-Pack Pickleballs',
+      unit_price: 180,
+      pricing_mode: 'per_booking' as const,
+      max_per_booking: 5,
+      sport_types: ['Pickleball'],
+      restrict_to_courts: false,
+      eligible_court_ids: [],
+      has_available_stock: true,
+      item_type: 'consumable',
+    },
+    {
+      id: 'eq-wrong-court',
+      name: 'Court B Only Racket',
+      unit_price: 150,
+      pricing_mode: 'per_booking' as const,
+      max_per_booking: 2,
+      sport_types: [],
+      restrict_to_courts: true,
+      eligible_court_ids: ['court-b'],
+      has_available_stock: true,
+      item_type: 'rental',
+    },
+  ];
+
+  const eligibleForA = filterEligibleGuestRentals(catalog, courtA);
+  assert.deepEqual(eligibleForA.map((i) => i.id), ['eq-paddle', 'eq-all-sports']);
+
+  const eligibleForB = filterEligibleGuestRentals(catalog, courtB);
+  assert.deepEqual(eligibleForB.map((i) => i.id), ['eq-wrong-court']);
+
+  assert.equal(rentalLinePrice(catalog[0], 2, 90), 240, 'per_booking rental ignores duration');
+  assert.equal(rentalLinePrice(catalog[1], 2, 90), 180, 'per_hour rental scales with 90 min duration');
+
+  const formHtml = renderToStaticMarkup(
+    React.createElement(GuestCheckoutForm, {
+      facility: {
+        id: 'f1111111-1111-4111-8111-111111111111',
+        organization_id: 'o1111111-1111-4111-8111-111111111111',
+        name: 'Manila Court',
+        slug: 'manila-court',
+        currency: '₱',
+        timezone: 'Asia/Manila',
+        open_hour: 7,
+        close_hour: 22,
+        default_hourly_rate: 400,
+        is_active: true,
+        app_type: 'lockacourt',
+        is_demo: false,
+      },
+      court: {
+        id: 'court-a',
+        facility_id: 'f1111111-1111-4111-8111-111111111111',
+        name: 'Court 1',
+        sport_type: 'Pickleball',
+        hourly_rate: 400,
+        is_enabled: true,
+        display_order: 1,
+      },
+      selectedDate: '2026-11-12',
+      startTimeIso: '2026-11-12T02:00:00.000Z',
+      durationMinutes: 60,
+      rentalSubtotal: 240,
+      customerName: 'Juan Dela Cruz',
+      onNameChange: () => {},
+      customerPhone: '09171234567',
+      onPhoneChange: () => {},
+      customerEmail: 'juan@example.com',
+      onEmailChange: () => {},
+      onProceedToPayment: () => {},
+      onBack: () => {},
+    })
+  );
+
+  assert.ok(formHtml.includes('Court Rental: ₱400.00'), 'Must show separated Court Rental line');
+  assert.ok(formHtml.includes('Equipment Rental: ₱240.00'), 'Must show separated Equipment Rental line');
+  assert.ok(formHtml.includes('₱640.00'), 'Must show combined Total Due');
+
+  const bridgeHtml = renderToStaticMarkup(
+    React.createElement(PaymentCheckoutBridge, {
+      checkoutResult: {
+        success: true,
+        reservation_id: 'r1111111-1111-4111-8111-111111111111',
+        payment_id: 'p1111111-1111-4111-8111-111111111111',
+        reference_code: 'CB-RENT01',
+        provider_name: 'hitpay',
+        expected_amount: 640,
+        rental_total: 240,
+        rental_items: [
+          {
+            equipment_item_id: 'eq-paddle',
+            name: 'Carbon Pickleball Paddle',
+            quantity: 2,
+            line_total: 240,
+          },
+        ],
+        currency: 'PHP',
+        checkout_url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_rent_001',
+      },
+      isLoading: false,
+      errorMessage: null,
+      isDemoFacility: false,
+      onSimulateSuccess: () => {},
+      onRetry: () => {},
+      onCancel: () => {},
+    })
+  );
+
+  assert.ok(bridgeHtml.includes('Court Rental: ₱400.00'), 'Payment bridge must show Court Rental subtotal');
+  assert.ok(bridgeHtml.includes('Equipment Rental: ₱240.00'), 'Payment bridge must show Equipment Rental subtotal');
+  assert.ok(bridgeHtml.includes('2 × Carbon Pickleball Paddle · ₱240.00'), 'Payment bridge must show itemized gear');
+  assert.ok(bridgeHtml.includes('₱640.00'), 'Payment bridge must show combined Total Amount');
+
+  passed++;
+  console.log('✓ Test 33: Guest equipment filtering, pricing & separated checkout breakdown passed');
 }
 
 console.log(`\n======================================================`);
 console.log(`ALL ${passed} CUSTOMER BOOKING UNIT TESTS PASSED!`);
 console.log(`======================================================`);
-
-
-
-
-

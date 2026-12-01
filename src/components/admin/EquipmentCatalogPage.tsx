@@ -209,7 +209,7 @@ export const EquipmentCatalogPage: React.FC<EquipmentCatalogPageProps> = ({ sett
           <p className="text-xs text-slate-600 leading-relaxed">
             <strong className="text-[#051332]">Catalog &amp; Physical Inventory Scope:</strong>{' '}
             Stock counters track <strong>physical usable inventory</strong> versus units in maintenance or retired.
-            Customer booking checkout and reservation-time rental allocation are scheduled for the next stage and are not active on the public booking flow yet.
+            Active rental items with usable stock above zero appear during guest booking checkout when guest rentals and HitPay sandbox checkout are enabled.
           </p>
         </div>
         {!canManageEquipment && (

@@ -60,7 +60,9 @@ export const PaymentReviewPage: React.FC = () => {
     !customerPhone.trim();
 
   // Stable signature of current booking slot to avoid duplicate session creations
-  const rentalEntries = Object.entries(rentalQuantities).sort(([a], [b]) => a.localeCompare(b));
+  const rentalEntries = Object.entries(rentalQuantities)
+    .filter(([, qty]) => Number(qty) > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
   const rentalSignature = rentalEntries.length ? JSON.stringify(rentalEntries) : '';
   const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}${rentalSignature}`;
   const inFlightRef = React.useRef<boolean>(false);

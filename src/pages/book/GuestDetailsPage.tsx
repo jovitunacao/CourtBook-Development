@@ -30,7 +30,9 @@ export const GuestDetailsPage: React.FC = () => {
   } = useCustomerBooking();
 
   const [catalog, setCatalog] = React.useState<GuestRental[]>([]);
-  const showRentals = import.meta.env.VITE_GUEST_RENTALS_ENABLED === 'true' && inventorySource === 'live';
+  const showRentals =
+    String(import.meta.env.VITE_GUEST_RENTALS_ENABLED ?? '').trim().toLowerCase() === 'true' &&
+    inventorySource === 'live';
 
   // If missing previous required scheduling state, redirect back to schedule
   if (!activeFacility || !activeCourt || !selectedStartTimeIso) {
@@ -64,7 +66,7 @@ export const GuestDetailsPage: React.FC = () => {
   }
 
   const hasUnverifiedRentals = showRentals && Object.entries(rentalQuantities).some(([id, quantity]) =>
-    !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
+    quantity > 0 && !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
   );
   const handleProceedToPayment = () => {
     if (hasUnverifiedRentals) return;
@@ -90,6 +92,7 @@ export const GuestDetailsPage: React.FC = () => {
               key={activeCourt.id}
               facilityId={activeFacility.id}
               court={activeCourt}
+              currency={activeFacility.currency || '₱'}
               quantities={rentalQuantities}
               onChange={setRentalQuantities}
               onCatalog={setCatalog}

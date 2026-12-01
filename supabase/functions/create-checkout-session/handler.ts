@@ -233,8 +233,21 @@ export async function handleCreateCheckoutSessionRequest(
       return jsonResponse({ error: 'Server environment misconfiguration.' }, 500);
     }
 
-    const hasRentals = body.rentals !== undefined;
-    if (hasRentals && (env.GUEST_RENTALS_ENABLED !== 'true' || providerName !== 'hitpay')) {
+    const hasRentals =
+      body.rentals !== undefined &&
+      body.rentals !== null &&
+      !(
+        typeof body.rentals === 'object' &&
+        !Array.isArray(body.rentals) &&
+        Object.keys(body.rentals).length === 0
+      );
+    const guestRentalsEnabled =
+      String(env.GUEST_RENTALS_ENABLED ?? '').trim().toLowerCase() === 'true';
+    if (hasRentals && (!guestRentalsEnabled || providerName !== 'hitpay')) {
+      console.warn('[create-checkout-session] Rental checkout rejected:', {
+        guestRentalsEnabled,
+        providerName,
+      });
       return jsonResponse({ success: false, error: 'Equipment rental checkout is unavailable.' }, 400);
     }
 
