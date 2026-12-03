@@ -6,7 +6,10 @@
     <meta name="referrer" content="no-referrer" />
     <title>LockACourt - Sports Court Reservation Platform</title>
     <meta name="description" content="Discover sports venues, check real-time court availability, and reserve courts in seconds on LockACourt, operated by AratReserve." />
-    <link rel="icon" type="image/png" href="/assets/brand/lockacourt-emblem-dark.png" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="canonical" href="https://lockacourt.com/" />
     <meta property="og:site_name" content="LockACourt" />
     <meta property="og:title" content="LockACourt - Sports Court Reservation Platform" />
@@ -24,17 +27,46 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "LockACourt",
-        "url": "https://lockacourt.com",
-        "applicationCategory": "SportsActivityLocation",
-        "operatingSystem": "All",
-        "description": "Sports court discovery, online reservation, and venue management platform operated by AratReserve.",
-        "provider": {
-          "@type": "Organization",
-          "name": "AratReserve",
-          "url": "https://aratreserve.com"
-        }
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://lockacourt.com/#organization",
+            "name": "LockACourt",
+            "url": "https://lockacourt.com",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://lockacourt.com/logo.png",
+              "width": 512,
+              "height": 512
+            },
+            "parentOrganization": {
+              "@type": "Organization",
+              "name": "AratReserve",
+              "url": "https://aratreserve.com"
+            }
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://lockacourt.com/#website",
+            "name": "LockACourt",
+            "url": "https://lockacourt.com",
+            "publisher": {
+              "@id": "https://lockacourt.com/#organization"
+            }
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://lockacourt.com/#webapp",
+            "name": "LockACourt",
+            "url": "https://lockacourt.com",
+            "applicationCategory": "SportsActivityLocation",
+            "operatingSystem": "All",
+            "description": "Sports court discovery, online reservation, and venue management platform operated by AratReserve.",
+            "provider": {
+              "@id": "https://lockacourt.com/#organization"
+            }
+          }
+        ]
       }
     </script>
   </head>

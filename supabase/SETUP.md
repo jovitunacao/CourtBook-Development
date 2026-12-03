@@ -449,17 +449,33 @@ Both `HITPAY_SANDBOX_API_KEY` and `HITPAY_SANDBOX_WEBHOOK_SALT` must be configur
 - Checkout initialization uses `POST https://api.sandbox.hit-pay.com/v1/payment-requests` encoded as `application/x-www-form-urlencoded` (`URLSearchParams`, including repeated `payment_methods[]` entries).
 - `public.create_booking_checkout_session` is restricted by Migration `005f_hitpay_security_hardening.sql` to `service_role` only (`PUBLIC`, `anon`, `authenticated` revoked).
 
-### Edge Function Gateway Configuration (`supabase/config.toml`)
-External HitPay webhook deliveries do not include a Supabase user JWT. The checked-in `supabase/config.toml` sets:
+### Edge Function Gateway Configuration & CLI Deployment (`supabase/config.toml`)
+External HitPay webhook deliveries and public guest booking endpoints do not include a Supabase user JWT. The checked-in `supabase/config.toml` sets `verify_jwt = false` for `hitpay-webhook`, `create-checkout-session`, `get-booking-status`, and `create-booking`:
 
 ```toml
 [functions.hitpay-webhook]
 verify_jwt = false
+
+[functions.create-checkout-session]
+verify_jwt = false
+
+[functions.get-booking-status]
+verify_jwt = false
+
+[functions.create-booking]
+verify_jwt = false
 ```
 
-Because gateway JWT checks are bypassed only for `hitpay-webhook`, the handler enforces **raw-body HMAC-SHA256 verification** (`Hitpay-Signature`) using `HITPAY_SANDBOX_WEBHOOK_SALT` **before** any JSON parsing or `provider_webhook_events` insert, update, or deduplication lookup.
+Because gateway JWT checks are bypassed for `hitpay-webhook`, the handler enforces **raw-body HMAC-SHA256 verification** (`Hitpay-Signature`) using `HITPAY_SANDBOX_WEBHOOK_SALT` **before** any JSON parsing or `provider_webhook_events` insert, update, or deduplication lookup.
 
-### HitPay Sandbox Dashboard Webhook Registration
+Deploy the payment and guest status Edge Functions via CLI:
+```bash
+npx supabase functions deploy create-checkout-session --no-verify-jwt
+npx supabase functions deploy hitpay-webhook --no-verify-jwt
+npx supabase functions deploy get-booking-status --no-verify-jwt
+```
+
+### HitPay Sandbox Dashboard Webhook Registration & Required Secrets
 When you have created your HitPay Sandbox account:
 1. Log in to the **HitPay Sandbox Dashboard** (`https://dashboard.sandbox.hit-pay.com`).
 2. Navigate to **Settings → Payment Gateway → Webhook** (or **Developers → Webhooks**).
@@ -472,9 +488,19 @@ When you have created your HitPay Sandbox account:
    - `charge.created`
    - `charge.updated`
 5. Ensure legacy form-urlencoded webhooks remain disabled — LockaCourt strictly requires modern JSON webhooks with `Hitpay-Signature`, `Hitpay-Event-Type`, and `Hitpay-Event-Object` headers.
-6. Copy the generated **Webhook Salt** and **Sandbox API Key** into Supabase Edge Function secrets (never commit real values to Git or `.env.example`):
+6. Set required Edge Function secrets (keep `ACTIVE_PAYMENT_PROVIDER="paymongo"` unless explicitly testing HitPay Sandbox; never commit real secret values):
    ```bash
-   npx supabase secrets set HITPAY_SANDBOX_API_KEY="<your-sandbox-api-key>"
-   npx supabase secrets set HITPAY_SANDBOX_WEBHOOK_SALT="<your-sandbox-webhook-salt>"
+   npx supabase secrets set \
+     APP_BASE_URL="https://lockacourt.com" \
+     ACTIVE_PAYMENT_PROVIDER="paymongo" \
+     ALLOWED_PAYMENT_PROVIDERS="paymongo" \
+     HITPAY_ENV="sandbox" \
+     HITPAY_SANDBOX_API_URL="https://api.sandbox.hit-pay.com" \
+     GUEST_RENTALS_ENABLED="false" \
+     BOOKING_LOOKUP_TOKEN_SECRET="<your-lookup-token-secret>" \
+     CONTACT_HMAC_SECRET="<your-contact-hmac-secret>" \
+     HITPAY_SANDBOX_API_KEY="<your-sandbox-api-key>" \
+     HITPAY_SANDBOX_WEBHOOK_SALT="<your-sandbox-webhook-salt>"
    ```
-7. **Live Sandbox Verification Needed Later:** Once connected to a real HitPay Sandbox account, confirm exact `charge.updated` payload fields for Dashboard-initiated partial/repeated refunds (specifically whether `refund_id` is always distinct and whether `amount_refunded` / `refunded_amount` is incremental vs cumulative across sequential partial refunds on the same charge).
+7. **HitPay Sandbox Routing & Rentals Flag:** To route new checkouts to HitPay Sandbox on a staging/sandbox environment, set `ACTIVE_PAYMENT_PROVIDER="hitpay"` and `ALLOWED_PAYMENT_PROVIDERS="paymongo,hitpay"` (with `GUEST_RENTALS_ENABLED="true"` alongside frontend `VITE_GUEST_RENTALS_ENABLED="true"` when testing guest equipment rentals).
+8. **Live Sandbox Verification Needed Later:** Once connected to a real HitPay Sandbox account, confirm exact `charge.updated` payload fields for Dashboard-initiated partial/repeated refunds (specifically whether `refund_id` is always distinct and whether `amount_refunded` / `refunded_amount` is incremental vs cumulative across sequential partial refunds on the same charge).

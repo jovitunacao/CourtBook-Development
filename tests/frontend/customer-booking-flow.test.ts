@@ -1606,6 +1606,162 @@ let passed = 0;
   console.log('✓ Test 33: Guest equipment filtering, pricing & separated checkout breakdown passed');
 }
 
+// Test 34: Confirmation Card Itemized Rental Breakdown, Edit Details Recovery & Selector SSR
+{
+  const { PaymentCheckoutBridge } = await import('../../src/components/booking/PaymentCheckoutBridge');
+  const { GuestEquipmentSelector } = await import('../../src/components/booking/GuestEquipmentSelector');
+
+  const confirmationRentalHtml = renderToStaticMarkup(
+    React.createElement(BookingConfirmationCard, {
+      details: {
+        reservationId: 'r1111111-1111-4111-8111-111111111111',
+        referenceCode: 'CB-RENT02',
+        facilityName: 'Manila Court',
+        facilityAddress: '123 Ayala Ave, Makati City',
+        courtName: 'Court 1',
+        sportType: 'Pickleball',
+        bookingDate: '2026-11-12',
+        timeSlotLabel: '10:00 AM – 11:00 AM',
+        durationMinutes: 60,
+        customerName: 'Juan Dela Cruz',
+        customerPhone: '09171234567',
+        customerEmail: 'juan@example.com',
+        totalPrice: 640,
+        courtTotal: 400,
+        rentalTotal: 240,
+        rentalItems: [
+          {
+            equipment_item_id: 'eq-paddle',
+            name: 'Carbon Pickleball Paddle',
+            quantity: 2,
+            line_total: 240,
+          },
+        ],
+        currency: '₱',
+        confirmedAt: '2026-11-12T01:00:00.000Z',
+      },
+      onBookAnother: () => {},
+      onDone: () => {},
+    })
+  );
+  assert.ok(confirmationRentalHtml.includes('Court Rental'), 'Confirmation pass must show Court Rental');
+  assert.ok(confirmationRentalHtml.includes('Equipment Rental'), 'Confirmation pass must show Equipment Rental');
+  assert.ok(confirmationRentalHtml.includes('2 × Carbon Pickleball Paddle'), 'Confirmation pass must list rented gear');
+  assert.ok(confirmationRentalHtml.includes('₱640.00'), 'Confirmation pass must show total amount paid');
+
+  const confirmationCourtOnlyHtml = renderToStaticMarkup(
+    React.createElement(BookingConfirmationCard, {
+      details: {
+        reservationId: 'r1111111-1111-4111-8111-111111111112',
+        referenceCode: 'CB-COURT1',
+        facilityName: 'Manila Court',
+        facilityAddress: '123 Ayala Ave, Makati City',
+        courtName: 'Court 1',
+        sportType: 'Pickleball',
+        bookingDate: '2026-11-12',
+        timeSlotLabel: '10:00 AM – 11:00 AM',
+        durationMinutes: 60,
+        customerName: 'Juan Dela Cruz',
+        customerPhone: '09171234567',
+        customerEmail: 'juan@example.com',
+        totalPrice: 400,
+        currency: '₱',
+        confirmedAt: '2026-11-12T01:00:00.000Z',
+      },
+      onBookAnother: () => {},
+      onDone: () => {},
+    })
+  );
+  assert.ok(!confirmationCourtOnlyHtml.includes('Equipment Rental'), 'Court-only confirmation pass must omit Equipment Rental breakdown');
+  assert.ok(confirmationCourtOnlyHtml.includes('₱400.00'));
+
+  const errorBridgeHtml = renderToStaticMarkup(
+    React.createElement(PaymentCheckoutBridge, {
+      checkoutResult: null,
+      isLoading: false,
+      errorMessage: 'Selected equipment quantity exceeds available stock.',
+      isDemoFacility: false,
+      onSimulateSuccess: () => {},
+      onRetry: () => {},
+      onEditDetails: () => {},
+      onCancel: () => {},
+    })
+  );
+  assert.ok(
+    errorBridgeHtml.includes('Edit Details &amp; Equipment') || errorBridgeHtml.includes('Edit Details & Equipment'),
+    'Checkout error recovery must include Edit Details & Equipment action'
+  );
+
+  const selectorHtml = renderToStaticMarkup(
+    React.createElement(GuestEquipmentSelector, {
+      facilityId: 'f1111111-1111-4111-8111-111111111111',
+      court: {
+        id: 'court-a',
+        facility_id: 'f1111111-1111-4111-8111-111111111111',
+        name: 'Court 1',
+        sport_type: 'Pickleball',
+        hourly_rate: 400,
+        is_enabled: true,
+        display_order: 1,
+      },
+      durationMinutes: 60,
+      currency: '₱',
+      quantities: {},
+      onChange: () => {},
+      onCatalog: () => {},
+      onLoadingChange: () => {},
+    })
+  );
+  assert.equal(typeof selectorHtml, 'string', 'GuestEquipmentSelector SSR renders cleanly without throwing');
+
+  const formLoadingHtml = renderToStaticMarkup(
+    React.createElement(GuestCheckoutForm, {
+      facility: {
+        id: 'f1111111-1111-4111-8111-111111111111',
+        organization_id: 'o1111111-1111-4111-8111-111111111111',
+        name: 'Manila Court',
+        slug: 'manila-court',
+        currency: '₱',
+        timezone: 'Asia/Manila',
+        open_hour: 7,
+        close_hour: 22,
+        default_hourly_rate: 400,
+        is_active: true,
+        app_type: 'lockacourt',
+        is_demo: false,
+      },
+      court: {
+        id: 'court-a',
+        facility_id: 'f1111111-1111-4111-8111-111111111111',
+        name: 'Court 1',
+        sport_type: 'Pickleball',
+        hourly_rate: 400,
+        is_enabled: true,
+        display_order: 1,
+      },
+      selectedDate: '2026-11-12',
+      startTimeIso: '2026-11-12T02:00:00.000Z',
+      durationMinutes: 60,
+      canProceed: false,
+      customerName: 'Juan Dela Cruz',
+      onNameChange: () => {},
+      customerPhone: '09171234567',
+      onPhoneChange: () => {},
+      customerEmail: 'juan@example.com',
+      onEmailChange: () => {},
+      onProceedToPayment: () => {},
+      onBack: () => {},
+    })
+  );
+  assert.ok(
+    formLoadingHtml.includes('disabled=""') || formLoadingHtml.includes('disabled '),
+    'GuestCheckoutForm submit CTA must be disabled when canProceed is false'
+  );
+
+  passed++;
+  console.log('✓ Test 34: Confirmation itemized breakdown, error edit-details recovery & rental selector passed');
+}
+
 console.log(`\n======================================================`);
 console.log(`ALL ${passed} CUSTOMER BOOKING UNIT TESTS PASSED!`);
 console.log(`======================================================`);

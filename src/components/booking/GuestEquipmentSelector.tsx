@@ -49,27 +49,34 @@ export function GuestEquipmentSelector({
   facilityId,
   court,
   currency = '₱',
+  durationMinutes,
   quantities,
   onChange,
   onCatalog,
+  onLoadingChange,
 }: {
   facilityId: string;
   court: SupabaseCourt;
   currency?: string;
+  durationMinutes?: number;
   quantities: Record<string, number>;
   onChange: (quantities: Record<string, number>) => void;
   onCatalog: (items: GuestRental[]) => void;
+  onLoadingChange?: (loading: boolean) => void;
 }) {
   const [items, setItems] = useState<GuestRental[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState(false);
   const onCatalogRef = useRef(onCatalog);
+  const onLoadingChangeRef = useRef(onLoadingChange);
   onCatalogRef.current = onCatalog;
+  onLoadingChangeRef.current = onLoadingChange;
 
   useEffect(() => {
     if (!supabase || !isValidUuid(facilityId)) {
       setItems([]);
       setIsLoading(false);
+      onLoadingChangeRef.current?.(false);
       onCatalogRef.current([]);
       return;
     }
@@ -77,6 +84,7 @@ export function GuestEquipmentSelector({
     let active = true;
     setIsLoading(true);
     setError(false);
+    onLoadingChangeRef.current?.(true);
 
     void supabase
       .rpc('get_public_facility_equipment_catalog', { p_facility_id: facilityId })
@@ -89,6 +97,7 @@ export function GuestEquipmentSelector({
           setError(Boolean(rpcError));
           setItems(eligible);
           setIsLoading(false);
+          onLoadingChangeRef.current?.(false);
           onCatalogRef.current(eligible);
         },
         () => {
@@ -96,12 +105,14 @@ export function GuestEquipmentSelector({
           setError(true);
           setItems([]);
           setIsLoading(false);
+          onLoadingChangeRef.current?.(false);
           onCatalogRef.current([]);
         }
       );
 
     return () => {
       active = false;
+      onLoadingChangeRef.current?.(false);
     };
   }, [facilityId, court.id, court.sport_type]);
 
@@ -117,47 +128,60 @@ export function GuestEquipmentSelector({
 
   return (
     <section aria-label="Equipment rentals" className="space-y-3 rounded-2xl border border-slate-200 p-5">
-      <h3 className="font-bold text-slate-900">Add Equipment <span className="text-sm font-normal text-slate-500">(optional)</span></h3>
-      <p className="text-sm text-slate-600">Availability is confirmed at checkout.</p>
-      {items.map((item) => (
-        <label key={item.id} className="flex items-center gap-3 border-t border-slate-100 pt-3">
-          <img
-            alt=""
-            className="h-12 w-12 rounded-lg bg-slate-50 p-2"
-            src={resolveEquipmentDisplayImage({
-              itemName: item.name,
-              itemType: 'rental',
-              sportTypes: item.sport_types ?? [],
-            }).src}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="block font-semibold text-slate-900">{item.name}</span>
-            {item.description && (
-              <span className="block text-xs text-slate-500 truncate">{item.description}</span>
-            )}
-            <span className="text-sm text-slate-600">
-              {currency}{Number(item.unit_price).toFixed(2)} {item.pricing_mode === 'per_hour' ? 'per hour' : 'per booking'}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-bold text-slate-900">Add Equipment <span className="text-sm font-normal text-slate-500">(optional)</span></h3>
+        <p className="text-xs sm:text-sm text-slate-600">Availability is confirmed at checkout.</p>
+      </div>
+      {items.map((item) => {
+        const qty = quantities[item.id] ?? 0;
+        const linePreview = qty > 0 && durationMinutes
+          ? rentalLinePrice(item, qty, durationMinutes)
+          : null;
+        return (
+          <label key={item.id} className="flex flex-wrap sm:flex-nowrap items-center gap-3 border-t border-slate-100 pt-3">
+            <img
+              alt=""
+              className="h-12 w-12 shrink-0 rounded-lg bg-slate-50 p-2"
+              src={resolveEquipmentDisplayImage({
+                itemName: item.name,
+                itemType: 'rental',
+                sportTypes: item.sport_types ?? [],
+              }).src}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold text-slate-900">{item.name}</span>
+              {item.description && (
+                <span className="block text-xs text-slate-500 truncate">{item.description}</span>
+              )}
+              <span className="text-sm text-slate-600">
+                {currency}{Number(item.unit_price).toFixed(2)} {item.pricing_mode === 'per_hour' ? 'per hour' : 'per booking'}
+                {linePreview !== null && (
+                  <span className="ml-2 font-semibold text-blue-700">
+                    ({currency}{linePreview.toFixed(2)})
+                  </span>
+                )}
+              </span>
             </span>
-          </span>
-          <select
-            aria-label={`Quantity for ${item.name}`}
-            className="rounded-lg border border-slate-300 px-2 py-1"
-            value={quantities[item.id] ?? 0}
-            disabled={!quantities[item.id] && Object.keys(quantities).length >= 16}
-            onChange={(event) => {
-              const next = { ...quantities };
-              delete next[item.id];
-              const quantity = Number(event.target.value);
-              if (quantity > 0) next[item.id] = quantity;
-              onChange(next);
-            }}
-          >
-            {Array.from({ length: item.max_per_booking + 1 }, (_, i) => (
-              <option key={i} value={i}>{i}</option>
-            ))}
-          </select>
-        </label>
-      ))}
+            <select
+              aria-label={`Quantity for ${item.name}`}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-800 shrink-0"
+              value={qty}
+              disabled={!qty && Object.keys(quantities).length >= 16}
+              onChange={(event) => {
+                const next = { ...quantities };
+                delete next[item.id];
+                const quantity = Number(event.target.value);
+                if (quantity > 0) next[item.id] = quantity;
+                onChange(next);
+              }}
+            >
+              {Array.from({ length: item.max_per_booking + 1 }, (_, i) => (
+                <option key={i} value={i}>{i}</option>
+              ))}
+            </select>
+          </label>
+        );
+      })}
     </section>
   );
 }

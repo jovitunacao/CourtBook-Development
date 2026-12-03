@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+Allow: /directory
+Allow: /partners
+Allow: /book
+Disallow: /admin
+Disallow: /settings
+Disallow: /reset-password
+Disallow: /book/details
+Disallow: /book/payment
+Disallow: /book/confirmation
+Disallow: /booking/
+Disallow: /api/
+
+Sitemap: https://lockacourt.com/sitemap.xml

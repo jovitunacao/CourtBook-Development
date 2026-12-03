@@ -311,6 +311,54 @@ function renderWithProviders(element: React.ReactElement, initialPath = '/'): st
   console.log('✓ Test 7: Stage 4.2.4 Business Value Proposition, PartnersPage, Calculator & Commission Disclosure verified');
 }
 
+// Test 8: SEO assets, square brand icons, robots.txt, sitemap.xml & Schema.org @graph JSON-LD
+{
+  const requiredAssets = [
+    'public/logo.png',
+    'public/favicon-192.png',
+    'public/apple-touch-icon.png',
+    'public/favicon-48.png',
+    'public/favicon.ico',
+    'public/robots.txt',
+    'public/sitemap.xml',
+  ];
+  for (const relPath of requiredAssets) {
+    const absPath = path.resolve(relPath);
+    assert.ok(fs.existsSync(absPath), `Missing required asset: ${relPath}`);
+    assert.ok(fs.statSync(absPath).size > 0, `Empty asset file: ${relPath}`);
+  }
+
+  const robots = fs.readFileSync(path.resolve('public/robots.txt'), 'utf8');
+  assert.ok(robots.includes('Sitemap: https://lockacourt.com/sitemap.xml'));
+  assert.ok(robots.includes('Disallow: /admin'));
+  assert.ok(robots.includes('Disallow: /book/payment'));
+
+  const sitemap = fs.readFileSync(path.resolve('public/sitemap.xml'), 'utf8');
+  assert.ok(sitemap.includes('<loc>https://lockacourt.com/</loc>'));
+  assert.ok(sitemap.includes('<loc>https://lockacourt.com/directory</loc>'));
+  assert.ok(sitemap.includes('<loc>https://lockacourt.com/partners</loc>'));
+  assert.ok(sitemap.includes('<loc>https://lockacourt.com/book</loc>'));
+  assert.ok(!sitemap.includes('/admin') && !sitemap.includes('/book/payment'));
+
+  const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  assert.ok(indexHtml.includes('href="/favicon.ico"'));
+  assert.ok(indexHtml.includes('href="/favicon-48.png"'));
+  assert.ok(indexHtml.includes('href="/favicon-192.png"'));
+  assert.ok(indexHtml.includes('href="/apple-touch-icon.png"'));
+
+  const ldMatch = indexHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  assert.ok(ldMatch, 'index.html must include JSON-LD block');
+  const ldJson = JSON.parse(ldMatch[1]);
+  assert.ok(Array.isArray(ldJson['@graph']), 'JSON-LD must use @graph array');
+  const types = ldJson['@graph'].map((n: { '@type': string }) => n['@type']);
+  assert.deepEqual(types, ['Organization', 'WebSite', 'WebApplication']);
+  assert.equal(ldJson['@graph'][0].logo.url, 'https://lockacourt.com/logo.png');
+  assert.ok(!/aggregateRating|ratingValue/i.test(ldMatch[1]), 'Must not include fabricated ratings');
+
+  passed++;
+  console.log('✓ Test 8: Brand icons, robots.txt, sitemap.xml & @graph JSON-LD verified');
+}
+
 console.log(`\n======================================================`);
 console.log(`ALL ${passed} LOCKACOURT REBRAND & DOMAIN TESTS PASSED!`);
 console.log(`======================================================`);

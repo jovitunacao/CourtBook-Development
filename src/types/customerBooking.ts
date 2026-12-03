@@ -59,6 +59,16 @@ export interface CustomerConfirmationDetails {
   timeSlotLabel: string;
   durationMinutes: number;
   totalPrice: number;
+  courtTotal?: number;
+  rentalTotal?: number;
+  rentalItems?: {
+    equipment_item_id: string;
+    name: string;
+    quantity: number;
+    pricing_mode?: string;
+    unit_price?: number;
+    line_total: number;
+  }[];
   currency: string;
   customerName: string;
   customerPhone?: string;

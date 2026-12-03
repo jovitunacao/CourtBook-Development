@@ -51,20 +51,20 @@ interface RawAuditRow {
   organization_id: string;
   facility_id: string;
   event_type: EquipmentAuditEventType;
-  usable_delta: number;
-  maintenance_delta: number;
-  lost_or_retired_delta: number;
-  total_delta: number;
-  usable_before: number;
-  usable_after: number;
-  maintenance_before: number;
-  maintenance_after: number;
-  lost_or_retired_before: number;
-  lost_or_retired_after: number;
-  total_before: number;
-  total_after: number;
+  delta_usable: number;
+  delta_maintenance: number;
+  delta_lost_or_retired: number;
+  delta_total: number;
+  before_usable: number;
+  after_usable: number;
+  before_maintenance: number;
+  after_maintenance: number;
+  before_lost_or_retired: number;
+  after_lost_or_retired: number;
+  before_total: number;
+  after_total: number;
   reason: string;
-  created_by_user_id: string | null;
+  actor_user_id: string | null;
   created_at: string;
 }
 
@@ -224,33 +224,35 @@ export async function fetchFacilityEquipmentSnapshot(
       const auditRes = await supabase
         .from('equipment_inventory_audit_events')
         .select(
-          'id,equipment_item_id,organization_id,facility_id,event_type,usable_delta,maintenance_delta,lost_or_retired_delta,total_delta,usable_before,usable_after,maintenance_before,maintenance_after,lost_or_retired_before,lost_or_retired_after,total_before,total_after,reason,created_by_user_id,created_at'
+          'id,equipment_item_id,organization_id,facility_id,event_type,delta_usable,delta_maintenance,delta_lost_or_retired,delta_total,before_usable,after_usable,before_maintenance,after_maintenance,before_lost_or_retired,after_lost_or_retired,before_total,after_total,reason,actor_user_id,created_at'
         )
         .eq('facility_id', facilityId)
         .order('created_at', { ascending: false })
         .limit(150);
 
-      if (!auditRes.error && Array.isArray(auditRes.data)) {
+      if (auditRes.error) {
+        console.warn('[equipmentService] Unable to load equipment audit events:', auditRes.error.message);
+      } else if (Array.isArray(auditRes.data)) {
         auditEvents = (auditRes.data as RawAuditRow[]).map((a) => ({
           id: a.id,
           equipmentItemId: a.equipment_item_id,
           organizationId: a.organization_id,
           facilityId: a.facility_id,
           eventType: a.event_type,
-          usableDelta: Number(a.usable_delta),
-          maintenanceDelta: Number(a.maintenance_delta),
-          lostOrRetiredDelta: Number(a.lost_or_retired_delta),
-          totalDelta: Number(a.total_delta),
-          usableBefore: Number(a.usable_before),
-          usableAfter: Number(a.usable_after),
-          maintenanceBefore: Number(a.maintenance_before),
-          maintenanceAfter: Number(a.maintenance_after),
-          lostOrRetiredBefore: Number(a.lost_or_retired_before),
-          lostOrRetiredAfter: Number(a.lost_or_retired_after),
-          totalBefore: Number(a.total_before),
-          totalAfter: Number(a.total_after),
+          usableDelta: Number(a.delta_usable),
+          maintenanceDelta: Number(a.delta_maintenance),
+          lostOrRetiredDelta: Number(a.delta_lost_or_retired),
+          totalDelta: Number(a.delta_total),
+          usableBefore: Number(a.before_usable),
+          usableAfter: Number(a.after_usable),
+          maintenanceBefore: Number(a.before_maintenance),
+          maintenanceAfter: Number(a.after_maintenance),
+          lostOrRetiredBefore: Number(a.before_lost_or_retired),
+          lostOrRetiredAfter: Number(a.after_lost_or_retired),
+          totalBefore: Number(a.before_total),
+          totalAfter: Number(a.after_total),
           reason: a.reason,
-          createdByUserId: a.created_by_user_id,
+          createdByUserId: a.actor_user_id,
           createdAt: a.created_at,
         }));
       }

@@ -248,6 +248,12 @@ export const PaymentReviewPage: React.FC = () => {
       timeSlotLabel: checkoutResult.time_slot_label || 'Reserved Slot',
       durationMinutes,
       totalPrice: Number(checkoutResult.expected_amount || activeCourt.hourly_rate),
+      rentalItems: checkoutResult.rental_items,
+      rentalTotal: checkoutResult.rental_total,
+      courtTotal:
+        checkoutResult.rental_total !== undefined
+          ? Math.max(0, Math.round((Number(checkoutResult.expected_amount || activeCourt.hourly_rate) - Number(checkoutResult.rental_total)) * 100) / 100)
+          : undefined,
       currency: activeFacility.currency || '₱',
       customerName,
       customerPhone,
@@ -296,6 +302,9 @@ export const PaymentReviewPage: React.FC = () => {
         timeSlotLabel: res.time_slot_label || checkoutResult.time_slot_label || '',
         durationMinutes: res.duration_minutes || durationMinutes,
         totalPrice: Number(res.total_price ?? checkoutResult.expected_amount ?? activeCourt.hourly_rate),
+        rentalItems: res.rental_items ?? checkoutResult.rental_items,
+        rentalTotal: res.rental_total ?? checkoutResult.rental_total,
+        courtTotal: res.court_total,
         currency: res.currency || activeFacility.currency || '₱',
         customerName: res.customer_name || customerName,
         customerPhone,
@@ -353,6 +362,7 @@ export const PaymentReviewPage: React.FC = () => {
         statusMessage={statusMessage}
         onSimulateSuccess={handleSimulatePaymentSuccess}
         onCheckPaymentStatus={handleCheckPaymentStatus}
+        onEditDetails={() => navigate('/book/details')}
         onRetry={handleRetry}
         onCancel={() => navigate('/book/schedule')}
       />

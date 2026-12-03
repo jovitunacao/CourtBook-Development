@@ -46,6 +46,7 @@ const REF_CODE = 'CB-AUTH1234';
 
 interface MockDbTables {
   reservations: Record<string, any>[];
+  reservation_equipment_items?: Record<string, any>[];
   facilities: Record<string, any>[];
   courts: Record<string, any>[];
   payments: Record<string, any>[];
@@ -770,6 +771,69 @@ const VALID_TOKEN = await mintGuestLookupToken({
 
   passed++;
   console.log('✓ Test 10: Safe scrubbed checkout errors and no-referrer policy verified');
+}
+
+// ==============================================================================
+// Test 11: Confirmed Rental Booking Propagates court_total, rental_total & rental_items
+// ==============================================================================
+{
+  const dbRental = buildValidDb();
+  dbRental.reservations[0].price = 640.0;
+  dbRental.payments[0].expected_amount = 640.0;
+  dbRental.payments[0].captured_amount = 640.0;
+  dbRental.financial_transactions[0].metadata.gross_amount = 640.0;
+  dbRental.financial_transactions[0].metadata.commission_amount = 32.0;
+  dbRental.financial_transactions[0].metadata.owner_share = 608.0;
+  dbRental.reservation_equipment_items = [
+    {
+      reservation_id: RES_ID,
+      equipment_item_id: 'eq-paddle-1',
+      name: 'Carbon Pickleball Paddle',
+      quantity: 2,
+      line_total: 240.0,
+    },
+  ];
+
+  const admin = createMockSupabaseAdmin(dbRental);
+  const originalFetch = globalThis.fetch;
+  const issuedToken = await mintGuestLookupToken({
+    reservationId: RES_ID,
+    referenceCode: REF_CODE,
+    secret: TEST_SECRET,
+  });
+
+  globalThis.fetch = async (url: any, opts: any) => {
+    const req = new Request(String(url), {
+      method: opts?.method || 'POST',
+      headers: opts?.headers || { 'Content-Type': 'application/json' },
+      body: opts?.body,
+    });
+    return handleGetBookingStatusRequest(req, {
+      supabaseAdmin: admin,
+      lookupSecret: TEST_SECRET,
+      remoteAddr: '203.0.113.89',
+    });
+  };
+
+  try {
+    const res = await verifyPublicBookingPaymentStatus({
+      reference_code: REF_CODE,
+      lookup_token: issuedToken,
+    });
+    assert.equal(res.verified, true);
+    assert.equal(res.total_price, 640);
+    assert.equal(res.rental_total, 240);
+    assert.equal(res.court_total, 400);
+    assert.equal(res.rental_items?.length, 1);
+    assert.equal(res.rental_items?.[0]?.name, 'Carbon Pickleball Paddle');
+    assert.equal(res.rental_items?.[0]?.quantity, 2);
+    assert.equal(res.rental_items?.[0]?.line_total, 240);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  passed++;
+  console.log('✓ Test 11: Confirmed rental breakdown (court_total, rental_total, rental_items) verified');
 }
 
 console.log('======================================================');

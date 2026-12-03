@@ -30,6 +30,7 @@ export const GuestDetailsPage: React.FC = () => {
   } = useCustomerBooking();
 
   const [catalog, setCatalog] = React.useState<GuestRental[]>([]);
+  const [isCatalogLoading, setIsCatalogLoading] = React.useState<boolean>(false);
   const showRentals =
     String(import.meta.env.VITE_GUEST_RENTALS_ENABLED ?? '').trim().toLowerCase() === 'true' &&
     inventorySource === 'live';
@@ -65,11 +66,14 @@ export const GuestDetailsPage: React.FC = () => {
     );
   }
 
-  const hasUnverifiedRentals = showRentals && Object.entries(rentalQuantities).some(([id, quantity]) =>
-    quantity > 0 && !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
-  );
+  const hasUnverifiedRentals =
+    showRentals &&
+    !isCatalogLoading &&
+    Object.entries(rentalQuantities).some(([id, quantity]) =>
+      quantity > 0 && !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
+    );
   const handleProceedToPayment = () => {
-    if (hasUnverifiedRentals) return;
+    if (isCatalogLoading || hasUnverifiedRentals) return;
     if (!showRentals && Object.keys(rentalQuantities).length) setRentalQuantities({});
     navigate('/book/payment');
   };
@@ -85,7 +89,7 @@ export const GuestDetailsPage: React.FC = () => {
         <GuestCheckoutForm
           rentalSubtotal={showRentals ? catalog.reduce((sum, item) =>
             sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0}
-          canProceed={!hasUnverifiedRentals}
+          canProceed={!isCatalogLoading && !hasUnverifiedRentals}
           equipmentSelector={showRentals && (
             <>
             <GuestEquipmentSelector
@@ -93,13 +97,15 @@ export const GuestDetailsPage: React.FC = () => {
               facilityId={activeFacility.id}
               court={activeCourt}
               currency={activeFacility.currency || '₱'}
+              durationMinutes={durationMinutes}
               quantities={rentalQuantities}
               onChange={setRentalQuantities}
               onCatalog={setCatalog}
+              onLoadingChange={setIsCatalogLoading}
             />
             {hasUnverifiedRentals && (
               <div role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
-                Some previously selected equipment is still loading or unavailable.
+                Some previously selected equipment is unavailable for this booking.
                 <button type="button" className="ml-2 font-bold underline" onClick={() => setRentalQuantities({})}>
                   Clear equipment selection
                 </button>

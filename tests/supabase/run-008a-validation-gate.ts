@@ -791,6 +791,97 @@ async function main() {
     );
     console.log('✓ Step 7: Late verified payment over court_allocations conflict routed cleanly to Account 2030');
 
+    // Step 7b: Rental checkout coexistence (create_rental_checkout_session + stale hold expiry without premature payment cancellation -> Account 2030)
+    const dayRental = shiftDay(7);
+    const equipCreateRes = await asRole(db, 'authenticated', IDS.ownerA, async () => {
+      const r = await db.query<{ res: { equipment_item_id: string } }>(
+        `SELECT public.create_facility_equipment_item(
+           $1, 'Pro Pickleball Paddle 008A', 'rental', 'per_booking', 120.00, 4, 0, 4,
+           ARRAY['Pickleball'], false, ARRAY[]::uuid[], 'Stage 008A rental test', NULL, 1, 'PHP', 'Initial stock'
+         ) AS res`,
+        [IDS.facA1]
+      );
+      return r.rows[0].res;
+    });
+    const equipId = equipCreateRes.equipment_item_id;
+
+    const rentalCo = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{
+        res: {
+          reservation_id: string;
+          payment_id: string;
+          reference_code: string;
+          expected_amount: number;
+          rental_total: number;
+        };
+      }>(
+        `SELECT public.create_rental_checkout_session(
+           'idemp_008a_rental_late_01', $1, $2, 'Rental Late Guest', '09178880005', 'rental_late@lockacourt.ph',
+           $3::date, $4::timestamptz, 60, 'hitpay', jsonb_build_object($5::text, 2)
+         ) AS res`,
+        [IDS.facA1, IDS.courtA2, dayRental, manilaTs(dayRental, 16), equipId]
+      );
+      const d = r.rows[0].res;
+      await db.query(
+        `SELECT public.bind_provider_checkout_session($1, $2, 'hitpay', 'hp_cs_008a_rent_late_1', 'https://sandbox.hit-pay.com/pay/008arent', 'idemp-bind-008a-rent-1')`,
+        [d.payment_id, d.reservation_id]
+      );
+      return d;
+    });
+    assert.equal(Number(rentalCo.rental_total), 240);
+
+    // Expire both reservation hold and payment expires_at, then confirm an unrelated booking triggers expiry WITHOUT cancelling pending payment
+    await db.query(`UPDATE public.reservations SET hold_expires_at = now() - interval '3 minutes' WHERE id = $1`, [
+      rentalCo.reservation_id,
+    ]);
+    await db.query(`UPDATE public.payments SET expires_at = now() - interval '3 minutes' WHERE id = $1`, [
+      rentalCo.payment_id,
+    ]);
+
+    await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ res: { reservation_id: string; payment_id: string } }>(
+        `SELECT public.create_booking_checkout_session('idemp_008a_claim_slot_01', $1, $2, 'Successor Guest', '09178880006', 'succ@lockacourt.ph', $3::date, $4::timestamptz, 60, 'hitpay') AS res`,
+        [IDS.facA1, IDS.courtA2, dayRental, manilaTs(dayRental, 16)]
+      );
+      return r.rows[0].res;
+    });
+
+    const rentalPayRow = await db.query<{ status: string }>(
+      `SELECT status FROM public.payments WHERE id = $1`,
+      [rentalCo.payment_id]
+    );
+    assert.equal(
+      rentalPayRow.rows[0].status,
+      'pending',
+      'Stale hold expiry must NOT prematurely cancel pending payment before late webhook'
+    );
+
+    const whRentLatePayload = JSON.stringify({
+      id: 'hp_cs_008a_rent_late_1',
+      payment_request_id: 'hp_cs_008a_rent_late_1',
+      payment_id: 'hp_pay_008a_rent_late_1',
+      amount: String(rentalCo.expected_amount),
+      currency: 'PHP',
+      status: 'completed',
+      reference_number: rentalCo.reference_code,
+    });
+    const whRentLate = await db.query<{ id: string }>(
+      `INSERT INTO public.provider_webhook_events (provider_name, provider_event_id, event_type, signature_verification_status, signature_header, payload_hash, processing_state, payload)
+       VALUES ('hitpay', 'evt_hp_008a_rent_late_1', 'payment_request.completed', 'verified', 'sig-rent-late', $1, 'pending', $2::jsonb)
+       RETURNING id`,
+      [crypto.createHash('sha256').update(whRentLatePayload).digest('hex'), whRentLatePayload]
+    );
+    const rentLateSettle = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ res: { outcome: string; requires_refund: boolean } }>(
+        `SELECT public.process_verified_payment_event($1, 'hitpay', 'evt_hp_008a_rent_late_1', 'hp_pay_008a_rent_late_1', 'hp_cs_008a_rent_late_1', $2, 'PHP', 'idemp-settle-008a-rent-late-1', '{}'::jsonb) AS res`,
+        [whRentLate.rows[0].id, rentalCo.expected_amount]
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(rentLateSettle.outcome, 'late_payment_liability_recorded');
+    assert.equal(rentLateSettle.requires_refund, true);
+    console.log('✓ Step 7b: Rental checkout coexistence & late payment Account 2030 settlement verified');
+
     // Step 8: Zero-Trust ACL & Tenant Isolation + Reconcile Audit Views
     await expectError(
       () => asRole(db, 'anon', null, () => db.query(`SELECT * FROM public.v_financial_reconciliation_overview`)),

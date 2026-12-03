@@ -486,6 +486,32 @@ export async function handleGetBookingStatusRequest(
       }
     }
 
+    // 8B. Fetch itemized equipment rentals attached to this reservation (006B)
+    const { data: rentalRows, error: rentalError } = await deps.supabaseAdmin
+      .from('reservation_equipment_items')
+      .select('equipment_item_id, name, quantity, pricing_mode, unit_price, line_total')
+      .eq('reservation_id', reservation.id)
+      .order('name', { ascending: true });
+
+    if (rentalError) {
+      console.error('[get-booking-status] Rental items query error:', rentalError);
+    }
+
+    const rentalItems = Array.isArray(rentalRows)
+      ? rentalRows.map((row: Record<string, unknown>) => ({
+          equipment_item_id: String(row.equipment_item_id || ''),
+          name: String(row.name || 'Equipment Rental'),
+          quantity: Number(row.quantity || 0),
+          pricing_mode: String(row.pricing_mode || 'per_booking'),
+          unit_price: Number(row.unit_price || 0),
+          line_total: Number(row.line_total || 0),
+        }))
+      : [];
+
+    const rentalTotal =
+      Math.round(rentalItems.reduce((sum, item) => sum + (Number.isFinite(item.line_total) ? item.line_total : 0), 0) * 100) /
+      100;
+
     // 9. Financial Capture Evidence Validation (005B + 005C)
     const rawResStatus = String(reservation.status || 'pending').toLowerCase().trim();
     const rawPayStatus = String(payment?.status || 'pending').toLowerCase().trim();
@@ -657,6 +683,10 @@ export async function handleGetBookingStatusRequest(
     }
 
     // 12. Scrubbed Authoritative Public Response (no raw phone/email, no internal secrets)
+    const courtTotal = Number.isFinite(reservationPrice)
+      ? Math.max(0, Math.round((reservationPrice - rentalTotal) * 100) / 100)
+      : undefined;
+
     const responsePayload = {
       success: true,
       verified,
@@ -668,6 +698,9 @@ export async function handleGetBookingStatusRequest(
       payment_id: payment?.id || null,
       provider_name: payment?.provider_name || null,
       total_price: reservationPrice,
+      court_total: courtTotal,
+      rental_total: rentalTotal,
+      rental_items: rentalItems,
       currency: reservation.currency || '₱',
       duration_minutes: Number(reservation.duration_minutes) || 60,
       customer_name: reservation.customer_name,

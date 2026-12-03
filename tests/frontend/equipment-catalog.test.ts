@@ -8,10 +8,6 @@ import {
   inferEquipmentCategoryKey,
   resolveEquipmentDisplayImage,
 } from '../../src/data/equipmentImageLibrary';
-import {
-  formatEquipmentMutationError,
-  isMigration006AMissingError,
-} from '../../src/lib/equipmentService';
 
 const REQUIRED_CATEGORY_KEYS: EquipmentCategoryKey[] = [
   'badminton_racket',
@@ -32,8 +28,21 @@ const REQUIRED_CATEGORY_KEYS: EquipmentCategoryKey[] = [
   'generic_consumable',
 ];
 
-function run() {
+async function run() {
   console.log('Running Stage 4.2.7 Equipment Image Library & Catalog Unit Tests...');
+
+  const prevUrl = process.env.VITE_SUPABASE_URL;
+  const prevKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  process.env.VITE_SUPABASE_URL = 'https://equip-test.supabase.co';
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.equip_publishable_test_key_value';
+
+  const { supabase } = await import('../../src/lib/supabaseClient');
+  const {
+    formatEquipmentMutationError,
+    isMigration006AMissingError,
+    fetchFacilityEquipmentSnapshot,
+  } = await import('../../src/lib/equipmentService');
 
   // 1. Validate exact 16 required categories and non-duplicate keys/paths
   assert.equal(EQUIPMENT_IMAGE_CATEGORIES.length, 16, 'Must define exactly 16 equipment categories');
@@ -140,7 +149,139 @@ function run() {
       .includes('owners or administrators')
   );
   console.log('  [PASS] Migration 006A error classification & RPC error mapping verified');
+
+  // 5. Verify fetchFacilityEquipmentSnapshot queries 006a audit columns and handles audit errors gracefully
+  try {
+    assert.ok(supabase, 'Mocked supabase client must be initialized');
+    const selectedColumns: Record<string, string> = {};
+    let simulateAuditError = false;
+    const origFrom = supabase.from.bind(supabase);
+
+    (supabase as any).from = (table: string) => {
+      const chain: any = {
+        select(cols: string) {
+          selectedColumns[table] = cols;
+          return chain;
+        },
+        eq() {
+          return chain;
+        },
+        order() {
+          return chain;
+        },
+        limit() {
+          if (simulateAuditError) {
+            return Promise.resolve({ data: null, error: { message: 'audit permission denied' } });
+          }
+          return Promise.resolve({
+            data: [
+              {
+                id: 'aud-1',
+                equipment_item_id: 'eq-1',
+                organization_id: 'org-1',
+                facility_id: 'fac-1',
+                event_type: 'item_created',
+                delta_usable: 4,
+                delta_maintenance: 1,
+                delta_lost_or_retired: 0,
+                delta_total: 5,
+                before_usable: 0,
+                after_usable: 4,
+                before_maintenance: 0,
+                after_maintenance: 1,
+                before_lost_or_retired: 0,
+                after_lost_or_retired: 0,
+                before_total: 0,
+                after_total: 5,
+                reason: 'Initial catalog setup',
+                actor_user_id: 'owner-1',
+                created_at: '2026-11-10T08:00:00.000Z',
+              },
+            ],
+            error: null,
+          });
+        },
+        then(resolve: any, reject: any) {
+          if (table === 'facility_equipment_items') {
+            return Promise.resolve({
+              data: [
+                {
+                  id: 'eq-1',
+                  organization_id: 'org-1',
+                  facility_id: 'fac-1',
+                  name: 'Carbon Pickleball Paddle',
+                  description: null,
+                  item_type: 'rental',
+                  pricing_mode: 'per_booking',
+                  unit_price: 120,
+                  currency: 'PHP',
+                  total_quantity: 5,
+                  usable_quantity: 4,
+                  maintenance_quantity: 1,
+                  lost_or_retired_quantity: 0,
+                  max_per_booking: 4,
+                  sport_types: ['Pickleball'],
+                  restrict_to_courts: false,
+                  image_path: null,
+                  is_active: true,
+                  display_order: 1,
+                  created_at: '2026-11-10T08:00:00.000Z',
+                  updated_at: '2026-11-10T08:00:00.000Z',
+                },
+              ],
+              error: null,
+            }).then(resolve, reject);
+          }
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+        },
+      };
+      return chain;
+    };
+
+    try {
+      const snap = await fetchFacilityEquipmentSnapshot('fac-1', 'owner');
+      assert.equal(snap.status, 'available');
+      assert.equal(snap.items.length, 1);
+      assert.equal(snap.auditEvents.length, 1);
+      assert.ok(selectedColumns['equipment_inventory_audit_events'].includes('delta_usable'));
+      assert.ok(selectedColumns['equipment_inventory_audit_events'].includes('actor_user_id'));
+      assert.ok(!selectedColumns['equipment_inventory_audit_events'].includes('usable_delta'));
+      assert.ok(!selectedColumns['equipment_inventory_audit_events'].includes('created_by_user_id'));
+      assert.equal(snap.auditEvents[0].usableDelta, 4);
+      assert.equal(snap.auditEvents[0].usableBefore, 0);
+      assert.equal(snap.auditEvents[0].usableAfter, 4);
+      assert.equal(snap.auditEvents[0].createdByUserId, 'owner-1');
+
+      simulateAuditError = true;
+      const origWarn = console.warn;
+      let warned = false;
+      console.warn = () => {
+        warned = true;
+      };
+      try {
+        const snapWarn = await fetchFacilityEquipmentSnapshot('fac-1', 'owner');
+        assert.equal(snapWarn.status, 'available');
+        assert.equal(snapWarn.items.length, 1);
+        assert.equal(snapWarn.auditEvents.length, 0);
+        assert.equal(warned, true, 'Audit query error must log warning without failing catalog load');
+      } finally {
+        console.warn = origWarn;
+      }
+    } finally {
+      (supabase as any).from = origFrom;
+    }
+  } finally {
+    if (prevUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+    else process.env.VITE_SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+    else process.env.VITE_SUPABASE_PUBLISHABLE_KEY = prevKey;
+  }
+
+  console.log('  [PASS] Owner equipment snapshot queries 006a audit columns cleanly');
   console.log('\nALL EQUIPMENT CATALOG UNIT TESTS PASSED!');
 }
 
-run();
+run().catch((err) => {
+  console.error('Equipment catalog unit tests failed:', err);
+  process.exit(1);
+});

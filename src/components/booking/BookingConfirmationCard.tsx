@@ -190,10 +190,43 @@ export const BookingConfirmationCard: React.FC<BookingConfirmationCardProps> = (
             <span>{details.facilityAddress || 'Location details available on Google Maps'}</span>
           </div>
 
+          {details.rentalItems && details.rentalItems.length > 0 && (() => {
+            const cur = details.currency === 'PHP' ? '₱' : (details.currency || '₱');
+            const rentalTotal =
+              details.rentalTotal !== undefined
+                ? Number(details.rentalTotal)
+                : details.rentalItems.reduce((sum, item) => sum + Number(item.line_total || 0), 0);
+            const courtTotal =
+              details.courtTotal !== undefined
+                ? Number(details.courtTotal)
+                : Math.max(0, Math.round((Number(details.totalPrice) - rentalTotal) * 100) / 100);
+            return (
+              <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between text-slate-600 font-semibold">
+                  <span>Court Rental</span>
+                  <span>{cur}{courtTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex items-center justify-between text-slate-600 font-semibold">
+                  <span>Equipment Rental</span>
+                  <span>{cur}{rentalTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="pl-2 border-l-2 border-slate-200 space-y-1">
+                  {details.rentalItems.map((item) => (
+                    <div key={item.equipment_item_id || item.name} className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>{item.quantity} × {item.name}</span>
+                      <span>{cur}{Number(item.line_total).toLocaleString('en-PH', { minimumFractionDigits: 2 })}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
             <span className="text-xs font-bold text-slate-500">Amount Paid</span>
             <span className="text-lg font-black text-slate-900">
-              {details.currency || '₱'}{details.totalPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+              {(details.currency === 'PHP' ? '₱' : (details.currency || '₱'))}
+              {details.totalPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </span>
           </div>
         </div>

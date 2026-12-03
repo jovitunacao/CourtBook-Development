@@ -256,7 +256,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
           <button
             type="submit"
             disabled={!canProceed}
-            className="px-7 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-sm shadow-blue-500/20"
+            className="px-7 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-sm shadow-blue-500/20"
           >
             <span>Proceed to Payment</span>
             <ArrowRight className="w-4 h-4" />

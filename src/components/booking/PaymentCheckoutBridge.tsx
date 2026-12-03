@@ -22,6 +22,7 @@ interface PaymentCheckoutBridgeProps {
   statusMessage?: string | null;
   onSimulateSuccess: () => void;
   onCheckPaymentStatus?: () => void;
+  onEditDetails?: () => void;
   onRetry: () => void;
   onCancel: () => void;
 }
@@ -35,6 +36,7 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
   statusMessage = null,
   onSimulateSuccess,
   onCheckPaymentStatus,
+  onEditDetails,
   onRetry,
   onCancel,
 }) => {
@@ -103,7 +105,16 @@ export const PaymentCheckoutBridge: React.FC<PaymentCheckoutBridgeProps> = ({
           <p className="text-xs text-slate-600 leading-relaxed">{errorMessage}</p>
         </div>
 
-        <div className="flex items-center justify-center gap-2 pt-2">
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          {onEditDetails && (
+            <button
+              type="button"
+              onClick={onEditDetails}
+              className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold transition-colors cursor-pointer"
+            >
+              Edit Details &amp; Equipment
+            </button>
+          )}
           <button
             type="button"
             onClick={onCancel}

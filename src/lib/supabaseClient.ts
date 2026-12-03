@@ -1472,6 +1472,16 @@ export interface VerifyBookingPaymentStatusResult {
   payment_status?: string;
   hold_expires_at?: string;
   total_price?: number;
+  court_total?: number;
+  rental_total?: number;
+  rental_items?: {
+    equipment_item_id: string;
+    name: string;
+    quantity: number;
+    pricing_mode?: string;
+    unit_price?: number;
+    line_total: number;
+  }[];
   currency?: string;
   duration_minutes?: number;
   customer_name?: string;
@@ -1578,6 +1588,18 @@ export async function verifyPublicBookingPaymentStatus(input: {
           payment_status: json.payment_status,
           hold_expires_at: json.hold_expires_at,
           total_price: json.total_price !== undefined ? Number(json.total_price) : undefined,
+          court_total: json.court_total !== undefined ? Number(json.court_total) : undefined,
+          rental_total: json.rental_total !== undefined ? Number(json.rental_total) : undefined,
+          rental_items: Array.isArray(json.rental_items)
+            ? json.rental_items.map((item: any) => ({
+                equipment_item_id: String(item.equipment_item_id || ''),
+                name: String(item.name || 'Equipment Rental'),
+                quantity: Number(item.quantity || 0),
+                pricing_mode: item.pricing_mode ? String(item.pricing_mode) : undefined,
+                unit_price: item.unit_price !== undefined ? Number(item.unit_price) : undefined,
+                line_total: Number(item.line_total || 0),
+              }))
+            : undefined,
           currency: json.currency || '₱',
           duration_minutes: json.duration_minutes !== undefined ? Number(json.duration_minutes) : undefined,
           customer_name: json.customer_name,
