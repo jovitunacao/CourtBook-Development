@@ -16,6 +16,61 @@ import {
 } from '../../lib/supabaseClient';
 import { CustomerConfirmationDetails } from '../../types/customerBooking';
 
+export const CONFIRMATION_POLL_TIMEOUT_MS = 120_000;
+
+// Starts at ~3 seconds and steps up with bounded backoff so a continuous 120s
+// verification window stays comfortably under the 12/60s server per-ref limit.
+export const CONFIRMATION_POLL_DELAYS_MS = [
+  3_000,
+  3_000,
+  3_000,
+  5_000,
+  6_000,
+  8_000,
+  10_000,
+  10_000,
+  12_000,
+  15_000,
+] as const;
+
+export function getNextConfirmationPollDelayMs(
+  attemptIndex: number,
+  elapsedMs: number,
+  timeoutMs: number = CONFIRMATION_POLL_TIMEOUT_MS
+): number | null {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  if (elapsedMs >= timeoutMs) return null;
+  const clampedIdx = Math.min(Math.max(0, Math.floor(attemptIndex)), CONFIRMATION_POLL_DELAYS_MS.length - 1);
+  const candidate = CONFIRMATION_POLL_DELAYS_MS[clampedIdx];
+  const remainingMs = timeoutMs - elapsedMs;
+  return remainingMs > 0 ? Math.min(candidate, remainingMs) : null;
+}
+
+export function isExpiredLookupTokenResult(res: VerifyBookingPaymentStatusResult): boolean {
+  return (
+    res.code === 'invalid_or_expired_lookup_token' ||
+    (typeof res.error === 'string' && /lookup token is invalid or expired/i.test(res.error))
+  );
+}
+
+export const ConfirmationVerifyingCard: React.FC<{ referenceCode?: string | null }> = ({
+  referenceCode,
+}) => (
+  <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4 max-w-md mx-auto shadow-xs">
+    <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+      <Loader2 className="w-6 h-6 animate-spin" />
+    </div>
+    <div className="space-y-1">
+      <h3 className="text-base font-bold text-slate-900">Verifying your payment...</h3>
+      <p className="text-xs text-slate-500">
+        {referenceCode
+          ? `Confirming payment settlement with HitPay for reference ${referenceCode}. Your booking ticket will appear automatically.`
+          : 'Confirming payment settlement for your court reservation. Your booking ticket will appear automatically.'}
+      </p>
+    </div>
+  </div>
+);
+
 function buildAuthoritativeConfirmation(
   res: VerifyBookingPaymentStatusResult
 ): CustomerConfirmationDetails | null {
@@ -92,84 +147,145 @@ export const ConfirmationPage: React.FC = () => {
     }
   }, [queryRef, queryToken, queryRes, queryPay, capturedToken, capturedResId, capturedPayId, navigate]);
 
-  const [isLoadingRef, setIsLoadingRef] = useState<boolean>(false);
+  const [isVerifyingPayment, setIsVerifyingPayment] = useState<boolean>(false);
   const [refError, setRefError] = useState<string | null>(null);
   const [lastStatus, setLastStatus] = useState<string | null>(null);
   const [recoveryContact, setRecoveryContact] = useState<string>('');
+  const [activeRecoveryContact, setActiveRecoveryContact] = useState<string>('');
   const [isVerifyingContact, setIsVerifyingContact] = useState<boolean>(false);
+  const [pollTrigger, setPollTrigger] = useState<number>(0);
 
   const effectiveToken = capturedToken || checkoutResult?.lookup_token || '';
-  const effectiveContact = (customerPhone || customerEmail || '').trim();
+  const effectiveContact = (activeRecoveryContact || customerPhone || customerEmail || '').trim();
   const hasAutoVerificationCredential = Boolean(effectiveToken || effectiveContact);
 
-  const runAuthoritativeLookup = useCallback(async () => {
-    if (!queryRef) return;
+  const clearOneTimeToken = useCallback(() => {
+    setCapturedToken(null);
+    if (checkoutResult?.lookup_token) {
+      const { lookup_token: _omitToken, ...rest } = checkoutResult;
+      setCheckoutResult(rest);
+    }
+  }, [checkoutResult, setCheckoutResult]);
 
-    if (!effectiveToken && !effectiveContact) {
+  // Automatic status polling after returning from HitPay until confirmed, terminal, expired token, or 120s timeout
+  useEffect(() => {
+    if (!queryRef || confirmedPassDetails || !hasAutoVerificationCredential) {
+      setIsVerifyingPayment(false);
       return;
     }
 
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const startedAtMs = Date.now();
     const targetResId = capturedResId || checkoutResult?.reservation_id;
     const targetPayId = capturedPayId || checkoutResult?.payment_id;
 
-    setIsLoadingRef(true);
+    setIsVerifyingPayment(true);
     setRefError(null);
 
-    const res = await verifyPublicBookingPaymentStatus({
-      reference_code: queryRef,
-      reservation_id: targetResId || undefined,
-      payment_id: targetPayId || undefined,
-      lookup_token: effectiveToken || undefined,
-      customer_phone_or_email: effectiveContact || undefined,
-    });
+    const runPoll = async (attemptIndex: number) => {
+      const res = await verifyPublicBookingPaymentStatus({
+        reference_code: queryRef,
+        reservation_id: targetResId || undefined,
+        payment_id: targetPayId || undefined,
+        lookup_token: effectiveToken || undefined,
+        customer_phone_or_email: effectiveContact || undefined,
+      });
 
-    setIsLoadingRef(false);
-    setLastStatus(res.status);
+      if (cancelled) return;
 
-    const authoritativePass = buildAuthoritativeConfirmation(res);
-    if (authoritativePass) {
-      setConfirmedPassDetails(authoritativePass);
-      setCapturedToken(null);
-      if (checkoutResult?.lookup_token) {
-        const { lookup_token: _omitToken, ...rest } = checkoutResult;
-        setCheckoutResult(rest);
+      setLastStatus(res.status);
+
+      const authoritativePass = buildAuthoritativeConfirmation(res);
+      if (authoritativePass) {
+        setIsVerifyingPayment(false);
+        setConfirmedPassDetails(authoritativePass);
+        clearOneTimeToken();
+        return;
       }
-    } else if (res.verified && res.status === 'confirmed') {
-      setRefError(
-        'Server verified payment, but complete authoritative booking details were unavailable. Please refresh to retry.'
+
+      if (isExpiredLookupTokenResult(res)) {
+        setIsVerifyingPayment(false);
+        setRefError(
+          'Your quick verification link has expired. Please enter the phone number or email you used to book to recover your ticket.'
+        );
+        clearOneTimeToken();
+        return;
+      }
+
+      if (res.verified && res.status === 'confirmed') {
+        setIsVerifyingPayment(false);
+        setRefError(
+          'Server verified payment, but complete authoritative booking details were unavailable. Please retry.'
+        );
+        return;
+      }
+
+      if (res.status === 'failed' || res.status === 'cancelled' || res.status === 'expired') {
+        setIsVerifyingPayment(false);
+        setRefError(
+          res.error ||
+            `Booking status is "${res.status}". No confirmed reservation was created for this reference.`
+        );
+        return;
+      }
+
+      // Pending or processing: continue bounded polling up to CONFIRMATION_POLL_TIMEOUT_MS (120s)
+      const elapsedMs = Date.now() - startedAtMs;
+      const nextDelayMs = getNextConfirmationPollDelayMs(
+        attemptIndex,
+        elapsedMs,
+        CONFIRMATION_POLL_TIMEOUT_MS
       );
-    } else if (res.status === 'failed' || res.status === 'cancelled' || res.status === 'expired') {
+
+      if (nextDelayMs !== null) {
+        pollTimer = setTimeout(() => {
+          if (!cancelled) {
+            void runPoll(attemptIndex + 1);
+          }
+        }, nextDelayMs);
+        return;
+      }
+
+      setIsVerifyingPayment(false);
       setRefError(
         res.error ||
-          `Booking status is "${res.status}". No confirmed reservation was created for this reference.`
+          'Payment confirmation is taking longer than expected. Click below to check again.'
       );
-    } else {
-      setRefError(
-        res.error ||
-          'Your payment is still being confirmed. Please refresh in a moment to view your booking pass.'
-      );
-    }
+    };
+
+    void runPoll(0);
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+      }
+    };
   }, [
     queryRef,
+    confirmedPassDetails,
+    hasAutoVerificationCredential,
     effectiveToken,
     effectiveContact,
     capturedResId,
     capturedPayId,
-    checkoutResult,
-    setCheckoutResult,
+    checkoutResult?.reservation_id,
+    checkoutResult?.payment_id,
+    pollTrigger,
+    clearOneTimeToken,
     setConfirmedPassDetails,
   ]);
 
-  // Auto-verify when returning from hosted checkout with queryRef and valid authorization (token or guest contact)
-  useEffect(() => {
-    if (!queryRef || confirmedPassDetails || !hasAutoVerificationCredential) return;
-    runAuthoritativeLookup();
-  }, [queryRef, confirmedPassDetails, hasAutoVerificationCredential, runAuthoritativeLookup]);
+  const handleRestartPolling = useCallback(() => {
+    setPollTrigger((prev) => prev + 1);
+  }, []);
 
-  // Manual guest recovery verification when returning without existing booking context/token
+  // Manual guest recovery verification when returning without existing booking context/token or after token expiry
   const handleManualContactVerification = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!queryRef || !recoveryContact.trim()) return;
+    const cleanedContact = recoveryContact.trim();
+    if (!queryRef || !cleanedContact) return;
 
     setIsVerifyingContact(true);
     setRefError(null);
@@ -178,7 +294,7 @@ export const ConfirmationPage: React.FC = () => {
       reference_code: queryRef,
       reservation_id: capturedResId || undefined,
       lookup_token: effectiveToken || undefined,
-      customer_phone_or_email: recoveryContact.trim(),
+      customer_phone_or_email: cleanedContact,
     });
 
     setIsVerifyingContact(false);
@@ -187,38 +303,43 @@ export const ConfirmationPage: React.FC = () => {
     const authoritativePass = buildAuthoritativeConfirmation(res);
     if (authoritativePass) {
       setConfirmedPassDetails(authoritativePass);
-      setCapturedToken(null);
-    } else {
-      setRefError(
-        res.error ||
-          'Unable to verify a confirmed payment with the provided contact details. Please check and try again.'
-      );
+      clearOneTimeToken();
+      return;
     }
+
+    if (isExpiredLookupTokenResult(res)) {
+      clearOneTimeToken();
+      setRefError(
+        'Your verification link has expired. Submitting your contact details now without the expired link.'
+      );
+      setActiveRecoveryContact(cleanedContact);
+      return;
+    }
+
+    if (res.status === 'pending' || res.status === 'processing') {
+      setActiveRecoveryContact(cleanedContact);
+      return;
+    }
+
+    setRefError(
+      res.error ||
+        'Unable to verify a confirmed payment with the provided contact details. Please check and try again.'
+    );
   };
 
-  if (isLoadingRef) {
+  if (isVerifyingPayment && !confirmedPassDetails) {
     return (
       <BookingPageLayout
         currentStep={7}
-        title="Checking Your Booking..."
-        subtitle="Confirming the latest status for your court reservation"
+        title="Verifying your payment..."
+        subtitle="Confirming authoritative settlement status for your court reservation"
       >
-        <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4 max-w-md mx-auto shadow-xs">
-          <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
-            <Loader2 className="w-6 h-6 animate-spin" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-base font-bold text-slate-900">Verifying Booking Status</h3>
-            <p className="text-xs text-slate-500">
-              Checking your reservation for reference {queryRef}...
-            </p>
-          </div>
-        </div>
+        <ConfirmationVerifyingCard referenceCode={queryRef} />
       </BookingPageLayout>
     );
   }
 
-  // If returning customer has a reference code but lacks session booking context & token, require contact verification
+  // If returning customer has a reference code but lacks session booking context & token (or token expired), require contact verification
   if (!confirmedPassDetails && queryRef && !hasAutoVerificationCredential) {
     return (
       <BookingPageLayout
@@ -289,7 +410,11 @@ export const ConfirmationPage: React.FC = () => {
   }
 
   if (!confirmedPassDetails) {
-    const canRetryPending = Boolean(queryRef && hasAutoVerificationCredential && (!lastStatus || lastStatus === 'pending' || lastStatus === 'processing'));
+    const canRetryPending = Boolean(
+      queryRef &&
+        hasAutoVerificationCredential &&
+        (!lastStatus || lastStatus === 'pending' || lastStatus === 'processing')
+    );
 
     return (
       <BookingPageLayout
@@ -318,7 +443,7 @@ export const ConfirmationPage: React.FC = () => {
             {canRetryPending && (
               <button
                 type="button"
-                onClick={runAuthoritativeLookup}
+                onClick={handleRestartPolling}
                 className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
               >
                 <RefreshCw className="w-3.5 h-3.5" />

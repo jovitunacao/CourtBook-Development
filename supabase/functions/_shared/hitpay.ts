@@ -81,14 +81,39 @@ export interface HitPayPaymentRequestRecord {
   id: string;
   url: string;
   status: string;
-  amount: string;
-  currency: string;
+  amount: string | number | null;
+  currency: string | null;
   reference_number?: string;
   payment_methods?: string[];
   payments?: Array<Record<string, unknown>>;
   created_at?: string;
   updated_at?: string;
   [key: string]: unknown;
+}
+
+export interface HitPayChargeRecord {
+  id: string;
+  payment_request_id?: string;
+  status?: string;
+  amount?: string | number | null;
+  captured_amount?: string | number | null;
+  currency?: string | null;
+  reference_number?: string;
+  payment_method?: string;
+  created_at?: string;
+  updated_at?: string;
+  [key: string]: unknown;
+}
+
+export interface HitPayPaymentRequestSnapshot {
+  requestId: string;
+  requestStatus: string;
+  url: string;
+  currency: string;
+  amount: number | null;
+  paymentId?: string;
+  paymentStatus?: string;
+  referenceNumber: string;
 }
 
 export interface HitPayRefundRecord {
@@ -209,7 +234,14 @@ export function formatCentavosToHitPayDecimal(amountCentavos: number): string {
 
 export function parseHitPayDecimalAmount(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
-  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : (() => {
+          const cleaned = String(raw).trim().replace(/,/g, '');
+          if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return NaN;
+          return Number(cleaned);
+        })();
   if (!Number.isFinite(num) || num <= 0) return null;
   return Math.round(num * 100) / 100;
 }
@@ -296,6 +328,97 @@ export async function verifyHitPayWebhookSignatureAsync(
   return { isValid: true };
 }
 
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function firstNonEmptyString(...candidates: Array<unknown>): string {
+  for (const val of candidates) {
+    if (typeof val === 'string' || typeof val === 'number') {
+      const trimmed = String(val).trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return '';
+}
+
+function firstValidAmount(...candidates: Array<unknown>): number | undefined {
+  for (const val of candidates) {
+    const parsed = parseHitPayDecimalAmount(val);
+    if (parsed !== null) return parsed;
+  }
+  return undefined;
+}
+
+const HITPAY_PAID_PAYMENT_STATUSES = new Set([
+  'succeeded',
+  'completed',
+  'paid',
+  'captured',
+]);
+
+function pickPreferredEmbeddedPayment(
+  candidates: Array<Record<string, unknown>>,
+  preferredPaymentId?: string
+): Record<string, unknown> | null {
+  if (candidates.length === 0) return null;
+  const cleanPref = (preferredPaymentId || '').trim();
+  if (cleanPref) {
+    const exact = candidates.find((p) => firstNonEmptyString(p.id, p.payment_id) === cleanPref);
+    if (exact) return exact;
+  }
+  const paidMatch = candidates.find((p) =>
+    HITPAY_PAID_PAYMENT_STATUSES.has(firstNonEmptyString(p.status).toLowerCase())
+  );
+  return paidMatch || candidates[0];
+}
+
+export function resolveHitPayPaymentRequestSnapshot(
+  remote: HitPayPaymentRequestRecord,
+  preferredPaymentId?: string
+): HitPayPaymentRequestSnapshot {
+  const rec = remote as Record<string, unknown>;
+  const paymentCandidates = Array.isArray(rec.payments)
+    ? (rec.payments.map(asRecord).filter(Boolean) as Array<Record<string, unknown>>)
+    : [];
+  const nestedPaymentObj = asRecord(rec.payment) || asRecord(rec.charge);
+  if (nestedPaymentObj) {
+    paymentCandidates.push(nestedPaymentObj);
+  }
+
+  const matchedPayment = pickPreferredEmbeddedPayment(paymentCandidates, preferredPaymentId);
+  const paymentId =
+    firstNonEmptyString(matchedPayment?.id, matchedPayment?.payment_id, rec.payment_id) || undefined;
+  const paymentStatus = firstNonEmptyString(matchedPayment?.status).toLowerCase() || undefined;
+
+  const amount =
+    firstValidAmount(
+      rec.amount,
+      rec.captured_amount,
+      matchedPayment?.amount,
+      matchedPayment?.captured_amount
+    ) ?? null;
+
+  const currency = firstNonEmptyString(rec.currency, matchedPayment?.currency).toUpperCase();
+  const referenceNumber = firstNonEmptyString(
+    rec.reference_number,
+    matchedPayment?.reference_number
+  );
+
+  return {
+    requestId: firstNonEmptyString(rec.id),
+    requestStatus: firstNonEmptyString(rec.status).toLowerCase(),
+    url: firstNonEmptyString(rec.url),
+    currency,
+    amount,
+    paymentId,
+    paymentStatus,
+    referenceNumber,
+  };
+}
+
 export function normalizeHitPayWebhook(
   payload: Record<string, unknown>,
   headers?: { eventType?: string; eventObject?: string }
@@ -303,40 +426,30 @@ export function normalizeHitPayWebhook(
   const headerEventType = (headers?.eventType || '').trim().toLowerCase();
   const headerEventObject = (headers?.eventObject || '').trim().toLowerCase();
 
-  let eventType = String(payload.event_type || payload.type || '').trim().toLowerCase();
+  const dataEnvelope = asRecord(payload.data);
+  const envelopeObject = asRecord(dataEnvelope?.object) || dataEnvelope;
+  const paymentRequestObj =
+    asRecord(payload.payment_request) ||
+    asRecord(envelopeObject?.payment_request) ||
+    (headerEventObject === 'payment_request' ? envelopeObject : null);
+  const chargeObj =
+    asRecord(payload.charge) ||
+    asRecord(payload.payment) ||
+    asRecord(envelopeObject?.charge) ||
+    asRecord(envelopeObject?.payment) ||
+    (headerEventObject === 'charge' ? envelopeObject : null);
+
+  let eventType = firstNonEmptyString(
+    payload.event_type,
+    payload.type,
+    dataEnvelope?.event_type,
+    dataEnvelope?.type
+  ).toLowerCase();
   if (!eventType) {
     if (headerEventObject && headerEventType) {
       eventType = `${headerEventObject}.${headerEventType}`;
     } else if (headerEventType) {
       eventType = headerEventType;
-    }
-  }
-
-  const rawId = String(payload.id || '').trim();
-  const rawPaymentRequestId = String(
-    payload.payment_request_id ||
-      (payload.payment_request && typeof payload.payment_request === 'object'
-        ? (payload.payment_request as Record<string, unknown>).id
-        : '') ||
-      ''
-  ).trim();
-
-  // Distinguish payment_request webhook vs charge webhook
-  const isChargeEvent =
-    eventType.startsWith('charge.') ||
-    headerEventObject === 'charge' ||
-    (rawPaymentRequestId.length > 0 && rawId.length > 0 && rawPaymentRequestId !== rawId);
-
-  if (!eventType) {
-    const rawPayloadStatus = String(payload.status || '').trim().toLowerCase();
-    if (rawPayloadStatus === 'completed' || rawPayloadStatus === 'succeeded') {
-      eventType = isChargeEvent ? 'charge.created' : 'payment_request.completed';
-    } else if (rawPayloadStatus === 'refunded' || rawPayloadStatus === 'partially_refunded') {
-      eventType = 'charge.updated';
-    } else if (rawPayloadStatus === 'failed' || rawPayloadStatus === 'canceled' || rawPayloadStatus === 'cancelled') {
-      eventType = isChargeEvent ? 'charge.failed' : 'payment_request.failed';
-    } else {
-      eventType = 'unknown';
     }
   }
 
@@ -347,70 +460,167 @@ export function normalizeHitPayWebhook(
     eventType = 'charge.created';
   }
 
-  const checkoutSessionId = rawPaymentRequestId || (!isChargeEvent ? rawId : '') || undefined;
+  const rawPaymentsSource = Array.isArray(payload.payments)
+    ? payload.payments
+    : Array.isArray(envelopeObject?.payments)
+    ? envelopeObject.payments
+    : Array.isArray(paymentRequestObj?.payments)
+    ? paymentRequestObj.payments
+    : [];
+  const embeddedPayments = rawPaymentsSource
+    .map(asRecord)
+    .filter(Boolean) as Array<Record<string, unknown>>;
+  const preferredPayment = pickPreferredEmbeddedPayment(embeddedPayments);
 
-  const embeddedPayments = Array.isArray(payload.payments) ? payload.payments : [];
-  const firstPayment =
-    embeddedPayments.length > 0 && embeddedPayments[0] && typeof embeddedPayments[0] === 'object'
-      ? (embeddedPayments[0] as Record<string, unknown>)
-      : null;
+  const rawId = firstNonEmptyString(
+    chargeObj?.id,
+    envelopeObject?.id,
+    payload.id,
+    paymentRequestObj?.id
+  );
+  const rawPaymentRequestId = firstNonEmptyString(
+    payload.payment_request_id,
+    envelopeObject?.payment_request_id,
+    chargeObj?.payment_request_id,
+    paymentRequestObj?.id,
+    preferredPayment?.payment_request_id
+  );
+
+  // Distinguish payment_request webhook vs charge webhook
+  const isChargeEvent =
+    eventType.startsWith('charge.') ||
+    headerEventObject === 'charge' ||
+    (chargeObj !== null && !eventType.startsWith('payment_request.')) ||
+    (rawPaymentRequestId.length > 0 && rawId.length > 0 && rawPaymentRequestId !== rawId);
+
+  const inferredStatus = firstNonEmptyString(
+    payload.status,
+    chargeObj?.status,
+    envelopeObject?.status,
+    paymentRequestObj?.status,
+    preferredPayment?.status
+  ).toLowerCase();
+
+  if (!eventType) {
+    if (HITPAY_PAID_PAYMENT_STATUSES.has(inferredStatus)) {
+      eventType = isChargeEvent ? 'charge.created' : 'payment_request.completed';
+    } else if (inferredStatus === 'refunded' || inferredStatus === 'partially_refunded') {
+      eventType = 'charge.updated';
+    } else if (
+      inferredStatus === 'failed' ||
+      inferredStatus === 'canceled' ||
+      inferredStatus === 'cancelled' ||
+      inferredStatus === 'expired'
+    ) {
+      eventType = isChargeEvent ? 'charge.failed' : 'payment_request.failed';
+    } else {
+      eventType = 'unknown';
+    }
+  }
+
+  const checkoutSessionId =
+    rawPaymentRequestId ||
+    (!isChargeEvent ? firstNonEmptyString(paymentRequestObj?.id, envelopeObject?.id, payload.id) : '') ||
+    undefined;
+
+  const explicitPaymentId = firstNonEmptyString(
+    payload.payment_id,
+    payload.charge_id,
+    payload.provider_payment_id,
+    envelopeObject?.payment_id,
+    envelopeObject?.charge_id,
+    envelopeObject?.provider_payment_id,
+    chargeObj?.id,
+    preferredPayment?.id,
+    preferredPayment?.payment_id
+  );
 
   const providerPaymentId =
-    String(
-      payload.payment_id ||
-        payload.provider_payment_id ||
-        (firstPayment ? firstPayment.id : '') ||
-        rawId ||
-        ''
-    ).trim() || undefined;
+    explicitPaymentId ||
+    (isChargeEvent && rawId ? rawId : undefined) ||
+    (rawId && checkoutSessionId && rawId !== checkoutSessionId ? rawId : undefined) ||
+    (!checkoutSessionId && rawId ? rawId : undefined);
 
-  const rawStatus = String(payload.status || '').trim().toLowerCase();
   let status: 'paid' | 'failed' | 'refunded' | 'unknown' = 'unknown';
 
   if (
+    inferredStatus === 'refunded' ||
+    inferredStatus === 'partially_refunded' ||
+    eventType.includes('refund')
+  ) {
+    status = 'refunded';
+  } else if (
+    inferredStatus === 'failed' ||
+    inferredStatus === 'canceled' ||
+    inferredStatus === 'cancelled' ||
+    inferredStatus === 'expired' ||
+    eventType.endsWith('.failed') ||
+    eventType.endsWith('.canceled') ||
+    eventType.endsWith('.cancelled') ||
+    eventType.endsWith('.expired')
+  ) {
+    status = 'failed';
+  } else if (
     eventType === 'payment_request.completed' ||
     eventType === 'charge.created' ||
-    (rawStatus === 'completed' || rawStatus === 'succeeded' || rawStatus === 'paid')
+    HITPAY_PAID_PAYMENT_STATUSES.has(inferredStatus)
   ) {
-    if (rawStatus === 'refunded' || rawStatus === 'partially_refunded') {
-      status = 'refunded';
-    } else if (rawStatus === 'failed' || rawStatus === 'canceled' || rawStatus === 'cancelled') {
-      status = 'failed';
-    } else {
-      status = 'paid';
-    }
-  } else if (rawStatus === 'refunded' || rawStatus === 'partially_refunded' || eventType.includes('refund')) {
-    status = 'refunded';
-  } else if (rawStatus === 'failed' || rawStatus === 'canceled' || rawStatus === 'cancelled' || rawStatus === 'expired') {
-    status = 'failed';
+    status = 'paid';
   }
 
-  const capturedAmount = parseHitPayDecimalAmount(payload.amount) ?? undefined;
-  const currencyRaw = String(payload.currency || '').trim().toUpperCase();
-  const currency = currencyRaw || undefined;
-  const referenceNumber = String(payload.reference_number || '').trim() || undefined;
+  const capturedAmount = firstValidAmount(
+    payload.captured_amount,
+    payload.amount,
+    chargeObj?.captured_amount,
+    chargeObj?.amount,
+    envelopeObject?.captured_amount,
+    envelopeObject?.amount,
+    preferredPayment?.amount,
+    paymentRequestObj?.amount
+  );
 
-  const refundObj =
-    payload.refund && typeof payload.refund === 'object'
-      ? (payload.refund as Record<string, unknown>)
-      : null;
+  const currency =
+    firstNonEmptyString(
+      payload.currency,
+      chargeObj?.currency,
+      envelopeObject?.currency,
+      preferredPayment?.currency,
+      paymentRequestObj?.currency
+    ).toUpperCase() || undefined;
+
+  const referenceNumber =
+    firstNonEmptyString(
+      payload.reference_number,
+      paymentRequestObj?.reference_number,
+      envelopeObject?.reference_number,
+      chargeObj?.reference_number,
+      preferredPayment?.reference_number
+    ) || undefined;
+
+  const refundObj = asRecord(payload.refund) || asRecord(envelopeObject?.refund);
   const refundId =
-    String(
-      payload.refund_id ||
-        payload.provider_refund_id ||
-        (refundObj ? refundObj.id : '') ||
-        ''
-    ).trim() || undefined;
+    firstNonEmptyString(
+      payload.refund_id,
+      payload.provider_refund_id,
+      envelopeObject?.refund_id,
+      refundObj?.id
+    ) || undefined;
 
   const eventTimestamp =
-    String(payload.updated_at || payload.created_at || '').trim() || new Date().toISOString();
+    firstNonEmptyString(
+      payload.updated_at,
+      payload.created_at,
+      envelopeObject?.updated_at,
+      envelopeObject?.created_at
+    ) || new Date().toISOString();
 
+  const explicitEventId = firstNonEmptyString(payload.event_id, dataEnvelope?.event_id);
   const providerEventId =
-    String(payload.event_id || '').trim() ||
+    explicitEventId ||
     (status === 'refunded' && refundId
       ? `hp_ref_${refundId}_${eventType}`
-      : isChargeEvent && rawId
-      ? `hp_chg_${rawId}_${eventType}`
+      : isChargeEvent && (providerPaymentId || rawId)
+      ? `hp_chg_${providerPaymentId || rawId}_${eventType}`
       : checkoutSessionId
       ? `hp_pr_${checkoutSessionId}_${eventType}`
       : `hp_evt_${Date.now()}`);
@@ -481,8 +691,12 @@ export async function getHitPayPaymentRequestStatus(
       fetchFn
     );
 
-    const json = (await res.json().catch(() => null)) as HitPayPaymentRequestRecord | null;
-    if (!res.ok || !json || typeof json !== 'object') {
+    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const unwrapped =
+      json && typeof json === 'object' && !('id' in json) && asRecord(json.data)
+        ? (asRecord(json.data) as unknown as HitPayPaymentRequestRecord)
+        : (json as unknown as HitPayPaymentRequestRecord | null);
+    if (!res.ok || !unwrapped || typeof unwrapped !== 'object') {
       return {
         ok: false,
         statusCode: res.status,
@@ -490,9 +704,61 @@ export async function getHitPayPaymentRequestStatus(
       };
     }
 
-    return { ok: true, statusCode: res.status, data: json };
+    return { ok: true, statusCode: res.status, data: unwrapped };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'HitPay status request failed';
+    return { ok: false, statusCode: 503, error: msg };
+  }
+}
+
+export async function getHitPayChargeStatus(
+  chargeId: string,
+  config: HitPaySandboxConfig,
+  fetchFn: HitPayFetchLike = globalThis.fetch
+): Promise<{ ok: boolean; statusCode: number; data?: HitPayChargeRecord; error?: string }> {
+  const cleanId = (chargeId || '').trim();
+  if (!cleanId) {
+    return { ok: false, statusCode: 400, error: 'Missing HitPay charge ID.' };
+  }
+  if (!isHitPaySandboxConfigured(config)) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error:
+        'provider_not_configured: HitPay sandbox API key and webhook signing secret are required.',
+    };
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      `${config.baseUrl}/v1/charges/${encodeURIComponent(cleanId)}`,
+      {
+        method: 'GET',
+        headers: {
+          'X-BUSINESS-API-KEY': config.apiKey,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      },
+      config.timeoutMs,
+      fetchFn
+    );
+
+    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const unwrapped =
+      json && typeof json === 'object' && !('id' in json) && asRecord(json.data)
+        ? (asRecord(json.data) as unknown as HitPayChargeRecord)
+        : (json as unknown as HitPayChargeRecord | null);
+    if (!res.ok || !unwrapped || typeof unwrapped !== 'object') {
+      return {
+        ok: false,
+        statusCode: res.status,
+        error: `HitPay charge lookup failed with status ${res.status}.`,
+      };
+    }
+
+    return { ok: true, statusCode: res.status, data: unwrapped };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'HitPay charge lookup failed';
     return { ok: false, statusCode: 503, error: msg };
   }
 }

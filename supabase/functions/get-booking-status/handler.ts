@@ -57,7 +57,7 @@ export interface GetBookingStatusDeps {
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REF_CODE_REGEX = /^CB-[A-Z0-9-]{6,30}$/i;
+const REF_CODE_REGEX = /^CB-[A-Z0-9-]{5,30}$/i;
 const IPV4_REGEX = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const IPV6_REGEX = /^[0-9a-f:]{2,45}$/i;
 const VALID_CAPTURE_EVENT_TYPES = new Set([
@@ -319,7 +319,10 @@ export async function handleGetBookingStatusRequest(
       const tokenCheck = await verifyGuestLookupToken(lookupToken, referenceCode, deps.lookupSecret);
       if (!tokenCheck.valid || !tokenCheck.reservationId || !UUID_REGEX.test(tokenCheck.reservationId)) {
         return jsonResponse(
-          { error: 'Booking lookup token is invalid or expired. Please verify using your booking contact.' },
+          {
+            code: 'invalid_or_expired_lookup_token',
+            error: 'Booking lookup token is invalid or expired. Please verify using your booking contact.',
+          },
           403
         );
       }

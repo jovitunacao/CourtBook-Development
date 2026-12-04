@@ -1762,6 +1762,67 @@ let passed = 0;
   console.log('✓ Test 34: Confirmation itemized breakdown, error edit-details recovery & rental selector passed');
 }
 
+// ==============================================================================
+// Test 35: ConfirmationPage Auto-Polling Backoff, Verifying UI & Expired Token Helper
+// ==============================================================================
+{
+  const {
+    CONFIRMATION_POLL_DELAYS_MS,
+    CONFIRMATION_POLL_TIMEOUT_MS,
+    ConfirmationVerifyingCard,
+    getNextConfirmationPollDelayMs,
+    isExpiredLookupTokenResult,
+  } = await import('../../src/pages/book/ConfirmationPage');
+
+  assert.equal(CONFIRMATION_POLL_TIMEOUT_MS, 120_000, 'Polling timeout must be 120 seconds');
+  assert.equal(CONFIRMATION_POLL_DELAYS_MS[0], 3_000, 'Initial polling interval must start at ~3s');
+
+  // Verify bounded backoff schedule stays within 120s timeout and respects < 12 polls inside first 60s
+  let elapsed = 0;
+  let attempt = 0;
+  let pollsInFirstMinute = 1; // t=0 initial poll
+  while (true) {
+    const delay = getNextConfirmationPollDelayMs(attempt, elapsed);
+    if (delay === null) break;
+    elapsed += delay;
+    if (elapsed <= 60_000) pollsInFirstMinute++;
+    attempt++;
+  }
+  assert.equal(elapsed, 120_000, 'Bounded polling must run up to the full 120s budget');
+  assert.ok(pollsInFirstMinute < 12, `Polls in first 60s (${pollsInFirstMinute}) must stay under 12/60s server limit`);
+  assert.equal(getNextConfirmationPollDelayMs(attempt, 120_000), null, 'Polling must stop at 120s timeout');
+
+  // Verify "Verifying your payment..." loading card UI
+  const verifyingHtml = renderToStaticMarkup(
+    React.createElement(ConfirmationVerifyingCard, { referenceCode: 'CB-31584' })
+  );
+  assert.ok(verifyingHtml.includes('Verifying your payment...'), 'Must display "Verifying your payment..." loading text');
+  assert.ok(verifyingHtml.includes('CB-31584'), 'Must display booking reference code while verifying');
+  assert.ok(verifyingHtml.includes('animate-spin'), 'Must render animated loading spinner');
+
+  // Verify expired token detector helper
+  assert.equal(
+    isExpiredLookupTokenResult({
+      verified: false,
+      status: 'failed',
+      code: 'invalid_or_expired_lookup_token',
+      error: 'Booking lookup token is invalid or expired.',
+    }),
+    true
+  );
+  assert.equal(
+    isExpiredLookupTokenResult({
+      verified: false,
+      status: 'pending',
+      error: 'Waiting for webhook',
+    }),
+    false
+  );
+
+  passed++;
+  console.log('✓ Test 35: ConfirmationPage bounded polling schedule, loading UI & expired token recovery verified');
+}
+
 console.log(`\n======================================================`);
 console.log(`ALL ${passed} CUSTOMER BOOKING UNIT TESTS PASSED!`);
 console.log(`======================================================`);

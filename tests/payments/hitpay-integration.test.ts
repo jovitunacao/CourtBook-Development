@@ -1851,6 +1851,428 @@ let passed = 0;
   console.log('✓ Suite 5: get-booking-status, PaymentCheckoutBridge & frontend demo isolation passed');
 }
 
+// ==============================================================================
+// Suite 6: Post-Payment Confirmation Flow Regressions (Payload Variations & Delays)
+// ==============================================================================
+{
+  // 6A: Comma-formatted decimal parsing ("1,050.00")
+  assert.equal(parseHitPayDecimalAmount('1,050.00'), 1050);
+  assert.equal(parseHitPayDecimalAmount('12,500.50'), 12500.5);
+  assert.equal(parseHitPayDecimalAmount('abc'), null);
+
+  const inboxStore = new Map<string, any>();
+  const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+  let seq = 1;
+
+  const reservationsMap = new Map<string, any>([
+    ['res-31584', { id: 'res-31584', reference_code: 'CB-31584', status: 'pending' }],
+    ['res-45032', { id: 'res-45032', reference_code: 'CB-45032', status: 'pending' }],
+    ['res-56517', { id: 'res-56517', reference_code: 'CB-56517', status: 'pending' }],
+  ]);
+
+  const paymentsMap = new Map<string, any>([
+    [
+      'req_31584',
+      {
+        id: 'pay-31584',
+        reservation_id: 'res-31584',
+        provider_name: 'hitpay',
+        checkout_session_id: 'req_31584',
+        provider_payment_id: null,
+        status: 'pending',
+        captured_amount: 0,
+      },
+    ],
+    [
+      'req_45032',
+      {
+        id: 'pay-45032',
+        reservation_id: 'res-45032',
+        provider_name: 'hitpay',
+        checkout_session_id: 'req_45032',
+        provider_payment_id: null,
+        status: 'pending',
+        captured_amount: 0,
+      },
+    ],
+    [
+      'req_56517',
+      {
+        id: 'pay-56517',
+        reservation_id: 'res-56517',
+        provider_name: 'hitpay',
+        checkout_session_id: 'req_56517',
+        provider_payment_id: null,
+        status: 'pending',
+        captured_amount: 0,
+      },
+    ],
+  ]);
+
+  const mockAdmin = {
+    from: (table: string) => {
+      if (table === 'provider_webhook_events') {
+        return {
+          insert: (row: any) => ({
+            select: () => ({
+              single: async () => {
+                const key = `${row.provider_name}:${row.provider_event_id}`;
+                if (inboxStore.has(key)) {
+                  return { data: null, error: { code: '23505', message: 'duplicate' } };
+                }
+                const id = `wh-s6-${seq++}`;
+                inboxStore.set(key, {
+                  id,
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                  ...row,
+                });
+                return { data: { id }, error: null };
+              },
+            }),
+          }),
+          select: () => {
+            const filters: Record<string, unknown> = {};
+            const chain: any = {
+              eq: (col: string, val: unknown) => {
+                filters[col] = val;
+                return chain;
+              },
+              single: async () => {
+                for (const r of inboxStore.values()) {
+                  if (
+                    (!filters.provider_name || r.provider_name === filters.provider_name) &&
+                    (!filters.provider_event_id || r.provider_event_id === filters.provider_event_id)
+                  ) {
+                    return { data: r, error: null };
+                  }
+                }
+                return { data: null, error: { message: 'Not found' } };
+              },
+            };
+            return chain;
+          },
+          update: (patch: any) => {
+            const filters: Record<string, unknown> = {};
+            const exec = () => {
+              for (const r of inboxStore.values()) {
+                if (
+                  (!filters.id || r.id === filters.id) &&
+                  (!filters.processing_state || r.processing_state === filters.processing_state)
+                ) {
+                  Object.assign(r, patch);
+                  return { data: r, error: null };
+                }
+              }
+              return { data: null, error: { message: 'Not found' } };
+            };
+            const chain: any = {
+              eq: (col: string, val: unknown) => {
+                filters[col] = val;
+                return chain;
+              },
+              select: () => ({ single: async () => exec() }),
+              then: (resolve: any) => resolve(exec()),
+            };
+            return chain;
+          },
+        };
+      }
+      if (table === 'payments') {
+        return {
+          select: () => {
+            const filters: Record<string, unknown> = {};
+            const chain: any = {
+              eq: (col: string, val: unknown) => {
+                filters[col] = val;
+                return chain;
+              },
+              maybeSingle: async () => {
+                const p = paymentsMap.get(String(filters.checkout_session_id || ''));
+                return { data: p ? { ...p } : null, error: null };
+              },
+            };
+            return chain;
+          },
+        };
+      }
+      if (table === 'reservations') {
+        return {
+          select: () => {
+            const filters: Record<string, unknown> = {};
+            const chain: any = {
+              eq: (col: string, val: unknown) => {
+                filters[col] = val;
+                return chain;
+              },
+              maybeSingle: async () => {
+                const r = reservationsMap.get(String(filters.id || ''));
+                return { data: r ? { ...r } : null, error: null };
+              },
+            };
+            return chain;
+          },
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    },
+    rpc: async (fn: string, params: Record<string, unknown> = {}) => {
+      rpcCalls.push({ fn, params });
+      if (fn === 'process_verified_payment_event') {
+        const pay = paymentsMap.get(String(params.p_checkout_session_id || ''));
+        if (pay) {
+          pay.status = 'captured';
+          pay.captured_amount = Number(params.p_captured_amount);
+          pay.provider_payment_id = String(params.p_provider_payment_id);
+        }
+        for (const r of inboxStore.values()) {
+          if (r.id === params.p_webhook_event_id) {
+            r.processing_state = 'processed';
+          }
+        }
+        return { data: { success: true, outcome: 'confirmed_and_settled' }, error: null };
+      }
+      return { data: null, error: null };
+    },
+  };
+
+  const env = {
+    HITPAY_ENV: 'sandbox',
+    HITPAY_SANDBOX_API_KEY: TEST_API_KEY,
+    HITPAY_SANDBOX_WEBHOOK_SALT: TEST_SALT,
+  };
+
+  // 6B: payment_request.completed without top-level payment_id or amount (thin payload resolved via HitPay API)
+  const thinPrBody = JSON.stringify({
+    event_type: 'payment_request.completed',
+    data: {
+      id: 'req_31584',
+      status: 'completed',
+      reference_number: 'CB-31584',
+    },
+  });
+  const thinPrRes = await handleHitPayWebhookRequest(
+    new Request('https://lockacourt.com/functions/v1/hitpay-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Hitpay-Signature': signHitPayBody(thinPrBody),
+        'Hitpay-Event-Type': 'completed',
+        'Hitpay-Event-Object': 'payment_request',
+      },
+      body: thinPrBody,
+    }),
+    {
+      supabaseAdmin: mockAdmin,
+      env,
+      retryDelaysMs: [0, 0],
+      fetchFn: async (url) => {
+        assert.equal(String(url), 'https://api.sandbox.hit-pay.com/v1/payment-requests/req_31584');
+        return new Response(
+          JSON.stringify({
+            id: 'req_31584',
+            url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_31584',
+            status: 'completed',
+            amount: '1,050.00',
+            currency: 'PHP',
+            reference_number: 'CB-31584',
+            payments: [{ id: 'chg_resolved_31584', status: 'succeeded', amount: '1050.00', currency: 'PHP' }],
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(thinPrRes.status, 200, 'Thin payment_request.completed must resolve payment_id & amount via HitPay API');
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].params.p_provider_payment_id, 'chg_resolved_31584');
+  assert.equal(rpcCalls[0].params.p_captured_amount, 1050);
+
+  // 6C: charge.created where GET /v1/payment-requests/{id} returns amount: null -> resolved via /v1/charges/{id}
+  const chargeBody = JSON.stringify({
+    id: 'chg_45032',
+    payment_request_id: 'req_45032',
+    status: 'succeeded',
+    amount: '1,050.00',
+    currency: 'PHP',
+    reference_number: 'CB-45032',
+  });
+  let chargeFallbackCalled = false;
+  const chargeRes = await handleHitPayWebhookRequest(
+    new Request('https://lockacourt.com/functions/v1/hitpay-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Hitpay-Signature': signHitPayBody(chargeBody),
+        'Hitpay-Event-Type': 'created',
+        'Hitpay-Event-Object': 'charge',
+      },
+      body: chargeBody,
+    }),
+    {
+      supabaseAdmin: mockAdmin,
+      env,
+      retryDelaysMs: [0, 0],
+      fetchFn: async (url) => {
+        const u = String(url);
+        if (u.endsWith('/v1/payment-requests/req_45032')) {
+          return new Response(
+            JSON.stringify({
+              id: 'req_45032',
+              url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_45032',
+              status: 'completed',
+              amount: null,
+              currency: 'PHP',
+              reference_number: 'CB-45032',
+              payments: [],
+            }),
+            { status: 200 }
+          );
+        }
+        if (u.endsWith('/v1/charges/chg_45032')) {
+          chargeFallbackCalled = true;
+          return new Response(
+            JSON.stringify({
+              id: 'chg_45032',
+              payment_request_id: 'req_45032',
+              status: 'succeeded',
+              amount: '1050.00',
+              currency: 'PHP',
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      },
+    }
+  );
+  assert.equal(chargeRes.status, 200, 'charge.created with root amount:null must resolve via /v1/charges/{id}');
+  assert.equal(chargeFallbackCalled, true);
+  assert.equal(rpcCalls.length, 2);
+  assert.equal(rpcCalls[1].params.p_captured_amount, 1050);
+
+  // 6D: Delayed HitPay API propagation (GET initially returns pending -> bounded retry succeeds)
+  const delayedBody = JSON.stringify({
+    id: 'chg_56517',
+    payment_request_id: 'req_56517',
+    status: 'succeeded',
+    amount: '1050.00',
+    currency: 'PHP',
+    reference_number: 'CB-56517',
+  });
+  let delayedAttempts = 0;
+  const delayedRes = await handleHitPayWebhookRequest(
+    new Request('https://lockacourt.com/functions/v1/hitpay-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Hitpay-Signature': signHitPayBody(delayedBody),
+        'Hitpay-Event-Type': 'created',
+        'Hitpay-Event-Object': 'charge',
+      },
+      body: delayedBody,
+    }),
+    {
+      supabaseAdmin: mockAdmin,
+      env,
+      retryDelaysMs: [0, 0],
+      fetchFn: async () => {
+        delayedAttempts++;
+        if (delayedAttempts < 3) {
+          return new Response(
+            JSON.stringify({
+              id: 'req_56517',
+              url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_56517',
+              status: delayedAttempts === 1 ? 'pending' : 'completed',
+              amount: delayedAttempts === 1 ? null : '1050.00',
+              currency: 'PHP',
+              reference_number: 'CB-56517',
+            }),
+            { status: delayedAttempts === 2 ? 503 : 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'req_56517',
+            url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_56517',
+            status: 'completed',
+            amount: '1050.00',
+            currency: 'PHP',
+            reference_number: 'CB-56517',
+            payments: [{ id: 'chg_56517', status: 'succeeded', amount: '1050.00', currency: 'PHP' }],
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(delayedRes.status, 200, 'Delayed HitPay API propagation must succeed after bounded retry');
+  assert.equal(delayedAttempts, 3);
+  assert.equal(rpcCalls.length, 3);
+
+  // 6E: Duplicate replay of chg_56517 returns already_processed with 0 new RPCs
+  const dupDelayedRes = await handleHitPayWebhookRequest(
+    new Request('https://lockacourt.com/functions/v1/hitpay-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Hitpay-Signature': signHitPayBody(delayedBody),
+        'Hitpay-Event-Type': 'created',
+        'Hitpay-Event-Object': 'charge',
+      },
+      body: delayedBody,
+    }),
+    { supabaseAdmin: mockAdmin, env, retryDelaysMs: [0, 0] }
+  );
+  assert.equal(dupDelayedRes.status, 200);
+  assert.equal((await dupDelayedRes.json()).status, 'already_processed');
+  assert.equal(rpcCalls.length, 3);
+
+  // 6F: Amount mismatch between webhook (1050) and authoritative HitPay API (900) still rejected (400)
+  const mismatchBody = JSON.stringify({
+    id: 'chg_mismatch_amt',
+    payment_request_id: 'req_31584',
+    status: 'succeeded',
+    amount: '1050.00',
+    currency: 'PHP',
+    reference_number: 'CB-31584',
+  });
+  const mismatchRes = await handleHitPayWebhookRequest(
+    new Request('https://lockacourt.com/functions/v1/hitpay-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Hitpay-Signature': signHitPayBody(mismatchBody),
+        'Hitpay-Event-Type': 'created',
+        'Hitpay-Event-Object': 'charge',
+      },
+      body: mismatchBody,
+    }),
+    {
+      supabaseAdmin: mockAdmin,
+      env,
+      retryDelaysMs: [0, 0],
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            id: 'req_31584',
+            url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_31584',
+            status: 'completed',
+            amount: '900.00',
+            currency: 'PHP',
+            reference_number: 'CB-31584',
+          }),
+          { status: 200 }
+        ),
+    }
+  );
+  assert.equal(mismatchRes.status, 400);
+  assert.equal(rpcCalls.length, 3, 'Amount mismatch must never invoke settlement RPC');
+
+  passed++;
+  console.log('✓ Suite 6: Post-payment payload variations, charge fallback, delayed retries & mismatch guards passed');
+}
+
 console.log('======================================================');
 console.log(`ALL ${passed} HITPAY STAGE 2 SANDBOX SUITES PASSED!`);
 console.log('======================================================');

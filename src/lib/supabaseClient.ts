@@ -1494,6 +1494,7 @@ export interface VerifyBookingPaymentStatusResult {
   confirmed_at?: string;
   settlement_verified?: boolean;
   has_capture_evidence?: boolean;
+  code?: string;
   error?: string;
 }
 
@@ -1617,6 +1618,7 @@ export async function verifyPublicBookingPaymentStatus(input: {
         return {
           verified: false,
           status: 'failed',
+          code: typeof json.code === 'string' ? json.code : undefined,
           error: json.error,
         };
       }
@@ -1625,6 +1627,7 @@ export async function verifyPublicBookingPaymentStatus(input: {
         return {
           verified: false,
           status: 'failed',
+          code: typeof json?.code === 'string' ? json.code : undefined,
           error: json?.error || 'Access denied. Booking lookup verification failed.',
         };
       } else if (res.status === 404) {
@@ -1637,6 +1640,7 @@ export async function verifyPublicBookingPaymentStatus(input: {
         return {
           verified: false,
           status: 'pending',
+          code: 'rate_limited',
           error: 'Rate limit exceeded. Please wait a moment before checking status again.',
         };
       } else if (res.status === 503) {
@@ -1644,6 +1648,7 @@ export async function verifyPublicBookingPaymentStatus(input: {
         return {
           verified: false,
           status: 'pending',
+          code: typeof json?.code === 'string' ? json.code : undefined,
           error: json?.error || 'Booking verification is temporarily unavailable. Please try again shortly.',
         };
       } else if (res.status === 400) {
@@ -1651,6 +1656,7 @@ export async function verifyPublicBookingPaymentStatus(input: {
         return {
           verified: false,
           status: 'failed',
+          code: typeof json?.code === 'string' ? json.code : undefined,
           error: json?.error || 'Invalid booking lookup request parameters.',
         };
       }

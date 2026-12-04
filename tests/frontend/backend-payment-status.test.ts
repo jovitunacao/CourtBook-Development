@@ -836,6 +836,73 @@ const VALID_TOKEN = await mintGuestLookupToken({
   console.log('✓ Test 11: Confirmed rental breakdown (court_total, rental_total, rental_items) verified');
 }
 
+// ==============================================================================
+// Test 12: 5-Char CB-XXXXX Reference Codes & Expired Token Error Code
+// ==============================================================================
+{
+  for (const ref5 of ['CB-31584', 'CB-45032', 'CB-56517']) {
+    const db5 = buildValidDb();
+    db5.reservations[0].reference_code = ref5;
+    const token5 = await mintGuestLookupToken({
+      reservationId: RES_ID,
+      referenceCode: ref5,
+      secret: TEST_SECRET,
+    });
+    const res5 = await handleGetBookingStatusRequest(
+      makeRequest({ reference_code: ref5, lookup_token: token5 }),
+      { supabaseAdmin: createMockSupabaseAdmin(db5), lookupSecret: TEST_SECRET, remoteAddr: '203.0.113.91' }
+    );
+    assert.equal(res5.status, 200, `5-char booking ref ${ref5} must be accepted`);
+    const json5 = await res5.json();
+    assert.equal(json5.verified, true);
+    assert.equal(json5.reference_code, ref5);
+  }
+
+  // 4-char code after CB- must still fail validation with 400
+  const dbShort = buildValidDb();
+  const res4 = await handleGetBookingStatusRequest(
+    makeRequest({ reference_code: 'CB-1234', contact: '09171234567' }),
+    { supabaseAdmin: createMockSupabaseAdmin(dbShort), lookupSecret: TEST_SECRET, remoteAddr: '203.0.113.92' }
+  );
+  assert.equal(res4.status, 400);
+
+  // Expired lookup token must expose code 'invalid_or_expired_lookup_token' across handler and frontend client helper
+  const dbExpTok = buildValidDb();
+  const adminExp = createMockSupabaseAdmin(dbExpTok);
+  const expiredTok = await mintGuestLookupToken({
+    reservationId: RES_ID,
+    referenceCode: 'CB-31584',
+    secret: TEST_SECRET,
+    ttlSeconds: -30,
+  });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url: any, opts: any) => {
+    const req = new Request(String(url), {
+      method: opts?.method || 'POST',
+      headers: opts?.headers || { 'Content-Type': 'application/json' },
+      body: opts?.body,
+    });
+    return handleGetBookingStatusRequest(req, {
+      supabaseAdmin: adminExp,
+      lookupSecret: TEST_SECRET,
+      remoteAddr: '203.0.113.93',
+    });
+  };
+  try {
+    const clientExpRes = await verifyPublicBookingPaymentStatus({
+      reference_code: 'CB-31584',
+      lookup_token: expiredTok,
+    });
+    assert.equal(clientExpRes.verified, false);
+    assert.equal(clientExpRes.code, 'invalid_or_expired_lookup_token');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  passed++;
+  console.log('✓ Test 12: 5-char CB-XXXXX references and expired lookup_token code propagation verified');
+}
+
 console.log('======================================================');
 console.log(`ALL ${passed} AUTHORITATIVE PAYMENT STATUS SECURITY TESTS PASSED!`);
 console.log('======================================================');
