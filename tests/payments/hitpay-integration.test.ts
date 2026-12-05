@@ -1868,6 +1868,7 @@ let passed = 0;
     ['res-31584', { id: 'res-31584', reference_code: 'CB-31584', status: 'pending' }],
     ['res-45032', { id: 'res-45032', reference_code: 'CB-45032', status: 'pending' }],
     ['res-56517', { id: 'res-56517', reference_code: 'CB-56517', status: 'pending' }],
+    ['res-81883', { id: 'res-81883', reference_code: 'CB-81883', status: 'pending' }],
   ]);
 
   const paymentsMap = new Map<string, any>([
@@ -1902,6 +1903,18 @@ let passed = 0;
         reservation_id: 'res-56517',
         provider_name: 'hitpay',
         checkout_session_id: 'req_56517',
+        provider_payment_id: null,
+        status: 'pending',
+        captured_amount: 0,
+      },
+    ],
+    [
+      'req_81883',
+      {
+        id: 'pay-81883',
+        reservation_id: 'res-81883',
+        provider_name: 'hitpay',
+        checkout_session_id: 'req_81883',
         provider_payment_id: null,
         status: 'pending',
         captured_amount: 0,
@@ -2268,6 +2281,75 @@ let passed = 0;
   );
   assert.equal(mismatchRes.status, 400);
   assert.equal(rpcCalls.length, 3, 'Amount mismatch must never invoke settlement RPC');
+
+  // 6G: payload.event + empty-string fields + target_type:'payment_request' + { charge: ... } API wrapper
+  const wrappedChargeBody = JSON.stringify({
+    event: 'charge.created',
+    id: 'chg_81883',
+    payment_request_id: '',
+    amount: '',
+    currency: '',
+    status: 'succeeded',
+    reference_number: 'CB-81883',
+  });
+  let wrappedChargeApiHit = false;
+  const wrappedChargeRes = await handleHitPayWebhookRequest(
+    new Request('https://lockacourt.com/functions/v1/hitpay-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Hitpay-Signature': signHitPayBody(wrappedChargeBody),
+      },
+      body: wrappedChargeBody,
+    }),
+    {
+      supabaseAdmin: mockAdmin,
+      env,
+      retryDelaysMs: [0, 0],
+      fetchFn: async (url) => {
+        const u = String(url);
+        if (u.endsWith('/v1/charges/chg_81883')) {
+          wrappedChargeApiHit = true;
+          return new Response(
+            JSON.stringify({
+              charge: {
+                id: 'chg_81883',
+                payment_request_id: null,
+                target_type: 'payment_request',
+                target_id: 'req_81883',
+                status: 'succeeded',
+                amount: '1050.00',
+                currency: 'PHP',
+                reference_number: 'CB-81883',
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (u.endsWith('/v1/payment-requests/req_81883')) {
+          return new Response(
+            JSON.stringify({
+              id: 'req_81883',
+              url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@lockacourt/req_81883',
+              status: 'completed',
+              amount: '1050.00',
+              currency: 'PHP',
+              reference_number: 'CB-81883',
+              payments: [{ id: 'chg_81883', status: 'succeeded', amount: '1050.00', currency: 'PHP' }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      },
+    }
+  );
+  assert.equal(wrappedChargeRes.status, 200, 'Wrapped charge response with target_type/target_id and payload.event must settle');
+  assert.equal(wrappedChargeApiHit, true);
+  assert.equal(rpcCalls.length, 4);
+  assert.equal(rpcCalls[3].params.p_checkout_session_id, 'req_81883');
+  assert.equal(rpcCalls[3].params.p_provider_payment_id, 'chg_81883');
+  assert.equal(rpcCalls[3].params.p_captured_amount, 1050);
 
   passed++;
   console.log('✓ Suite 6: Post-payment payload variations, charge fallback, delayed retries & mismatch guards passed');

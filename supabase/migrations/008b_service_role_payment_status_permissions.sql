@@ -279,40 +279,41 @@ BEGIN
             END IF;
         END LOOP;
 
-        v_trusted_session_id := NULLIF(trim(COALESCE(
-            v_webhook.payload->>'payment_request_id',
-            v_hp_root->>'payment_request_id',
-            v_hp_pay->>'payment_request_id',
-            v_hp_req->>'id',
-            v_hp_embedded_pay->>'payment_request_id',
+        v_trusted_session_id := COALESCE(
+            NULLIF(trim(COALESCE(v_webhook.payload->>'payment_request_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'payment_request_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_pay->>'payment_request_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_req->>'id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_embedded_pay->>'payment_request_id', '')), ''),
             CASE
                 WHEN v_webhook.event_type = 'payment_request.completed'
-                THEN COALESCE(v_hp_root->>'id', v_webhook.payload->>'id')
+                THEN COALESCE(
+                    NULLIF(trim(COALESCE(v_hp_root->>'id', '')), ''),
+                    NULLIF(trim(COALESCE(v_webhook.payload->>'id', '')), '')
+                )
                 ELSE NULL
             END,
-            v_webhook.payload->>'checkout_session_id',
-            v_hp_root->>'checkout_session_id',
-            ''
-        )), '');
+            NULLIF(trim(COALESCE(v_webhook.payload->>'checkout_session_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'checkout_session_id', '')), '')
+        );
 
-        v_trusted_payment_id := NULLIF(trim(COALESCE(
-            v_webhook.payload->>'payment_id',
-            v_webhook.payload->>'charge_id',
-            v_webhook.payload->>'provider_payment_id',
-            v_hp_root->>'payment_id',
-            v_hp_root->>'charge_id',
-            v_hp_root->>'provider_payment_id',
-            v_hp_pay->>'id',
-            v_hp_pay->>'payment_id',
-            v_hp_embedded_pay->>'id',
-            v_hp_embedded_pay->>'payment_id',
+        v_trusted_payment_id := COALESCE(
+            NULLIF(trim(COALESCE(v_webhook.payload->>'payment_id', '')), ''),
+            NULLIF(trim(COALESCE(v_webhook.payload->>'charge_id', '')), ''),
+            NULLIF(trim(COALESCE(v_webhook.payload->>'provider_payment_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'payment_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'charge_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'provider_payment_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_pay->>'id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_pay->>'payment_id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_embedded_pay->>'id', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_embedded_pay->>'payment_id', '')), ''),
             CASE
-                WHEN COALESCE(v_hp_root->>'id', v_webhook.payload->>'id', '') IS DISTINCT FROM v_trusted_session_id
-                THEN COALESCE(v_hp_root->>'id', v_webhook.payload->>'id')
+                WHEN COALESCE(NULLIF(trim(COALESCE(v_hp_root->>'id', '')), ''), NULLIF(trim(COALESCE(v_webhook.payload->>'id', '')), ''), '') IS DISTINCT FROM COALESCE(v_trusted_session_id, '')
+                THEN COALESCE(NULLIF(trim(COALESCE(v_hp_root->>'id', '')), ''), NULLIF(trim(COALESCE(v_webhook.payload->>'id', '')), ''))
                 ELSE NULL
-            END,
-            ''
-        )), '');
+            END
+        );
 
         -- When a payment_request.completed webhook omits separate payment_id/payments[] and
         -- hitpay-webhook independently resolved the payment identity from GET /v1/payment-requests/{id},
@@ -325,20 +326,22 @@ BEGIN
         END IF;
 
         IF v_trusted_payment_id IS NULL THEN
-            v_trusted_payment_id := NULLIF(trim(COALESCE(v_hp_root->>'id', v_webhook.payload->>'id', '')), '');
+            v_trusted_payment_id := COALESCE(
+                NULLIF(trim(COALESCE(v_hp_root->>'id', '')), ''),
+                NULLIF(trim(COALESCE(v_webhook.payload->>'id', '')), '')
+            );
         END IF;
 
-        v_hp_amount_text := NULLIF(trim(replace(COALESCE(
-            v_webhook.payload->>'captured_amount',
-            v_webhook.payload->>'amount',
-            v_hp_pay->>'captured_amount',
-            v_hp_pay->>'amount',
-            v_hp_root->>'captured_amount',
-            v_hp_root->>'amount',
-            v_hp_embedded_pay->>'amount',
-            v_hp_req->>'amount',
-            ''
-        ), ',', '')), '');
+        v_hp_amount_text := COALESCE(
+            NULLIF(trim(replace(COALESCE(v_webhook.payload->>'captured_amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_webhook.payload->>'amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_hp_pay->>'captured_amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_hp_pay->>'amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_hp_root->>'captured_amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_hp_root->>'amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_hp_embedded_pay->>'amount', ''), ',', '')), ''),
+            NULLIF(trim(replace(COALESCE(v_hp_req->>'amount', ''), ',', '')), '')
+        );
 
         IF v_hp_amount_text IS NOT NULL THEN
             v_trusted_amount := ROUND(v_hp_amount_text::NUMERIC, 2);
@@ -350,39 +353,36 @@ BEGIN
             END IF;
         END IF;
 
-        v_trusted_currency := upper(NULLIF(trim(COALESCE(
-            v_webhook.payload->>'currency',
-            v_hp_pay->>'currency',
-            v_hp_root->>'currency',
-            v_hp_embedded_pay->>'currency',
-            v_hp_req->>'currency',
-            CASE WHEN v_hp_gateway_reverified THEN v_clean_currency ELSE '' END,
-            ''
-        )), ''));
+        v_trusted_currency := upper(COALESCE(
+            NULLIF(trim(COALESCE(v_webhook.payload->>'currency', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_pay->>'currency', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'currency', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_embedded_pay->>'currency', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_req->>'currency', '')), ''),
+            CASE WHEN v_hp_gateway_reverified THEN NULLIF(trim(COALESCE(v_clean_currency, '')), '') ELSE NULL END
+        ));
 
-        v_trusted_status := lower(NULLIF(trim(COALESCE(
-            v_webhook.payload->>'status',
-            v_hp_pay->>'status',
-            v_hp_root->>'status',
-            v_hp_embedded_pay->>'status',
-            v_hp_req->>'status',
+        v_trusted_status := lower(COALESCE(
+            NULLIF(trim(COALESCE(v_webhook.payload->>'status', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_pay->>'status', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'status', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_embedded_pay->>'status', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_req->>'status', '')), ''),
             CASE
                 WHEN v_hp_gateway_reverified AND lower(COALESCE(p_metadata->>'hitpay_request_status', '')) = 'completed'
                 THEN 'completed'
-                ELSE ''
-            END,
-            ''
-        )), ''));
+                ELSE NULL
+            END
+        ));
 
-        v_trusted_ref_code := NULLIF(trim(COALESCE(
-            p_metadata->>'reference_number',
-            v_webhook.payload->>'reference_number',
-            v_hp_root->>'reference_number',
-            v_hp_req->>'reference_number',
-            v_hp_pay->>'reference_number',
-            v_hp_embedded_pay->>'reference_number',
-            ''
-        )), '');
+        v_trusted_ref_code := COALESCE(
+            NULLIF(trim(COALESCE(p_metadata->>'reference_number', '')), ''),
+            NULLIF(trim(COALESCE(v_webhook.payload->>'reference_number', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_root->>'reference_number', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_req->>'reference_number', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_pay->>'reference_number', '')), ''),
+            NULLIF(trim(COALESCE(v_hp_embedded_pay->>'reference_number', '')), '')
+        );
     ELSIF v_webhook.event_type = 'checkout_session.payment.paid' THEN
         DECLARE
             v_cs_resource JSONB;
@@ -633,7 +633,7 @@ BEGIN
         UPDATE public.payments
         SET status = 'cancelled',
             provider_payment_id = v_clean_payment_id,
-            verified_capture_evidence = verified_capture_evidence || jsonb_build_object(
+            verified_capture_evidence = COALESCE(verified_capture_evidence, '{}'::jsonb) || jsonb_build_object(
                 'webhook_event_id', p_webhook_event_id,
                 'provider_event_id', p_provider_event_id,
                 'amount_mismatch', true,
@@ -693,7 +693,7 @@ BEGIN
         SET status = 'captured',
             captured_amount = p_captured_amount,
             provider_payment_id = v_clean_payment_id,
-            verified_capture_evidence = verified_capture_evidence || jsonb_build_object(
+            verified_capture_evidence = COALESCE(verified_capture_evidence, '{}'::jsonb) || jsonb_build_object(
                 'webhook_event_id', p_webhook_event_id,
                 'provider_event_id', p_provider_event_id,
                 'reference_number', v_reservation.reference_code,
@@ -743,7 +743,7 @@ BEGIN
         SET status = 'captured',
             captured_amount = p_captured_amount,
             provider_payment_id = v_clean_payment_id,
-            verified_capture_evidence = verified_capture_evidence || jsonb_build_object(
+            verified_capture_evidence = COALESCE(verified_capture_evidence, '{}'::jsonb) || jsonb_build_object(
                 'webhook_event_id', p_webhook_event_id,
                 'provider_event_id', p_provider_event_id,
                 'late_payment', true,

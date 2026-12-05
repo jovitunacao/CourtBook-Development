@@ -441,8 +441,10 @@ export function normalizeHitPayWebhook(
 
   let eventType = firstNonEmptyString(
     payload.event_type,
+    payload.event,
     payload.type,
     dataEnvelope?.event_type,
+    dataEnvelope?.event,
     dataEnvelope?.type
   ).toLowerCase();
   if (!eventType) {
@@ -483,7 +485,9 @@ export function normalizeHitPayWebhook(
     envelopeObject?.payment_request_id,
     chargeObj?.payment_request_id,
     paymentRequestObj?.id,
-    preferredPayment?.payment_request_id
+    preferredPayment?.payment_request_id,
+    payload.target_type === 'payment_request' ? payload.target_id : undefined,
+    chargeObj?.target_type === 'payment_request' ? chargeObj.target_id : undefined
   );
 
   // Distinguish payment_request webhook vs charge webhook
@@ -745,8 +749,8 @@ export async function getHitPayChargeStatus(
 
     const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     const unwrapped =
-      json && typeof json === 'object' && !('id' in json) && asRecord(json.data)
-        ? (asRecord(json.data) as unknown as HitPayChargeRecord)
+      json && typeof json === 'object' && !('id' in json)
+        ? ((asRecord(json.data) || asRecord(json.charge)) as unknown as HitPayChargeRecord | null)
         : (json as unknown as HitPayChargeRecord | null);
     if (!res.ok || !unwrapped || typeof unwrapped !== 'object') {
       return {

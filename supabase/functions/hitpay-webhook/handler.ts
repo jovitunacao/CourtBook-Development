@@ -53,7 +53,7 @@ export interface HitPayWebhookDeps {
   retryDelaysMs?: number[];
 }
 
-const DEFAULT_REVERIFY_RETRY_DELAYS_MS = [200, 500];
+const DEFAULT_REVERIFY_RETRY_DELAYS_MS = [400, 800, 1500];
 const HITPAY_TERMINAL_CHARGE_STATUSES = new Set([
   'succeeded',
   'completed',
@@ -388,7 +388,11 @@ export async function handleHitPayWebhookRequest(
         const chargeLookup = await getHitPayChargeStatus(webhookPaymentId, config, fetchFn);
         if (chargeLookup.ok && chargeLookup.data) {
           prefetchedCharge = chargeLookup.data;
-          checkoutSessionId = String(chargeLookup.data.payment_request_id || '').trim();
+          checkoutSessionId = String(
+            chargeLookup.data.payment_request_id ||
+              (chargeLookup.data.target_type === 'payment_request' ? chargeLookup.data.target_id : '') ||
+              ''
+          ).trim();
           if (checkoutSessionId || attempt >= retryDelays.length) break;
         } else {
           const isTransient = chargeLookup.statusCode === 429 || chargeLookup.statusCode >= 500;
@@ -487,7 +491,11 @@ export async function handleHitPayWebhookRequest(
 
     if (verifiedCharge) {
       const remoteChargeId = String(verifiedCharge.id || '').trim();
-      const remoteChargeReqId = String(verifiedCharge.payment_request_id || '').trim();
+      const remoteChargeReqId = String(
+        verifiedCharge.payment_request_id ||
+          (verifiedCharge.target_type === 'payment_request' ? verifiedCharge.target_id : '') ||
+          ''
+      ).trim();
       const remoteChargeStatus = String(verifiedCharge.status || '').trim().toLowerCase();
       const parsedChargeAmt = parseHitPayDecimalAmount(
         verifiedCharge.amount ?? verifiedCharge.captured_amount

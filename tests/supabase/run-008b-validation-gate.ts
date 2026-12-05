@@ -360,6 +360,67 @@ async function main() {
     assert.equal(doubleEntry.rows[0].unbalanced_count, 0);
     console.log('✓ Step 4: Comma amount charge.created, tampering rejection & double-entry ledger balance verified');
 
+    // Step 5: Empty-string root JSON fields ("") must fall through cleanly to payments[0] without shadowing
+    const day3 = shiftDay(4);
+    const co3 = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ res: { reservation_id: string; payment_id: string; reference_code: string } }>(
+        `SELECT public.create_booking_checkout_session('idemp_008b_empty_3', $1, $2, 'Guest EmptyStr', '09171110003', 'empty@lockacourt.ph', $3::date, $4::timestamptz, 60, 'hitpay') AS res`,
+        [IDS.fac, IDS.court, day3, manilaTs(day3, 11)]
+      );
+      const d = r.rows[0].res;
+      await db.query(
+        `SELECT public.bind_provider_checkout_session($1, $2, 'hitpay', 'hp_req_81883', 'https://sandbox.hit-pay.com/pay/81883', 'idemp_bind_81883')`,
+        [d.payment_id, d.reservation_id]
+      );
+      return d;
+    });
+
+    const emptyRootPayload = JSON.stringify({
+      event: 'payment_request.completed',
+      payment_request_id: '',
+      payment_id: '',
+      amount: '',
+      currency: '',
+      status: '',
+      reference_number: '',
+      data: {
+        id: 'hp_req_81883',
+        status: 'completed',
+        reference_number: co3.reference_code,
+        payments: [{ id: 'chg_nested_81883', status: 'succeeded', amount: '1,050.00', currency: 'PHP' }],
+      },
+    });
+    const wh3 = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ id: string }>(
+        `INSERT INTO public.provider_webhook_events (provider_name, provider_event_id, event_type, signature_verification_status, signature_header, payload_hash, processing_state, payload)
+         VALUES ('hitpay', 'hp_pr_hp_req_81883_payment_request.completed', 'payment_request.completed', 'verified', 'sig-81883', $1, 'pending', $2::jsonb)
+         RETURNING id`,
+        [crypto.createHash('sha256').update(emptyRootPayload).digest('hex'), emptyRootPayload]
+      );
+      return r.rows[0].id;
+    });
+
+    const res3 = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ res: { outcome: string; reservation_status: string } }>(
+        `SELECT public.process_verified_payment_event(
+           $1, 'hitpay', 'hp_pr_hp_req_81883_payment_request.completed', 'chg_nested_81883', 'hp_req_81883',
+           1050.00, 'PHP', 'wh_proc_hp_81883',
+           jsonb_build_object(
+             'gateway_reverified', true,
+             'hitpay_request_status', 'completed',
+             'hitpay_verified_amount', 1050.00,
+             'hitpay_verified_payment_id', 'chg_nested_81883',
+             'reference_number', $2::text
+           )
+         ) AS res`,
+        [wh3, co3.reference_code]
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(res3.outcome, 'confirmed_and_settled');
+    assert.equal(res3.reservation_status, 'confirmed');
+    console.log('✓ Step 5: Empty-string root JSON fields fall through to nested payments[] cleanly');
+
     console.log('================================================================================');
     console.log('ALL MIGRATION 008B SERVICE_ROLE & HITPAY SQL CHECKS PASSED!');
     console.log('================================================================================');

@@ -437,6 +437,11 @@ export const ConfirmationPage: React.FC = () => {
             <p className="text-xs text-slate-500">
               {refError || "You haven't completed a court reservation yet, or the previous confirmation has expired."}
             </p>
+            {queryRef && refError && (
+              <p className="text-[11px] font-mono text-slate-400 pt-1">
+                Reference: {queryRef}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col gap-2.5 pt-1">
