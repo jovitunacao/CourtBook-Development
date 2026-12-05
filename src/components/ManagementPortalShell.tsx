@@ -26,6 +26,7 @@ import {
   Menu,
   X,
   ChevronDown,
+  QrCode,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
@@ -38,6 +39,7 @@ import { DEFAULT_FACILITY_SETTINGS } from '../types/booking';
 export type PortalModuleId =
   | 'overview'
   | 'reservations'
+  | 'scan'
   | 'schedule'
   | 'notifications'
   | 'facilities'
@@ -55,6 +57,7 @@ export const NOTIF_READ_EVENT = 'lockacourt:notif-read-updated';
 export function resolvePortalModuleFromPath(pathname: string): PortalModuleId {
   if (pathname === '/settings' || pathname.startsWith('/admin/settings')) return 'settings';
   if (pathname.startsWith('/admin/reservations')) return 'reservations';
+  if (pathname.startsWith('/admin/scan')) return 'scan';
   if (pathname.startsWith('/admin/schedule')) return 'schedule';
   if (pathname.startsWith('/admin/notifications')) return 'notifications';
   if (pathname.startsWith('/admin/facilities')) return 'facilities';
@@ -304,6 +307,7 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
       items: [
         { id: 'overview', label: 'Overview', path: '/admin', icon: LayoutGrid },
         { id: 'reservations', label: 'Reservations', path: '/admin/reservations', icon: ListChecks },
+        { id: 'scan', label: 'Scan Booking QR', path: '/admin/scan', icon: QrCode },
         { id: 'schedule', label: 'Court Schedule', path: '/admin/schedule', icon: Calendar },
         {
           id: 'notifications',

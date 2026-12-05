@@ -238,9 +238,22 @@ export const HomePage: React.FC<HomePageProps> = ({
                   </button>
                 </div>
 
-                <p className="text-sm text-[#A3E635] font-semibold">
-                  No account required to book.
-                </p>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                  <p className="text-sm text-[#A3E635] font-semibold">
+                    No account required to book.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="hero-find-booking-cta"
+                    onClick={() => {
+                      navigate('/find-booking');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="text-sm font-semibold text-[#38BDF8] hover:text-white underline underline-offset-4 transition-colors cursor-pointer"
+                  >
+                    Already booked? Find My Booking
+                  </button>
+                </div>
               </div>
             </div>
 

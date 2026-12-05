@@ -5,7 +5,7 @@ import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
 
 interface NavbarProps {
-  currentTab?: 'home' | 'booking' | 'partners' | 'admin' | 'settings';
+  currentTab?: 'home' | 'booking' | 'find-booking' | 'partners' | 'admin' | 'settings';
   setCurrentTab?: (tab: 'home' | 'booking' | 'admin' | 'settings') => void;
   activeReservationsCount?: number;
   facilityName?: string;
@@ -24,7 +24,9 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const currentTab =
     propCurrentTab ||
-    (location.pathname.startsWith('/book') || location.pathname === '/directory'
+    (location.pathname.startsWith('/find-booking')
+      ? 'find-booking'
+      : location.pathname.startsWith('/book') || location.pathname === '/directory'
       ? 'booking'
       : location.pathname.startsWith('/partners')
       ? 'partners'
@@ -42,9 +44,9 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const isPartnerLanding = currentTab === 'partners';
 
-  const handleNav = (tab: 'home' | 'booking' | 'partners' | 'admin' | 'settings') => {
+  const handleNav = (tab: 'home' | 'booking' | 'find-booking' | 'partners' | 'admin' | 'settings') => {
     setMobileMenuOpen(false);
-    if (setCurrentTab && tab !== 'partners') {
+    if (setCurrentTab && tab !== 'partners' && tab !== 'find-booking') {
       setCurrentTab(tab);
     }
 
@@ -53,6 +55,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'booking') {
       navigate('/book/sport');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'find-booking') {
+      navigate('/find-booking');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'partners') {
       navigate('/partners');
@@ -135,6 +140,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               Book a Court
+            </button>
+            <button
+              type="button"
+              data-testid="navbar-find-booking-link"
+              onClick={() => handleNav('find-booking')}
+              className={`py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                currentTab === 'find-booking'
+                  ? 'text-white border-[#38BDF8]'
+                  : 'text-slate-300 border-transparent hover:text-white hover:border-white/35'
+              }`}
+            >
+              Find My Booking
             </button>
             <button
               type="button"
@@ -236,6 +253,18 @@ export const Navbar: React.FC<NavbarProps> = ({
             }`}
           >
             Book a Court
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-find-booking-link"
+            onClick={() => handleNav('find-booking')}
+            className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center transition-colors ${
+              currentTab === 'find-booking'
+                ? 'bg-[#155DFB]/20 text-[#38BDF8] border border-[#38BDF8]/30'
+                : 'text-slate-200 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            Find My Booking
           </button>
           <button
             type="button"

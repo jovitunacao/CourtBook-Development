@@ -74,6 +74,11 @@ export interface CustomerConfirmationDetails {
   customerPhone?: string;
   customerEmail?: string;
   confirmedAt: string;
+  qrPassToken?: string | null;
+  passStatus?: string | null;
+  checkedInAt?: string | null;
+  reservationStatus?: string;
+  paymentStatus?: string;
   isDemo?: boolean;
   isSimulated?: boolean;
 }

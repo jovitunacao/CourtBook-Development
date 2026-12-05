@@ -1469,6 +1469,7 @@ export interface VerifyBookingPaymentStatusResult {
   reference_code?: string;
   payment_id?: string;
   provider_name?: string;
+  reservation_status?: string;
   payment_status?: string;
   hold_expires_at?: string;
   total_price?: number;
@@ -1492,6 +1493,9 @@ export interface VerifyBookingPaymentStatusResult {
   booking_date?: string;
   time_slot_label?: string;
   confirmed_at?: string;
+  qr_pass_token?: string | null;
+  pass_status?: string | null;
+  checked_in_at?: string | null;
   settlement_verified?: boolean;
   has_capture_evidence?: boolean;
   code?: string;
@@ -1586,6 +1590,7 @@ export async function verifyPublicBookingPaymentStatus(input: {
           reference_code: json.reference_code,
           payment_id: json.payment_id,
           provider_name: json.provider_name,
+          reservation_status: json.reservation_status || rawStatus,
           payment_status: json.payment_status,
           hold_expires_at: json.hold_expires_at,
           total_price: json.total_price !== undefined ? Number(json.total_price) : undefined,
@@ -1611,6 +1616,12 @@ export async function verifyPublicBookingPaymentStatus(input: {
           booking_date: json.booking_date,
           time_slot_label: json.time_slot_label,
           confirmed_at: verified ? json.confirmed_at || undefined : undefined,
+          qr_pass_token:
+            verified && typeof json.qr_pass_token === 'string' && json.qr_pass_token.trim().length > 0
+              ? json.qr_pass_token.trim()
+              : null,
+          pass_status: verified && typeof json.pass_status === 'string' ? json.pass_status : null,
+          checked_in_at: typeof json.checked_in_at === 'string' ? json.checked_in_at : null,
           settlement_verified: settlementVerified,
           has_capture_evidence: hasCaptureEvidence,
         };
@@ -1670,6 +1681,404 @@ export async function verifyPublicBookingPaymentStatus(input: {
     status: 'pending',
     error: 'Backend payment status verification is in progress or currently unreachable. Please refresh to check confirmation.',
   };
+}
+
+export interface RecoveredBookingItem {
+  verified: boolean;
+  status: AuthoritativeBookingStatus;
+  reservation_status: string;
+  payment_status: string;
+  reservation_id: string;
+  reference_code: string;
+  customer_name: string;
+  facility_name: string;
+  facility_address: string;
+  court_name: string;
+  sport_type: string;
+  booking_date: string;
+  time_slot_label: string;
+  duration_minutes: number;
+  currency: string;
+  total_price: number;
+  court_total: number;
+  rental_total: number;
+  rental_items: {
+    equipment_item_id: string;
+    name: string;
+    quantity: number;
+    pricing_mode?: string;
+    unit_price?: number;
+    line_total: number;
+  }[];
+  confirmed_at: string | null;
+  qr_pass_token: string | null;
+  pass_status: string | null;
+  checked_in_at: string | null;
+  settlement_verified: boolean;
+  has_capture_evidence: boolean;
+}
+
+export async function requestBookingRecoveryOtp(email: string): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+  code?: string;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) {
+    return { success: false, error: 'Please enter the email address used for your booking.' };
+  }
+
+  const endpoint = supabaseUrl
+    ? `${supabaseUrl}/functions/v1/recover-bookings`
+    : 'https://lockacourt.com/functions/v1/recover-bookings';
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (supabasePublishableKey) {
+      headers.apikey = supabasePublishableKey;
+      headers.Authorization = `Bearer ${supabasePublishableKey}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'request_otp', email: cleanEmail }),
+    });
+
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      return {
+        success: true,
+        message:
+          typeof json.message === 'string'
+            ? json.message
+            : 'If bookings exist for that email address, a 6-digit verification code has been sent.',
+      };
+    }
+
+    return {
+      success: false,
+      code: typeof json?.code === 'string' ? json.code : undefined,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : res.status === 429
+          ? 'Too many recovery requests. Please wait a few minutes and try again.'
+          : 'Unable to send verification code right now. Please try again shortly.',
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Unable to reach booking recovery service. Please check your connection and try again.',
+    };
+  }
+}
+
+export async function verifyBookingRecoveryOtp(
+  email: string,
+  otp: string
+): Promise<{
+  success: boolean;
+  bookings: RecoveredBookingItem[];
+  error?: string;
+  code?: string;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanOtp = otp.trim();
+  if (!cleanEmail || !/^\d{6}$/.test(cleanOtp)) {
+    return {
+      success: false,
+      bookings: [],
+      error: 'Please enter your email address and the 6-digit verification code.',
+    };
+  }
+
+  const endpoint = supabaseUrl
+    ? `${supabaseUrl}/functions/v1/recover-bookings`
+    : 'https://lockacourt.com/functions/v1/recover-bookings';
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (supabasePublishableKey) {
+      headers.apikey = supabasePublishableKey;
+      headers.Authorization = `Bearer ${supabasePublishableKey}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'verify_otp', email: cleanEmail, otp: cleanOtp }),
+    });
+
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && Array.isArray(json.bookings)) {
+      const normalized: RecoveredBookingItem[] = json.bookings.map((b: any) => {
+        const verified = Boolean(b.verified) && Boolean(b.settlement_verified) && Boolean(b.has_capture_evidence);
+        const rawStatus = String(b.status || 'pending').toLowerCase().trim();
+        let status: AuthoritativeBookingStatus = 'pending';
+        if (rawStatus === 'confirmed' && verified) status = 'confirmed';
+        else if (rawStatus === 'processing' || (rawStatus === 'confirmed' && !verified)) status = 'processing';
+        else if (rawStatus === 'expired') status = 'expired';
+        else if (rawStatus === 'cancelled') status = 'cancelled';
+        else if (rawStatus === 'failed') status = 'failed';
+
+        return {
+          verified,
+          status,
+          reservation_status: String(b.reservation_status || rawStatus),
+          payment_status: String(b.payment_status || 'pending'),
+          reservation_id: String(b.reservation_id || ''),
+          reference_code: String(b.reference_code || ''),
+          customer_name: String(b.customer_name || 'Guest Player'),
+          facility_name: String(b.facility_name || ''),
+          facility_address: String(b.facility_address || ''),
+          court_name: String(b.court_name || ''),
+          sport_type: String(b.sport_type || 'Court Sport'),
+          booking_date: String(b.booking_date || ''),
+          time_slot_label: String(b.time_slot_label || ''),
+          duration_minutes: Number(b.duration_minutes || 60),
+          currency: String(b.currency || '₱'),
+          total_price: Number(b.total_price || 0),
+          court_total: Number(b.court_total || 0),
+          rental_total: Number(b.rental_total || 0),
+          rental_items: Array.isArray(b.rental_items)
+            ? b.rental_items.map((item: any) => ({
+                equipment_item_id: String(item.equipment_item_id || ''),
+                name: String(item.name || 'Equipment Rental'),
+                quantity: Number(item.quantity || 0),
+                pricing_mode: item.pricing_mode ? String(item.pricing_mode) : undefined,
+                unit_price: item.unit_price !== undefined ? Number(item.unit_price) : undefined,
+                line_total: Number(item.line_total || 0),
+              }))
+            : [],
+          confirmed_at: verified && typeof b.confirmed_at === 'string' ? b.confirmed_at : null,
+          qr_pass_token:
+            verified && typeof b.qr_pass_token === 'string' && b.qr_pass_token.trim().length > 0
+              ? b.qr_pass_token.trim()
+              : null,
+          pass_status: verified && typeof b.pass_status === 'string' ? b.pass_status : null,
+          checked_in_at: typeof b.checked_in_at === 'string' ? b.checked_in_at : null,
+          settlement_verified: verified,
+          has_capture_evidence: verified,
+        };
+      });
+
+      return { success: true, bookings: normalized };
+    }
+
+    return {
+      success: false,
+      bookings: [],
+      code: typeof json?.code === 'string' ? json.code : undefined,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : 'Invalid or expired verification code. Please check the code or request a new one.',
+    };
+  } catch {
+    return {
+      success: false,
+      bookings: [],
+      error: 'Unable to verify recovery code right now. Please try again shortly.',
+    };
+  }
+}
+
+export interface VenueCheckinBookingPreview {
+  reservation_id: string;
+  reference_code: string;
+  customer_name: string;
+  facility_name: string;
+  court_name: string;
+  sport_type: string;
+  booking_date: string;
+  time_slot_label: string;
+  duration_minutes: number;
+  reservation_status: string;
+  payment_status: string;
+  payment_verified: boolean;
+  provider_name: string | null;
+  currency: string;
+  total_price: number;
+  court_total: number;
+  rental_total: number;
+  rental_items: {
+    equipment_item_id: string;
+    name: string;
+    quantity: number;
+    line_total: number;
+  }[];
+  pass_status: string | null;
+  checked_in_at: string | null;
+  checked_in_by: string | null;
+}
+
+export interface VerifyVenueCheckinResult {
+  success: boolean;
+  valid_for_checkin: boolean;
+  code: string;
+  message?: string;
+  error?: string;
+  lookup_method?: 'qr' | 'manual_ref';
+  booking?: VenueCheckinBookingPreview;
+}
+
+export interface ConfirmVenueCheckinResult {
+  success: boolean;
+  code: string;
+  reservation_id?: string;
+  reference_code?: string;
+  checked_in_at?: string;
+  checked_in_by?: string;
+  message?: string;
+  error?: string;
+}
+
+async function getActiveStaffAccessToken(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token || null;
+}
+
+export async function verifyVenueCheckinPass(input: {
+  facility_id: string;
+  qr_token?: string;
+  reference_code?: string;
+}): Promise<VerifyVenueCheckinResult> {
+  const accessToken = await getActiveStaffAccessToken();
+  if (!accessToken) {
+    return {
+      success: false,
+      valid_for_checkin: false,
+      code: 'unauthenticated',
+      error: 'Active staff session required. Please sign in again.',
+    };
+  }
+
+  const endpoint = supabaseUrl
+    ? `${supabaseUrl}/functions/v1/verify-checkin`
+    : 'https://lockacourt.com/functions/v1/verify-checkin';
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    };
+    if (supabasePublishableKey) {
+      headers.apikey = supabasePublishableKey;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'verify',
+        facility_id: input.facility_id,
+        qr_token: input.qr_token?.trim() || undefined,
+        reference_code: input.reference_code?.trim().toUpperCase() || undefined,
+      }),
+    });
+
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      return {
+        success: true,
+        valid_for_checkin: Boolean(json.valid_for_checkin),
+        code: String(json.code || 'unknown'),
+        message: typeof json.message === 'string' ? json.message : undefined,
+        lookup_method: json.lookup_method === 'qr' ? 'qr' : 'manual_ref',
+        booking: json.booking as VenueCheckinBookingPreview | undefined,
+      };
+    }
+
+    return {
+      success: false,
+      valid_for_checkin: false,
+      code: typeof json?.code === 'string' ? json.code : `http_${res.status}`,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : 'Unable to verify this booking pass.',
+    };
+  } catch {
+    return {
+      success: false,
+      valid_for_checkin: false,
+      code: 'network_error',
+      error: 'Unable to reach check-in verification service. Please check your connection.',
+    };
+  }
+}
+
+export async function confirmVenueCheckin(input: {
+  facility_id: string;
+  qr_token?: string;
+  reference_code?: string;
+}): Promise<ConfirmVenueCheckinResult> {
+  const accessToken = await getActiveStaffAccessToken();
+  if (!accessToken) {
+    return {
+      success: false,
+      code: 'unauthenticated',
+      error: 'Active staff session required. Please sign in again.',
+    };
+  }
+
+  const endpoint = supabaseUrl
+    ? `${supabaseUrl}/functions/v1/verify-checkin`
+    : 'https://lockacourt.com/functions/v1/verify-checkin';
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    };
+    if (supabasePublishableKey) {
+      headers.apikey = supabasePublishableKey;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'checkin',
+        facility_id: input.facility_id,
+        qr_token: input.qr_token?.trim() || undefined,
+        reference_code: input.reference_code?.trim().toUpperCase() || undefined,
+      }),
+    });
+
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      return {
+        success: true,
+        code: String(json.code || 'checked_in'),
+        reservation_id: typeof json.reservation_id === 'string' ? json.reservation_id : undefined,
+        reference_code: typeof json.reference_code === 'string' ? json.reference_code : undefined,
+        checked_in_at: typeof json.checked_in_at === 'string' ? json.checked_in_at : undefined,
+        checked_in_by: typeof json.checked_in_by === 'string' ? json.checked_in_by : undefined,
+        message: typeof json.message === 'string' ? json.message : 'Guest check-in confirmed.',
+      };
+    }
+
+    return {
+      success: false,
+      code: typeof json?.code === 'string' ? json.code : `http_${res.status}`,
+      reference_code: typeof json?.reference_code === 'string' ? json.reference_code : undefined,
+      checked_in_at: typeof json?.checked_in_at === 'string' ? json.checked_in_at : undefined,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : 'Check-in could not be completed.',
+    };
+  } catch {
+    return {
+      success: false,
+      code: 'network_error',
+      error: 'Unable to reach check-in service. Please try again.',
+    };
+  }
 }
 
 /**

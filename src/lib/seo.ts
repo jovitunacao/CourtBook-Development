@@ -24,6 +24,14 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
       canonicalPath: '/partners',
     };
   }
+  if (pathname === '/find-booking') {
+    return {
+      title: 'Find My Booking - LockACourt Digital Pass & Recovery',
+      description:
+        'Look up your LockACourt reservation, verify payment status, recover forgotten references by email code, and access your digital QR pass.',
+      canonicalPath: '/find-booking',
+    };
+  }
   if (pathname.startsWith('/book')) {
     return {
       title: 'Book a Court - LockACourt Online Reservations',
@@ -43,6 +51,7 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
   if (pathname.startsWith('/admin') || pathname.startsWith('/settings')) {
     const portalTitles: Array<[string, string]> = [
       ['/admin/reservations', 'Reservations - LockACourt Partner Portal'],
+      ['/admin/scan', 'Scan Booking QR - LockACourt Partner Portal'],
       ['/admin/schedule', 'Court Schedule - LockACourt Partner Portal'],
       ['/admin/notifications', 'Notifications - LockACourt Partner Portal'],
       ['/admin/facilities', 'Facilities & Courts - LockACourt Partner Portal'],

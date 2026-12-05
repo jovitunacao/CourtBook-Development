@@ -358,6 +358,7 @@ export async function handleGetBookingStatusRequest(
         status,
         is_demo,
         hold_expires_at,
+        checked_in_at,
         created_at,
         updated_at
       `
@@ -685,6 +686,31 @@ export async function handleGetBookingStatusRequest(
       calculatedStatus = 'pending';
     }
 
+    // 11B. Issue / retrieve opaque cryptographic QR pass ONLY for authoritatively verified, confirmed bookings
+    let qrPassToken: string | null = null;
+    let passStatus: string | null = null;
+    let checkedInAt: string | null = reservation.checked_in_at
+      ? String(reservation.checked_in_at)
+      : null;
+
+    if (verified && calculatedStatus === 'confirmed') {
+      try {
+        const { data: passRes, error: passErr } = await deps.supabaseAdmin.rpc(
+          'issue_booking_pass_for_reservation',
+          { p_reservation_id: reservation.id }
+        );
+        if (!passErr && passRes && passRes.success === true && typeof passRes.pass_token === 'string') {
+          qrPassToken = passRes.pass_token;
+          passStatus = String(passRes.status || 'active');
+          if (passRes.checked_in_at) {
+            checkedInAt = String(passRes.checked_in_at);
+          }
+        }
+      } catch (passEx) {
+        console.error('[get-booking-status] Non-fatal QR pass lookup warning:', passEx);
+      }
+    }
+
     // 12. Scrubbed Authoritative Public Response (no raw phone/email, no internal secrets)
     const courtTotal = Number.isFinite(reservationPrice)
       ? Math.max(0, Math.round((reservationPrice - rentalTotal) * 100) / 100)
@@ -715,6 +741,9 @@ export async function handleGetBookingStatusRequest(
       booking_date: reservation.booking_date,
       time_slot_label: reservation.time_slot_label,
       confirmed_at: verified ? String(payment.captured_at) : null,
+      qr_pass_token: verified ? qrPassToken : null,
+      pass_status: verified ? (passStatus || (checkedInAt ? 'checked_in' : null)) : null,
+      checked_in_at: checkedInAt,
       settlement_verified: hasSettlementJournal,
       has_capture_evidence: hasValidEvidence,
     };

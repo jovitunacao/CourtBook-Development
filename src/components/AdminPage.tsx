@@ -19,6 +19,7 @@ import { CourtScheduleCalendar } from './admin/CourtScheduleCalendar';
 import { OccupancyPerformanceCharts } from './admin/OccupancyPerformanceCharts';
 import { PortalOverviewPage } from './admin/PortalOverviewPage';
 import { ReservationsManagementView } from './admin/ReservationsManagementView';
+import { VenueQrScannerPage } from './admin/VenueQrScannerPage';
 import { EquipmentCatalogPage } from './admin/EquipmentCatalogPage';
 import {
   CustomersPageView,
@@ -412,6 +413,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           onNavigateToBooking={onNavigateToBooking}
           onResetDemoData={onResetDemoData}
           onClearAllData={onClearAllData}
+        />
+      )}
+
+      {section === 'scan' && (
+        <VenueQrScannerPage
+          facilityId={staffData?.activeFacility?.id || settings.id || ''}
+          facilityName={settings.name}
+          isLiveFacility={isLiveFacility}
         />
       )}
 

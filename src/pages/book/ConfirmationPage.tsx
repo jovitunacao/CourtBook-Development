@@ -106,6 +106,11 @@ function buildAuthoritativeConfirmation(
     currency: res.currency || '₱',
     customerName: res.customer_name || 'Verified Guest',
     confirmedAt: res.confirmed_at,
+    qrPassToken: res.qr_pass_token || null,
+    passStatus: res.pass_status || null,
+    checkedInAt: res.checked_in_at || null,
+    reservationStatus: res.reservation_status || 'confirmed',
+    paymentStatus: res.payment_status || 'captured',
     isDemo: false,
     isSimulated: false,
   };
@@ -395,7 +400,14 @@ export const ConfirmationPage: React.FC = () => {
             </button>
           </form>
 
-          <div className="pt-2 text-center">
+          <div className="pt-2 flex flex-col items-center gap-2 text-center">
+            <button
+              type="button"
+              onClick={() => navigate('/find-booking')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors cursor-pointer"
+            >
+              Forgot your booking reference? Recover via Email OTP
+            </button>
             <button
               type="button"
               onClick={() => navigate('/book/sport')}

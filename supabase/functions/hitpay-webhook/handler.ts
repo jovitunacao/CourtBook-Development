@@ -32,6 +32,10 @@ import {
   type HitPayChargeRecord,
   type HitPayFetchLike,
 } from '../_shared/hitpay.ts';
+import {
+  sendBookingConfirmationEmailIdempotent,
+  type EmailFetchLike,
+} from '../_shared/bookingPassEmail.ts';
 
 export const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -50,6 +54,8 @@ export interface HitPayWebhookDeps {
   };
   env: Record<string, string | undefined>;
   fetchFn?: HitPayFetchLike;
+  emailFetchFn?: EmailFetchLike;
+  generateQrPngBase64?: (qrToken: string) => Promise<string | undefined>;
   retryDelaysMs?: number[];
 }
 
@@ -664,6 +670,94 @@ export async function handleHitPayWebhookRequest(
         { success: false, error: 'Unable to reconcile HitPay payment capture event.' },
         isClientMismatch ? 400 : 500
       );
+    }
+
+    // Post-settlement: issue opaque QR pass & send idempotent confirmation email (non-fatal)
+    if (processResult?.outcome === 'confirmed_and_settled' && storedPayment.reservation_id) {
+      try {
+        const { data: passResult, error: passErr } = await deps.supabaseAdmin.rpc(
+          'issue_booking_pass_for_reservation',
+          { p_reservation_id: storedPayment.reservation_id }
+        );
+
+        const issuedToken =
+          !passErr && passResult?.success === true && typeof passResult?.pass_token === 'string'
+            ? passResult.pass_token
+            : null;
+
+        if (issuedToken) {
+          const { data: fullRes } = await deps.supabaseAdmin
+            .from('reservations')
+            .select(
+              'id, facility_id, court_id, reference_code, customer_name, customer_email, booking_date, time_slot_label, duration_minutes, price, currency'
+            )
+            .eq('id', storedPayment.reservation_id)
+            .maybeSingle();
+
+          const recipientEmail = String(fullRes?.customer_email || '').trim();
+          if (fullRes && recipientEmail) {
+            const { data: fac } = await deps.supabaseAdmin
+              .from('facilities')
+              .select('name, address, currency')
+              .eq('id', fullRes.facility_id)
+              .maybeSingle();
+
+            const { data: court } = await deps.supabaseAdmin
+              .from('courts')
+              .select('name, sport_type')
+              .eq('id', fullRes.court_id)
+              .maybeSingle();
+
+            const { data: rentalRows } = await deps.supabaseAdmin
+              .from('reservation_equipment_items')
+              .select('name, quantity, line_total')
+              .eq('reservation_id', fullRes.id)
+              .order('name', { ascending: true });
+
+            const rentalItems = Array.isArray(rentalRows)
+              ? rentalRows.map((item: Record<string, unknown>) => ({
+                  name: String(item.name || 'Equipment Rental'),
+                  quantity: Number(item.quantity || 0),
+                  line_total: Number(item.line_total || 0),
+                }))
+              : [];
+
+            const qrPngBase64 = deps.generateQrPngBase64
+              ? await deps.generateQrPngBase64(issuedToken).catch(() => undefined)
+              : undefined;
+
+            await sendBookingConfirmationEmailIdempotent({
+              supabaseAdmin: deps.supabaseAdmin,
+              env,
+              fetchFn: deps.emailFetchFn || fetchFn,
+              data: {
+                reservationId: fullRes.id,
+                referenceCode: fullRes.reference_code,
+                recipientEmail,
+                customerName: String(fullRes.customer_name || 'Verified Guest'),
+                facilityName: String(fac?.name || 'LockACourt Venue'),
+                facilityAddress: String(fac?.address || ''),
+                courtName: String(court?.name || 'Court'),
+                sportType: String(court?.sport_type || ''),
+                bookingDate: String(fullRes.booking_date || ''),
+                timeSlotLabel: String(fullRes.time_slot_label || ''),
+                durationMinutes: Number(fullRes.duration_minutes) || 60,
+                currency: String(fullRes.currency || fac?.currency || '₱'),
+                totalPrice: Number(fullRes.price ?? capturedAmount),
+                rentalItems,
+                qrPassToken: issuedToken,
+                qrPngBase64,
+                appBaseUrl: env.APP_BASE_URL,
+              },
+            });
+          }
+        }
+      } catch (postErr: unknown) {
+        console.error(
+          '[hitpay-webhook] Non-fatal post-settlement pass/email warning:',
+          postErr instanceof Error ? postErr.message : postErr
+        );
+      }
     }
 
     return jsonResponse(processResult || { success: true }, 200);

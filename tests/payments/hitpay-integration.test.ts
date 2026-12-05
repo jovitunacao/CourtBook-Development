@@ -843,6 +843,16 @@ let passed = 0;
       throw new Error(`Unexpected table: ${table}`);
     },
     rpc: async (fn: string, params: Record<string, unknown> = {}) => {
+      if (fn === 'issue_booking_pass_for_reservation') {
+        return {
+          data: {
+            success: true,
+            pass_token: 'LCQ1_suite4_mock_token_abcdefghijklmnopqrstuvwxyz',
+            status: 'active',
+          },
+          error: null,
+        };
+      }
       processedRpcs.push({ fn, params });
       if (fn === 'process_verified_payment_event') {
         for (const p of mockPayments.values()) {
@@ -2097,9 +2107,12 @@ let passed = 0;
     }
   );
   assert.equal(thinPrRes.status, 200, 'Thin payment_request.completed must resolve payment_id & amount via HitPay API');
-  assert.equal(rpcCalls.length, 1);
-  assert.equal(rpcCalls[0].params.p_provider_payment_id, 'chg_resolved_31584');
-  assert.equal(rpcCalls[0].params.p_captured_amount, 1050);
+  const settlementCalls = () => rpcCalls.filter((c) => c.fn === 'process_verified_payment_event');
+  const passIssueCalls = () => rpcCalls.filter((c) => c.fn === 'issue_booking_pass_for_reservation');
+  assert.equal(settlementCalls().length, 1);
+  assert.equal(passIssueCalls().length, 1, 'Confirmed settlement should trigger post-settlement QR pass issuance');
+  assert.equal(settlementCalls()[0].params.p_provider_payment_id, 'chg_resolved_31584');
+  assert.equal(settlementCalls()[0].params.p_captured_amount, 1050);
 
   // 6C: charge.created where GET /v1/payment-requests/{id} returns amount: null -> resolved via /v1/charges/{id}
   const chargeBody = JSON.stringify({
@@ -2161,8 +2174,8 @@ let passed = 0;
   );
   assert.equal(chargeRes.status, 200, 'charge.created with root amount:null must resolve via /v1/charges/{id}');
   assert.equal(chargeFallbackCalled, true);
-  assert.equal(rpcCalls.length, 2);
-  assert.equal(rpcCalls[1].params.p_captured_amount, 1050);
+  assert.equal(settlementCalls().length, 2);
+  assert.equal(settlementCalls()[1].params.p_captured_amount, 1050);
 
   // 6D: Delayed HitPay API propagation (GET initially returns pending -> bounded retry succeeds)
   const delayedBody = JSON.stringify({
@@ -2221,7 +2234,7 @@ let passed = 0;
   );
   assert.equal(delayedRes.status, 200, 'Delayed HitPay API propagation must succeed after bounded retry');
   assert.equal(delayedAttempts, 3);
-  assert.equal(rpcCalls.length, 3);
+  assert.equal(settlementCalls().length, 3);
 
   // 6E: Duplicate replay of chg_56517 returns already_processed with 0 new RPCs
   const dupDelayedRes = await handleHitPayWebhookRequest(
@@ -2239,7 +2252,7 @@ let passed = 0;
   );
   assert.equal(dupDelayedRes.status, 200);
   assert.equal((await dupDelayedRes.json()).status, 'already_processed');
-  assert.equal(rpcCalls.length, 3);
+  assert.equal(settlementCalls().length, 3);
 
   // 6F: Amount mismatch between webhook (1050) and authoritative HitPay API (900) still rejected (400)
   const mismatchBody = JSON.stringify({
@@ -2280,7 +2293,7 @@ let passed = 0;
     }
   );
   assert.equal(mismatchRes.status, 400);
-  assert.equal(rpcCalls.length, 3, 'Amount mismatch must never invoke settlement RPC');
+  assert.equal(settlementCalls().length, 3, 'Amount mismatch must never invoke settlement RPC');
 
   // 6G: payload.event + empty-string fields + target_type:'payment_request' + { charge: ... } API wrapper
   const wrappedChargeBody = JSON.stringify({
@@ -2346,10 +2359,10 @@ let passed = 0;
   );
   assert.equal(wrappedChargeRes.status, 200, 'Wrapped charge response with target_type/target_id and payload.event must settle');
   assert.equal(wrappedChargeApiHit, true);
-  assert.equal(rpcCalls.length, 4);
-  assert.equal(rpcCalls[3].params.p_checkout_session_id, 'req_81883');
-  assert.equal(rpcCalls[3].params.p_provider_payment_id, 'chg_81883');
-  assert.equal(rpcCalls[3].params.p_captured_amount, 1050);
+  assert.equal(settlementCalls().length, 4);
+  assert.equal(settlementCalls()[3].params.p_checkout_session_id, 'req_81883');
+  assert.equal(settlementCalls()[3].params.p_provider_payment_id, 'chg_81883');
+  assert.equal(settlementCalls()[3].params.p_captured_amount, 1050);
 
   passed++;
   console.log('✓ Suite 6: Post-payment payload variations, charge fallback, delayed retries & mismatch guards passed');

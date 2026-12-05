@@ -16,3 +16,10 @@ verify_jwt = false
 
 [functions.create-booking]
 verify_jwt = false
+
+[functions.recover-bookings]
+verify_jwt = false
+
+[functions.verify-checkin]
+verify_jwt = true
+

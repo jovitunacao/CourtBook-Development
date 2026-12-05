@@ -28,6 +28,7 @@ import {
   PortalModuleId,
 } from './components/ManagementPortalShell';
 import { PartnersPage } from './pages/PartnersPage';
+import { FindBookingPage } from './pages/FindBookingPage';
 import { usePageSeo } from './lib/seo';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
 import {
@@ -212,6 +213,7 @@ function LockaCourtMainContent() {
     const targetLabels: Record<PortalModuleId, string> = {
       overview: 'Partner Portal Overview',
       reservations: 'Reservations Management',
+      scan: 'Scan Booking QR',
       schedule: 'Court Schedule',
       notifications: 'Portal Notifications',
       facilities: 'Facilities & Courts',
@@ -474,6 +476,9 @@ function LockaCourtMainContent() {
             }
           />
 
+          {/* Customer Booking Recovery & Digital Pass Lookup */}
+          <Route path="/find-booking" element={<FindBookingPage />} />
+
           {/* Preserved VenueDirectory component route */}
           <Route
             path="/directory"
@@ -524,6 +529,7 @@ function LockaCourtMainContent() {
           {/* Protected Management Portal Views */}
           <Route path="/admin" element={renderProtectedAdministrativeScreen('overview')} />
           <Route path="/admin/reservations" element={renderProtectedAdministrativeScreen('reservations')} />
+          <Route path="/admin/scan" element={renderProtectedAdministrativeScreen('scan')} />
           <Route path="/admin/schedule" element={renderProtectedAdministrativeScreen('schedule')} />
           <Route path="/admin/notifications" element={renderProtectedAdministrativeScreen('notifications')} />
           <Route path="/admin/facilities" element={renderProtectedAdministrativeScreen('facilities')} />
