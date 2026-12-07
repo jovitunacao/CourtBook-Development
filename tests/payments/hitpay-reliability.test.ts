@@ -67,6 +67,8 @@ function createInMemorySupabase() {
   const reviewCases: Array<Record<string, any>> = [];
   const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
   const issuedPasses = new Map<string, string>();
+  const ledgerPostings = new Map<string, number>();
+  const claimSnapshots: Array<{ id: string; claimId: string | null; expiresAt: string | null }> = [];
   let idSeq = 1;
   let expiredCount = 0;
 
@@ -150,6 +152,10 @@ function createInMemorySupabase() {
         filters.push((r) => r[col] === val);
         return builder;
       },
+      is: (col: string, val: any) => {
+        filters.push((r) => (val === null ? r[col] === null || r[col] === undefined : r[col] === val));
+        return builder;
+      },
       in: (col: string, vals: any[]) => {
         filters.push((r) => vals.includes(r[col]));
         return builder;
@@ -215,6 +221,13 @@ function createInMemorySupabase() {
         if (updatePatch) {
           if (matched.length === 0) return { data: null, error: { message: 'not found' } };
           Object.assign(matched[0], updatePatch);
+          if (table === 'provider_webhook_events' && updatePatch.processing_state === 'processing') {
+            claimSnapshots.push({
+              id: String(matched[0].id),
+              claimId: (matched[0].processing_claim_id as string) ?? null,
+              expiresAt: (matched[0].processing_claim_expires_at as string) ?? null,
+            });
+          }
           return { data: { ...matched[0] }, error: null };
         }
         if (matched.length === 0) return { data: null, error: { message: 'not found' } };
@@ -222,12 +235,33 @@ function createInMemorySupabase() {
       },
       maybeSingle: async () => {
         const matched = applyFilters(rows, filters);
+        if (updatePatch) {
+          if (matched.length === 0) return { data: null, error: null };
+          Object.assign(matched[0], updatePatch);
+          if (table === 'provider_webhook_events' && updatePatch.processing_state === 'processing') {
+            claimSnapshots.push({
+              id: String(matched[0].id),
+              claimId: (matched[0].processing_claim_id as string) ?? null,
+              expiresAt: (matched[0].processing_claim_expires_at as string) ?? null,
+            });
+          }
+          return { data: { ...matched[0] }, error: null };
+        }
         return { data: matched[0] ? { ...matched[0] } : null, error: null };
       },
       then: (resolve: (val: any) => any) => {
         const matched = applyFilters(rows, filters);
         if (updatePatch) {
-          for (const m of matched) Object.assign(m, updatePatch);
+          for (const m of matched) {
+            Object.assign(m, updatePatch);
+            if (table === 'provider_webhook_events' && updatePatch.processing_state === 'processing') {
+              claimSnapshots.push({
+                id: String(m.id),
+                claimId: (m.processing_claim_id as string) ?? null,
+                expiresAt: (m.processing_claim_expires_at as string) ?? null,
+              });
+            }
+          }
           return Promise.resolve({ data: matched, error: null }).then(resolve);
         }
         const sorted = orderCol
@@ -249,11 +283,59 @@ function createInMemorySupabase() {
     if (fn === 'process_verified_payment_event') {
       const pay = payments.find((p) => p.checkout_session_id === params.p_checkout_session_id);
       const wh = webhooks.find((w) => w.id === params.p_webhook_event_id);
+      const meta = (params.p_metadata || {}) as Record<string, unknown>;
+      const callerClaimId =
+        typeof meta.processing_claim_id === 'string' && meta.processing_claim_id.trim().length > 0
+          ? meta.processing_claim_id.trim()
+          : null;
+
+      if (wh && (wh.processing_state === 'processed' || wh.processing_state === 'ignored_duplicate')) {
+        if (callerClaimId) {
+          return {
+            data: {
+              success: false,
+              status: 'stale_claim_rejected',
+              claim_lost: true,
+              already_processed: true,
+              payment_id: pay?.id ?? null,
+              reservation_id: pay?.reservation_id ?? null,
+            },
+            error: null,
+          };
+        }
+        return {
+          data: {
+            success: true,
+            status: 'already_processed',
+            idempotent_replayed: true,
+            payment_id: pay?.id ?? null,
+            reservation_id: pay?.reservation_id ?? null,
+          },
+          error: null,
+        };
+      }
+
+      if (wh && (wh.processing_claim_id || callerClaimId)) {
+        if (
+          !callerClaimId ||
+          wh.processing_claim_id !== callerClaimId ||
+          wh.processing_state !== 'processing'
+        ) {
+          return {
+            data: null,
+            error: {
+              message: `Stale webhook processing claim: event ${wh.id} is not owned by the supplied claim.`,
+            },
+          };
+        }
+      }
+
       if (!pay) return { data: null, error: { message: 'Payment record not found' } };
 
       if (pay.status === 'captured') {
         if (wh) {
           wh.processing_state = 'ignored_duplicate';
+          wh.processing_claim_id = null;
           wh.processing_claim_expires_at = null;
           wh.next_retry_at = null;
           wh.failure_classification = null;
@@ -275,9 +357,11 @@ function createInMemorySupabase() {
       pay.captured_amount = params.p_captured_amount;
       pay.provider_payment_id = params.p_provider_payment_id;
       pay.reconciliation_status = 'resolved';
+      ledgerPostings.set(pay.id, (ledgerPostings.get(pay.id) || 0) + 1);
       if (res) res.status = 'confirmed';
       if (wh) {
         wh.processing_state = 'processed';
+        wh.processing_claim_id = null;
         wh.processing_claim_expires_at = null;
         wh.next_retry_at = null;
         wh.failure_classification = null;
@@ -356,6 +440,8 @@ function createInMemorySupabase() {
     reviewCases,
     rpcCalls,
     issuedPasses,
+    ledgerPostings,
+    claimSnapshots,
     getExpiredCount: () => expiredCount,
   };
 }
@@ -1144,6 +1230,304 @@ async function run() {
     assert.equal(mem.webhooks[0].processing_state, 'processed');
   }
   console.log('✓ 12. Expiring webhook processing claims block active races and recover stale claims cleanly');
+
+  // 13. Two overlapping workers + slow first event:
+  //     (a) Per-row claim expiry gives later rows a FULL 60s lease computed at claim time.
+  //     (b) Expired worker returning failure (503) cannot overwrite replacement worker's result.
+  //     (c) Expired worker returning success (200) cannot duplicate capture/ledger/pass or overwrite state.
+  {
+    const mem = createInMemorySupabase();
+    const t0 = Date.parse('2026-12-07T07:00:00.000Z');
+    let simNowMs = t0;
+
+    mem.reservations.push(
+      { id: 'res_ov_1', reference_code: 'CB-OV01', status: 'pending' },
+      { id: 'res_ov_2', reference_code: 'CB-OV02', status: 'pending' },
+      { id: 'res_ov_3', reference_code: 'CB-OV03', status: 'pending' }
+    );
+    mem.payments.push(
+      {
+        id: 'pay_ov_1',
+        reservation_id: 'res_ov_1',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_ov_1',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+      },
+      {
+        id: 'pay_ov_2',
+        reservation_id: 'res_ov_2',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_ov_2',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+      },
+      {
+        id: 'pay_ov_3',
+        reservation_id: 'res_ov_3',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_ov_3',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+      }
+    );
+
+    const makeOvPayload = (idx: number) => ({
+      id: `hp_pr_ov_${idx}`,
+      status: 'completed',
+      amount: '1,050.00',
+      currency: 'PHP',
+      reference_number: `CB-OV0${idx}`,
+      payments: [{ id: `hp_chg_ov_${idx}`, status: 'succeeded', amount: '1,050.00', currency: 'PHP' }],
+    });
+
+    const ovPayload1 = makeOvPayload(1);
+    const ovPayload2 = makeOvPayload(2);
+    const ovPayload3 = makeOvPayload(3);
+
+    mem.webhooks.push(
+      {
+        id: 'wh_ov_1',
+        provider_name: 'hitpay',
+        provider_event_id: 'hp_pr_hp_pr_ov_1_payment_request.completed',
+        event_type: 'payment_request.completed',
+        signature_verification_status: 'verified',
+        payload_hash: 'hash_ov_1',
+        processing_state: 'failed',
+        processing_claim_id: null,
+        processing_claim_expires_at: null,
+        failure_classification: 'transient',
+        next_retry_at: new Date(t0 - 10_000).toISOString(),
+        checkout_session_id: 'hp_pr_ov_1',
+        retry_count: 1,
+        max_retries: 5,
+        created_at: new Date(t0 - 30_000).toISOString(),
+        updated_at: new Date(t0 - 20_000).toISOString(),
+        payload: ovPayload1,
+      },
+      {
+        id: 'wh_ov_2',
+        provider_name: 'hitpay',
+        provider_event_id: 'hp_pr_hp_pr_ov_2_payment_request.completed',
+        event_type: 'payment_request.completed',
+        signature_verification_status: 'verified',
+        payload_hash: 'hash_ov_2',
+        processing_state: 'failed',
+        processing_claim_id: null,
+        processing_claim_expires_at: null,
+        failure_classification: 'transient',
+        next_retry_at: new Date(t0 - 5_000).toISOString(),
+        checkout_session_id: 'hp_pr_ov_2',
+        retry_count: 1,
+        max_retries: 5,
+        created_at: new Date(t0 - 25_000).toISOString(),
+        updated_at: new Date(t0 - 15_000).toISOString(),
+        payload: ovPayload2,
+      }
+    );
+
+    let worker1FirstEventStarted!: () => void;
+    const worker1StartedP = new Promise<void>((r) => {
+      worker1FirstEventStarted = r;
+    });
+    let releaseWorker1FirstEvent!: () => void;
+    const worker1ReleaseP = new Promise<void>((r) => {
+      releaseWorker1FirstEvent = r;
+    });
+
+    // Sub-case (a) + (b): Worker 1 stalls on wh_ov_1 for 65s, Worker 2 takes over and settles
+    // wh_ov_1, Worker 1 fails with 503 (must NOT overwrite wh_ov_1), then Worker 1 claims
+    // wh_ov_2 at T+70s and must receive a FULL 60s lease (T+130s).
+    const worker1Fetch = async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/v1/payment-requests/hp_pr_ov_1')) {
+        worker1FirstEventStarted();
+        await worker1ReleaseP;
+        // Return transient 503 after claim already expired & Worker 2 settled
+        return new Response('slow gateway timeout', { status: 503 });
+      }
+      if (u.endsWith('/v1/payment-requests/hp_pr_ov_2')) {
+        return new Response(JSON.stringify(ovPayload2), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const worker2Fetch = async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/v1/payment-requests/hp_pr_ov_1')) {
+        return new Response(JSON.stringify(ovPayload1), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const w1Promise = handleReconcileHitPayRequest(
+      new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TEST_CRON_SECRET}` },
+        body: JSON.stringify({ mode: 'retry_webhooks', limit: 2 }),
+      }),
+      {
+        supabaseAdmin: mem.supabaseAdmin,
+        env: BASE_ENV,
+        fetchFn: worker1Fetch,
+        retryDelaysMs: [0],
+        nowMsFn: () => simNowMs,
+      }
+    );
+
+    // Wait until Worker 1 has claimed wh_ov_1 at T=0 and paused on HitPay API
+    await worker1StartedP;
+    const w1Claim1 = mem.claimSnapshots.find((s) => s.id === 'wh_ov_1');
+    assert.ok(w1Claim1?.claimId, 'Worker 1 must record a unique processing_claim_id');
+    assert.equal(
+      w1Claim1?.expiresAt,
+      new Date(t0 + 60_000).toISOString(),
+      'Worker 1 claim on wh_ov_1 must expire at T+60s'
+    );
+
+    // Advance simulated clock past Worker 1's 60s lease (T+65s)
+    simNowMs = t0 + 65_000;
+
+    // Worker 2 overlaps while Worker 1 is still stalled, reclaims expired wh_ov_1, and settles it
+    const w2Res = await handleReconcileHitPayRequest(
+      new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TEST_CRON_SECRET}` },
+        body: JSON.stringify({ mode: 'retry_webhooks', limit: 1, checkout_session_id: 'hp_pr_ov_1' }),
+      }),
+      {
+        supabaseAdmin: mem.supabaseAdmin,
+        env: BASE_ENV,
+        fetchFn: worker2Fetch,
+        retryDelaysMs: [0],
+        nowMsFn: () => simNowMs,
+      }
+    );
+    assert.equal(w2Res.status, 200);
+    const w2Json = (await w2Res.json()) as Record<string, any>;
+    assert.equal(w2Json.staleClaimsRecovered, 1);
+    assert.equal(w2Json.webhooksSettled, 1);
+
+    const w2Claim1 = mem.claimSnapshots.filter((s) => s.id === 'wh_ov_1')[1];
+    assert.ok(w2Claim1?.claimId, 'Worker 2 must issue a unique replacement claim ID');
+    assert.notEqual(w2Claim1.claimId, w1Claim1.claimId, 'Replacement claim ID must differ from expired claim ID');
+    assert.equal(w2Claim1.expiresAt, new Date(t0 + 65_000 + 60_000).toISOString());
+
+    // Advance clock to T+70s and release slow Worker 1
+    simNowMs = t0 + 70_000;
+    releaseWorker1FirstEvent();
+
+    const w1Res = await w1Promise;
+    assert.equal(w1Res.status, 200);
+    const w1Json = (await w1Res.json()) as Record<string, any>;
+    assert.equal(w1Json.staleClaimsLost, 1, 'Expired Worker 1 failure must be rejected as stale claim');
+    assert.equal(w1Json.webhooksSettled, 1, 'Worker 1 must still settle wh_ov_2');
+
+    // Verify wh_ov_1 was NOT overwritten back to failed by expired Worker 1
+    const wh1Final = mem.webhooks.find((w) => w.id === 'wh_ov_1')!;
+    assert.equal(wh1Final.processing_state, 'processed', 'Expired worker must not overwrite processed state');
+    assert.equal(wh1Final.processing_claim_id, null);
+    assert.equal(wh1Final.processing_claim_expires_at, null);
+    assert.equal(mem.ledgerPostings.get('pay_ov_1'), 1, 'Exactly one capture & ledger posting for CB-OV01');
+    assert.equal(mem.issuedPasses.has('res_ov_1'), true);
+
+    // Verify wh_ov_2 received a FULL 60s lease calculated at claim time (T+70s -> T+130s, NOT T+60s!)
+    const w1Claim2 = mem.claimSnapshots.find((s) => s.id === 'wh_ov_2');
+    assert.ok(w1Claim2?.claimId, 'wh_ov_2 must receive its own unique claim ID');
+    assert.notEqual(w1Claim2.claimId, w1Claim1.claimId);
+    assert.equal(
+      w1Claim2.expiresAt,
+      new Date(t0 + 70_000 + 60_000).toISOString(),
+      'Later row in batch must receive full 60s lease computed when claimed, not at batch start'
+    );
+    assert.equal(mem.ledgerPostings.get('pay_ov_2'), 1, 'Exactly one capture & ledger posting for CB-OV02');
+
+    // Sub-case (c): Expired worker returns HTTP 200 completed after replacement worker already captured wh_ov_3
+    simNowMs = t0 + 200_000;
+    mem.webhooks.push({
+      id: 'wh_ov_3',
+      provider_name: 'hitpay',
+      provider_event_id: 'hp_pr_hp_pr_ov_3_payment_request.completed',
+      event_type: 'payment_request.completed',
+      signature_verification_status: 'verified',
+      payload_hash: 'hash_ov_3',
+      processing_state: 'failed',
+      processing_claim_id: null,
+      processing_claim_expires_at: null,
+      failure_classification: 'transient',
+      next_retry_at: new Date(simNowMs - 5_000).toISOString(),
+      checkout_session_id: 'hp_pr_ov_3',
+      retry_count: 1,
+      max_retries: 5,
+      created_at: new Date(simNowMs - 10_000).toISOString(),
+      updated_at: new Date(simNowMs - 10_000).toISOString(),
+      payload: ovPayload3,
+    });
+
+    let slowOkStarted!: () => void;
+    const slowOkStartedP = new Promise<void>((r) => {
+      slowOkStarted = r;
+    });
+    let releaseSlowOk!: () => void;
+    const slowOkReleaseP = new Promise<void>((r) => {
+      releaseSlowOk = r;
+    });
+
+    const slowOkP = handleReconcileHitPayRequest(
+      new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TEST_CRON_SECRET}` },
+        body: JSON.stringify({ mode: 'retry_webhooks', limit: 1, checkout_session_id: 'hp_pr_ov_3' }),
+      }),
+      {
+        supabaseAdmin: mem.supabaseAdmin,
+        env: BASE_ENV,
+        fetchFn: async () => {
+          slowOkStarted();
+          await slowOkReleaseP;
+          return new Response(JSON.stringify(ovPayload3), { status: 200 });
+        },
+        retryDelaysMs: [0],
+        nowMsFn: () => simNowMs,
+      }
+    );
+
+    await slowOkStartedP;
+    simNowMs += 65_000;
+
+    // Replacement worker reclaims & captures wh_ov_3
+    const replOkRes = await handleReconcileHitPayRequest(
+      new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TEST_CRON_SECRET}` },
+        body: JSON.stringify({ mode: 'retry_webhooks', limit: 1, checkout_session_id: 'hp_pr_ov_3' }),
+      }),
+      {
+        supabaseAdmin: mem.supabaseAdmin,
+        env: BASE_ENV,
+        fetchFn: async () => new Response(JSON.stringify(ovPayload3), { status: 200 }),
+        retryDelaysMs: [0],
+        nowMsFn: () => simNowMs,
+      }
+    );
+    assert.equal(((await replOkRes.json()) as any).webhooksSettled, 1);
+
+    // Release slow expired worker with HTTP 200 completed -> fenced RPC rejects with claim_lost
+    releaseSlowOk();
+    const slowOkJson = (await (await slowOkP).json()) as Record<string, any>;
+    assert.equal(slowOkJson.staleClaimsLost, 1, 'Expired worker capture attempt must report staleClaimsLost');
+    assert.equal(slowOkJson.webhooksSettled, 0, 'Expired worker must not report settlement');
+    assert.equal(mem.webhooks.find((w) => w.id === 'wh_ov_3')!.processing_state, 'processed');
+    assert.equal(mem.ledgerPostings.get('pay_ov_3'), 1, 'Exactly one capture & ledger posting for CB-OV03');
+    const ov3PassCalls = mem.rpcCalls.filter(
+      (c) => c.fn === 'issue_booking_pass_for_reservation' && c.params.p_reservation_id === 'res_ov_3'
+    );
+    assert.equal(ov3PassCalls.length, 1, 'QR pass RPC invoked exactly once for CB-OV03');
+  }
+  console.log('✓ 13. Overlapping workers: per-row full leases, expired worker fenced on failure & capture, single ledger posting');
 
   console.log('================================================================================');
   console.log('ALL HITPAY RELIABILITY REGRESSION TESTS PASSED ✓');

@@ -35,6 +35,10 @@ export function computeWebhookClaimExpiresIso(
   return new Date(nowMs + ttlMs).toISOString();
 }
 
+export function generateWebhookClaimId(): string {
+  return crypto.randomUUID();
+}
+
 export interface SupabaseAdminLike {
   from: (table: string) => any;
   rpc: (
@@ -78,6 +82,7 @@ export interface ExecuteIdempotentCaptureParams {
   requestStatus: string;
   paidAt?: string;
   verificationSource: HitPayVerificationSource;
+  claimId?: string;
   fetchFn?: HitPayFetchLike;
   emailFetchFn?: EmailFetchLike;
   generateQrPngBase64?: (qrToken: string) => Promise<string | undefined>;
@@ -199,6 +204,7 @@ export async function executeIdempotentHitPayCapture(
   params: ExecuteIdempotentCaptureParams
 ): Promise<{
   ok: boolean;
+  claimLost?: boolean;
   data?: Record<string, unknown>;
   error?: { message?: string; code?: string };
 }> {
@@ -215,6 +221,9 @@ export async function executeIdempotentHitPayCapture(
   };
   if (params.paidAt) {
     metadata.provider_paid_at = params.paidAt;
+  }
+  if (params.claimId) {
+    metadata.processing_claim_id = params.claimId;
   }
 
   const { data: processResult, error: processError } = await params.supabaseAdmin.rpc(
@@ -233,7 +242,17 @@ export async function executeIdempotentHitPayCapture(
   );
 
   if (processError) {
-    return { ok: false, error: processError };
+    const isClaimLost = /Stale webhook processing claim/i.test(String(processError.message || ''));
+    return { ok: false, claimLost: isClaimLost, error: processError };
+  }
+
+  if (processResult?.claim_lost === true || processResult?.status === 'stale_claim_rejected') {
+    return {
+      ok: false,
+      claimLost: true,
+      data: processResult as Record<string, unknown>,
+      error: { message: 'Stale webhook processing claim rejected.' },
+    };
   }
 
   // Strictly gate QR pass & confirmation email behind committed confirmation + settlement
@@ -254,8 +273,10 @@ export async function executeIdempotentHitPayCapture(
 
 /**
  * Updates `provider_webhook_events` failure state with bounded durable retry
- * metadata (next_retry_at, failure_classification, retry_count). Falls back to
- * core columns if optional 009b columns are absent in minimal test mocks.
+ * metadata (next_retry_at, failure_classification, retry_count). When `claimId`
+ * is provided, the update is fenced on `processing_state = 'processing'` AND
+ * `processing_claim_id = claimId` so an expired worker cannot overwrite a
+ * replacement worker's claim or completed result.
  */
 export async function recordWebhookInboxFailure(params: {
   supabaseAdmin: SupabaseAdminLike;
@@ -266,8 +287,14 @@ export async function recordWebhookInboxFailure(params: {
   maxRetries?: number;
   checkoutSessionId?: string;
   paymentId?: string;
+  claimId?: string;
   nowMs?: number;
-}): Promise<{ exhausted: boolean; nextRetryAt: string | null; retryCount: number }> {
+}): Promise<{
+  exhausted: boolean;
+  nextRetryAt: string | null;
+  retryCount: number;
+  claimLost: boolean;
+}> {
   const nowMs = params.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const maxRetries = params.maxRetries ?? HITPAY_WEBHOOK_MAX_RETRIES;
@@ -281,6 +308,7 @@ export async function recordWebhookInboxFailure(params: {
     last_error: params.reason,
     updated_at: nowIso,
     last_attempt_at: nowIso,
+    processing_claim_id: null,
     processing_claim_expires_at: null,
     failure_classification: params.retryable
       ? exhausted
@@ -294,10 +322,18 @@ export async function recordWebhookInboxFailure(params: {
     richUpdate.checkout_session_id = params.checkoutSessionId;
   }
 
-  const updateRes = await params.supabaseAdmin
+  let updateQuery = params.supabaseAdmin
     .from('provider_webhook_events')
     .update(richUpdate)
     .eq('id', params.inboxId);
+
+  if (params.claimId) {
+    updateQuery = updateQuery
+      .eq('processing_state', 'processing')
+      .eq('processing_claim_id', params.claimId);
+  }
+
+  const updateRes = await (params.claimId ? updateQuery.select('id') : updateQuery);
 
   if (updateRes?.error && /column .* does not exist/i.test(String(updateRes.error.message || ''))) {
     await params.supabaseAdmin
@@ -308,6 +344,14 @@ export async function recordWebhookInboxFailure(params: {
         updated_at: nowIso,
       })
       .eq('id', params.inboxId);
+  } else if (
+    params.claimId &&
+    !updateRes?.error &&
+    Array.isArray(updateRes?.data) &&
+    updateRes.data.length === 0
+  ) {
+    // Another worker reclaimed or finished this event — do not open review cases or claim ownership
+    return { exhausted: false, nextRetryAt: null, retryCount: prior, claimLost: true };
   }
 
   if (exhausted && params.paymentId) {
@@ -325,7 +369,7 @@ export async function recordWebhookInboxFailure(params: {
     }
   }
 
-  return { exhausted, nextRetryAt, retryCount: nextCount };
+  return { exhausted, nextRetryAt, retryCount: nextCount, claimLost: false };
 }
 
 /**

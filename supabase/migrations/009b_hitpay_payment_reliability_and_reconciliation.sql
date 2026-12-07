@@ -39,6 +39,7 @@ ALTER TABLE public.provider_webhook_events
     ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS max_retries INTEGER NOT NULL DEFAULT 5,
     ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS processing_claim_id UUID,
     ADD COLUMN IF NOT EXISTS processing_claim_expires_at TIMESTAMPTZ;
 
 DO $$
@@ -687,6 +688,7 @@ DECLARE
     v_clean_session_id TEXT;
     v_clean_currency VARCHAR(10);
     v_webhook RECORD;
+    v_caller_claim_id UUID := NULL;
     v_payment RECORD;
     v_reservation RECORD;
     v_court_id UUID;
@@ -1080,7 +1082,26 @@ BEGIN
             v_clean_currency, v_trusted_currency;
     END IF;
 
-    IF v_webhook.processing_state = 'processed' THEN
+    IF NULLIF(trim(COALESCE(p_metadata->>'processing_claim_id', '')), '') IS NOT NULL THEN
+        BEGIN
+            v_caller_claim_id := (trim(p_metadata->>'processing_claim_id'))::UUID;
+        EXCEPTION WHEN invalid_text_representation THEN
+            RAISE EXCEPTION 'Invalid processing_claim_id UUID supplied in metadata.';
+        END;
+    END IF;
+
+    IF v_webhook.processing_state IN ('processed', 'ignored_duplicate') THEN
+        IF v_caller_claim_id IS NOT NULL THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'status', 'stale_claim_rejected',
+                'claim_lost', true,
+                'already_processed', true,
+                'provider_event_id', p_provider_event_id,
+                'provider_payment_id', v_clean_payment_id
+            );
+        END IF;
+
         RETURN jsonb_build_object(
             'success', true,
             'status', 'already_processed',
@@ -1088,6 +1109,18 @@ BEGIN
             'provider_event_id', p_provider_event_id,
             'provider_payment_id', v_clean_payment_id
         );
+    END IF;
+
+    -- Fencing check: if the inbox row holds a claim ID or the caller supplied one,
+    -- require an exact match and active 'processing' state so an expired worker
+    -- cannot overwrite a replacement worker's claim or result.
+    IF v_webhook.processing_claim_id IS NOT NULL OR v_caller_claim_id IS NOT NULL THEN
+        IF v_caller_claim_id IS NULL
+           OR v_webhook.processing_claim_id IS DISTINCT FROM v_caller_claim_id
+           OR v_webhook.processing_state != 'processing' THEN
+            RAISE EXCEPTION 'Stale webhook processing claim: event % is not owned by the supplied claim.',
+                p_webhook_event_id;
+        END IF;
     END IF;
 
     SELECT * INTO v_existing_idemp
@@ -1158,9 +1191,11 @@ BEGIN
                 last_error = NULL,
                 failure_classification = NULL,
                 next_retry_at = NULL,
+                processing_claim_id = NULL,
                 processing_claim_expires_at = NULL,
                 updated_at = now()
-            WHERE id = p_webhook_event_id;
+            WHERE id = p_webhook_event_id
+              AND (v_caller_claim_id IS NULL OR processing_claim_id = v_caller_claim_id);
 
             RETURN jsonb_build_object(
                 'success', true,
@@ -1177,9 +1212,11 @@ BEGIN
                 last_error = NULL,
                 failure_classification = NULL,
                 next_retry_at = NULL,
+                processing_claim_id = NULL,
                 processing_claim_expires_at = NULL,
                 updated_at = now()
-            WHERE id = p_webhook_event_id;
+            WHERE id = p_webhook_event_id
+              AND (v_caller_claim_id IS NULL OR processing_claim_id = v_caller_claim_id);
 
             RETURN jsonb_build_object(
                 'success', true,
@@ -1282,9 +1319,11 @@ BEGIN
             last_error = NULL,
             failure_classification = NULL,
             next_retry_at = NULL,
+            processing_claim_id = NULL,
             processing_claim_expires_at = NULL,
             updated_at = now()
-        WHERE id = p_webhook_event_id;
+        WHERE id = p_webhook_event_id
+          AND (v_caller_claim_id IS NULL OR processing_claim_id = v_caller_claim_id);
 
         RETURN jsonb_build_object(
             'success', true,
@@ -1406,9 +1445,11 @@ BEGIN
             last_error = NULL,
             failure_classification = NULL,
             next_retry_at = NULL,
+            processing_claim_id = NULL,
             processing_claim_expires_at = NULL,
             updated_at = now()
-        WHERE id = p_webhook_event_id;
+        WHERE id = p_webhook_event_id
+          AND (v_caller_claim_id IS NULL OR processing_claim_id = v_caller_claim_id);
 
         RETURN jsonb_build_object(
             'success', true,
@@ -1526,9 +1567,11 @@ BEGIN
             last_error = NULL,
             failure_classification = NULL,
             next_retry_at = NULL,
+            processing_claim_id = NULL,
             processing_claim_expires_at = NULL,
             updated_at = now()
-        WHERE id = p_webhook_event_id;
+        WHERE id = p_webhook_event_id
+          AND (v_caller_claim_id IS NULL OR processing_claim_id = v_caller_claim_id);
 
         RETURN jsonb_build_object(
             'success', true,

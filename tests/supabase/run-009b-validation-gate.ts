@@ -943,6 +943,200 @@ async function main() {
     assert.equal(eligible.rows[0].id, bStarveNew.payment_id, 'Eligible newer payment must not be starved by older ineligible rows');
     console.log('✓ Step 10: Pre-limit SQL eligibility query excludes confirmed_unpaid/resolved/exhausted rows cleanly');
 
+    // ------------------------------------------------------------------
+    // Step 11: Unique processing_claim_id fencing inside process_verified_payment_event
+    //          (expired worker cannot overwrite replacement worker's claim or result;
+    //           exactly ONE capture and ONE ledger posting occur)
+    // ------------------------------------------------------------------
+    const bFence = await createBoundHitPayBooking(db, { key: 'claim_fence', day: day2, hour: 18 });
+    const whFence = await insertVerifiedWebhook(
+      db,
+      `hp_pr_${bFence.checkoutSessionId}_payment_request.completed`,
+      'payment_request.completed',
+      {
+        id: bFence.checkoutSessionId,
+        payment_id: 'chg_fence_1',
+        status: 'completed',
+        amount: '1050.00',
+        currency: 'PHP',
+        reference_number: bFence.reference_code,
+      },
+      bFence.checkoutSessionId
+    );
+
+    const claimWorker1 = crypto.randomUUID();
+    const claimWorker2 = crypto.randomUUID();
+    assert.notEqual(claimWorker1, claimWorker2);
+
+    // Worker 1 initially claims row, then expires and Worker 2 reclaims with claimWorker2
+    await db.query(
+      `UPDATE public.provider_webhook_events
+       SET processing_state = 'processing',
+           processing_claim_id = $2::uuid,
+           processing_claim_expires_at = now() + interval '60 seconds'
+       WHERE id = $1`,
+      [whFence, claimWorker2]
+    );
+
+    // Malformed UUID in processing_claim_id is rejected
+    await expectError(
+      () =>
+        asRole(db, 'service_role', null, async () =>
+          db.query(
+            `SELECT public.process_verified_payment_event($1, 'hitpay', $2, 'chg_fence_1', $3, 1050.00, 'PHP', 'wh_proc_fence_baduuid', $4::jsonb)`,
+            [
+              whFence,
+              `hp_pr_${bFence.checkoutSessionId}_payment_request.completed`,
+              bFence.checkoutSessionId,
+              JSON.stringify({
+                gateway_reverified: true,
+                hitpay_request_status: 'completed',
+                hitpay_verified_amount: 1050.0,
+                hitpay_verified_payment_id: 'chg_fence_1',
+                reference_number: bFence.reference_code,
+                processing_claim_id: 'not-a-uuid',
+              }),
+            ]
+          )
+        ),
+      /Invalid processing_claim_id/i,
+      'Malformed processing_claim_id must be rejected'
+    );
+
+    // Expired Worker 1 calling with stale claimWorker1 fails while Worker 2 owns the claim
+    await expectError(
+      () =>
+        asRole(db, 'service_role', null, async () =>
+          db.query(
+            `SELECT public.process_verified_payment_event($1, 'hitpay', $2, 'chg_fence_1', $3, 1050.00, 'PHP', 'wh_proc_fence_w1', $4::jsonb)`,
+            [
+              whFence,
+              `hp_pr_${bFence.checkoutSessionId}_payment_request.completed`,
+              bFence.checkoutSessionId,
+              JSON.stringify({
+                gateway_reverified: true,
+                hitpay_request_status: 'completed',
+                hitpay_verified_amount: 1050.0,
+                hitpay_verified_payment_id: 'chg_fence_1',
+                reference_number: bFence.reference_code,
+                processing_claim_id: claimWorker1,
+              }),
+            ]
+          )
+        ),
+      /Stale webhook processing claim/i,
+      'Expired worker claim ID must be rejected while replacement worker owns row'
+    );
+
+    // Caller omitting processing_claim_id also fails when row is actively claimed
+    await expectError(
+      () =>
+        asRole(db, 'service_role', null, async () =>
+          db.query(
+            `SELECT public.process_verified_payment_event($1, 'hitpay', $2, 'chg_fence_1', $3, 1050.00, 'PHP', 'wh_proc_fence_noclaim', $4::jsonb)`,
+            [
+              whFence,
+              `hp_pr_${bFence.checkoutSessionId}_payment_request.completed`,
+              bFence.checkoutSessionId,
+              JSON.stringify({
+                gateway_reverified: true,
+                hitpay_request_status: 'completed',
+                hitpay_verified_amount: 1050.0,
+                hitpay_verified_payment_id: 'chg_fence_1',
+                reference_number: bFence.reference_code,
+              }),
+            ]
+          )
+        ),
+      /Stale webhook processing claim/i,
+      'Missing processing_claim_id must be rejected on claimed row'
+    );
+
+    // Zero premature writes before Worker 2 settles
+    const fenceTxBefore = await db.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM public.financial_transactions WHERE reference_id = $1`,
+      [bFence.reservation_id]
+    );
+    assert.equal(fenceTxBefore.rows[0].cnt, '0');
+
+    // Replacement Worker 2 calling with current claimWorker2 settles cleanly & clears claim
+    const fenceW2Res = await asRole(db, 'service_role', null, async () =>
+      db.query<{ res: any }>(
+        `SELECT public.process_verified_payment_event($1, 'hitpay', $2, 'chg_fence_1', $3, 1050.00, 'PHP', 'wh_proc_fence_w2', $4::jsonb) AS res`,
+        [
+          whFence,
+          `hp_pr_${bFence.checkoutSessionId}_payment_request.completed`,
+          bFence.checkoutSessionId,
+          JSON.stringify({
+            gateway_reverified: true,
+            hitpay_request_status: 'completed',
+            hitpay_verified_amount: 1050.0,
+            hitpay_verified_payment_id: 'chg_fence_1',
+            reference_number: bFence.reference_code,
+            processing_claim_id: claimWorker2,
+          }),
+        ]
+      )
+    );
+    assert.equal(fenceW2Res.rows[0].res.outcome, 'confirmed_and_settled');
+
+    const whFenceAfterW2 = await db.query<{
+      processing_state: string;
+      processing_claim_id: string | null;
+      processing_claim_expires_at: string | null;
+    }>(
+      `SELECT processing_state, processing_claim_id::text, processing_claim_expires_at::text
+       FROM public.provider_webhook_events WHERE id = $1`,
+      [whFence]
+    );
+    assert.equal(whFenceAfterW2.rows[0].processing_state, 'processed');
+    assert.equal(whFenceAfterW2.rows[0].processing_claim_id, null, 'Claim ID cleared on settlement');
+    assert.equal(whFenceAfterW2.rows[0].processing_claim_expires_at, null, 'Claim expiry cleared on settlement');
+
+    // Late expired Worker 1 arriving AFTER Worker 2 completed -> stale_claim_rejected, zero writes
+    const fenceW1Late = await asRole(db, 'service_role', null, async () =>
+      db.query<{ res: any }>(
+        `SELECT public.process_verified_payment_event($1, 'hitpay', $2, 'chg_fence_1', $3, 1050.00, 'PHP', 'wh_proc_fence_w1_late', $4::jsonb) AS res`,
+        [
+          whFence,
+          `hp_pr_${bFence.checkoutSessionId}_payment_request.completed`,
+          bFence.checkoutSessionId,
+          JSON.stringify({
+            gateway_reverified: true,
+            hitpay_request_status: 'completed',
+            hitpay_verified_amount: 1050.0,
+            hitpay_verified_payment_id: 'chg_fence_1',
+            reference_number: bFence.reference_code,
+            processing_claim_id: claimWorker1,
+          }),
+        ]
+      )
+    );
+    assert.equal(fenceW1Late.rows[0].res.success, false);
+    assert.equal(fenceW1Late.rows[0].res.status, 'stale_claim_rejected');
+    assert.equal(fenceW1Late.rows[0].res.claim_lost, true);
+    assert.equal(fenceW1Late.rows[0].res.already_processed, true);
+
+    // Exactly ONE financial transaction & balanced ledger posting
+    const fenceTxAfter = await db.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM public.financial_transactions WHERE reference_id = $1`,
+      [bFence.reservation_id]
+    );
+    assert.equal(fenceTxAfter.rows[0].cnt, '1', 'Only one financial_transactions row may exist');
+    const fenceLedger = await db.query<{ entry_direction: string; total: string }>(
+      `SELECT le.entry_direction, sum(le.amount)::text AS total
+       FROM public.ledger_entries le
+       JOIN public.financial_transactions ft ON ft.id = le.transaction_id
+       WHERE ft.reference_id = $1
+       GROUP BY le.entry_direction`,
+      [bFence.reservation_id]
+    );
+    const fenceDeb = fenceLedger.rows.find((r) => r.entry_direction === 'DEBIT')?.total;
+    const fenceCred = fenceLedger.rows.find((r) => r.entry_direction === 'CREDIT')?.total;
+    assert.equal(Number(fenceDeb), 1050);
+    assert.equal(Number(fenceCred), 1050);
+    console.log('✓ Step 11: Unique processing_claim_id fencing blocks stale/missing claims and guarantees single ledger posting');
+
     console.log('================================================================================');
     console.log('ALL 009B VALIDATION GATE CHECKS PASSED ✓');
     console.log('================================================================================');

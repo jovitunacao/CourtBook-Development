@@ -23,6 +23,7 @@ import {
 } from '../_shared/hitpay.ts';
 import {
   computeWebhookClaimExpiresIso,
+  generateWebhookClaimId,
   reconcileSingleHitPayPayment,
   recordWebhookInboxFailure,
   HITPAY_RECONCILE_MAX_ATTEMPTS,
@@ -43,6 +44,7 @@ export interface ReconcileHitPayDeps {
   generateQrPngBase64?: (qrToken: string) => Promise<string | undefined>;
   retryDelaysMs?: number[];
   nowMs?: number;
+  nowMsFn?: () => number;
 }
 
 type ReconcileMode = 'all' | 'retry_webhooks' | 'reconcile_payments' | 'expire_ready';
@@ -199,17 +201,18 @@ export async function handleReconcileHitPayRequest(
     }
   }
 
-  const nowMs = deps.nowMs ?? Date.now();
-  const nowIso = new Date(nowMs).toISOString();
-  const staleCutoffIso = new Date(nowMs - HITPAY_WEBHOOK_CLAIM_TTL_MS).toISOString();
-  const claimExpiresIso = computeWebhookClaimExpiresIso(nowMs);
+  const getNowMs = () => (deps.nowMsFn ? deps.nowMsFn() : deps.nowMs ?? Date.now());
+  const batchStartMs = getNowMs();
+  const batchStartIso = new Date(batchStartMs).toISOString();
+  const staleCutoffIso = new Date(batchStartMs - HITPAY_WEBHOOK_CLAIM_TTL_MS).toISOString();
   const retryDelaysMs = Array.isArray(deps.retryDelaysMs) ? deps.retryDelaysMs : [250, 600];
 
   const summary = {
     mode,
-    executedAt: nowIso,
+    executedAt: batchStartIso,
     webhooksRetried: 0,
     staleClaimsRecovered: 0,
+    staleClaimsLost: 0,
     webhooksSettled: 0,
     webhooksDeferred: 0,
     webhooksExhausted: 0,
@@ -231,14 +234,14 @@ export async function handleReconcileHitPayRequest(
     let whQuery = deps.supabaseAdmin
       .from('provider_webhook_events')
       .select(
-        'id, provider_event_id, event_type, payload, retry_count, max_retries, checkout_session_id, processing_state, processing_claim_expires_at, updated_at'
+        'id, provider_event_id, event_type, payload, retry_count, max_retries, checkout_session_id, processing_state, processing_claim_id, processing_claim_expires_at, updated_at'
       )
       .eq('provider_name', 'hitpay')
       .eq('signature_verification_status', 'verified')
       .or(
         [
-          `and(processing_state.eq.failed,failure_classification.eq.transient,next_retry_at.lte.${nowIso})`,
-          `and(processing_state.eq.processing,processing_claim_expires_at.lte.${nowIso})`,
+          `and(processing_state.eq.failed,failure_classification.eq.transient,next_retry_at.lte.${batchStartIso})`,
+          `and(processing_state.eq.processing,processing_claim_expires_at.lte.${batchStartIso})`,
           `and(processing_state.eq.processing,processing_claim_expires_at.is.null,updated_at.lte.${staleCutoffIso})`,
           `and(processing_state.eq.pending,updated_at.lte.${staleCutoffIso})`,
         ].join(',')
@@ -259,6 +262,13 @@ export async function handleReconcileHitPayRequest(
       const priorRetryCount = Math.max(0, Number(row.retry_count ?? 0));
       const maxRetries = Math.max(1, Number(row.max_retries ?? HITPAY_WEBHOOK_MAX_RETRIES));
 
+      // Calculate each row's claim expiry AT THE MOMENT THAT ROW IS CLAIMED so a slow
+      // earlier event never shortens the lease granted to later rows in the batch.
+      const rowClaimMs = getNowMs();
+      const rowClaimIso = new Date(rowClaimMs).toISOString();
+      const rowClaimExpiresIso = computeWebhookClaimExpiresIso(rowClaimMs);
+      const claimId = generateWebhookClaimId();
+
       if (priorRetryCount >= maxRetries) {
         if (isStaleProcessing || priorState === 'pending') {
           await recordWebhookInboxFailure({
@@ -269,29 +279,36 @@ export async function handleReconcileHitPayRequest(
             priorRetryCount,
             maxRetries,
             checkoutSessionId: row.checkout_session_id || undefined,
-            nowMs,
+            claimId: isStaleProcessing && row.processing_claim_id ? String(row.processing_claim_id) : undefined,
+            nowMs: rowClaimMs,
           });
           summary.webhooksExhausted += 1;
         }
         continue;
       }
 
-      // Atomically claim processing lease with an explicit expiration timestamp
-      // so concurrent cron runs never double-process a due retry or stale claim.
+      // Atomically claim processing lease with a unique fencing token (`processing_claim_id`)
+      // and a fresh expiration timestamp computed right now.
       let claimQuery = deps.supabaseAdmin
         .from('provider_webhook_events')
         .update({
           processing_state: 'processing',
-          processing_claim_expires_at: claimExpiresIso,
-          last_attempt_at: nowIso,
-          updated_at: nowIso,
+          processing_claim_id: claimId,
+          processing_claim_expires_at: rowClaimExpiresIso,
+          last_attempt_at: rowClaimIso,
+          updated_at: rowClaimIso,
           ...(isStaleProcessing ? { last_error: 'Recovered stale processing claim' } : {}),
         })
         .eq('id', row.id)
         .eq('processing_state', priorState);
 
-      if (isStaleProcessing && row.updated_at) {
-        claimQuery = claimQuery.eq('updated_at', row.updated_at);
+      if (isStaleProcessing) {
+        if (row.processing_claim_id) {
+          claimQuery = claimQuery.eq('processing_claim_id', row.processing_claim_id);
+        }
+        if (row.updated_at) {
+          claimQuery = claimQuery.eq('updated_at', row.updated_at);
+        }
       }
 
       const { data: leased, error: leaseErr } = await claimQuery.select('id').single();
@@ -317,6 +334,7 @@ export async function handleReconcileHitPayRequest(
         storedProviderEventId: String(row.provider_event_id || ''),
         priorRetryCount,
         maxRetries,
+        claimId,
         verificationSource: 'webhook_retry',
         config,
         deps: {
@@ -326,11 +344,13 @@ export async function handleReconcileHitPayRequest(
           emailFetchFn: deps.emailFetchFn,
           generateQrPngBase64: deps.generateQrPngBase64,
           retryDelaysMs,
-          nowMs,
+          nowMsFn: getNowMs,
         },
       });
 
-      if (res.httpStatus >= 200 && res.httpStatus < 300) {
+      if (res.claimLost) {
+        summary.staleClaimsLost += 1;
+      } else if (res.httpStatus >= 200 && res.httpStatus < 300) {
         summary.webhooksSettled += 1;
       } else if (res.exhausted) {
         summary.webhooksExhausted += 1;
@@ -416,7 +436,7 @@ export async function handleReconcileHitPayRequest(
         emailFetchFn: deps.emailFetchFn,
         generateQrPngBase64: deps.generateQrPngBase64,
         retryDelaysMs,
-        nowMs,
+        nowMs: getNowMs(),
       });
 
       summary.paymentOutcomes.push(outcome);
