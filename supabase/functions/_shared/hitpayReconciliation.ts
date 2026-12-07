@@ -26,6 +26,14 @@ export const HITPAY_WEBHOOK_MAX_RETRIES = 5;
 export const HITPAY_RECONCILE_MAX_ATTEMPTS = 6;
 export const HITPAY_RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800] as const;
 export const HITPAY_OUTAGE_GRACE_EXTENSION_MINUTES = 10;
+export const HITPAY_WEBHOOK_CLAIM_TTL_MS = 60_000;
+
+export function computeWebhookClaimExpiresIso(
+  nowMs: number = Date.now(),
+  ttlMs: number = HITPAY_WEBHOOK_CLAIM_TTL_MS
+): string {
+  return new Date(nowMs + ttlMs).toISOString();
+}
 
 export interface SupabaseAdminLike {
   from: (table: string) => any;
@@ -273,6 +281,7 @@ export async function recordWebhookInboxFailure(params: {
     last_error: params.reason,
     updated_at: nowIso,
     last_attempt_at: nowIso,
+    processing_claim_expires_at: null,
     failure_classification: params.retryable
       ? exhausted
         ? 'exhausted'

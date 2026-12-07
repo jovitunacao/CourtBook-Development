@@ -81,12 +81,68 @@ function createInMemorySupabase() {
   const applyFilters = (rows: any[], filters: Array<(r: any) => boolean>) =>
     rows.filter((r) => filters.every((f) => f(r)));
 
+  const splitTopLevelCommas = (expr: string): string[] => {
+    const out: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < expr.length; i++) {
+      const ch = expr[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      else if (ch === ',' && depth === 0) {
+        out.push(expr.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    const tail = expr.slice(start).trim();
+    if (tail) out.push(tail);
+    return out;
+  };
+
+  const evalPostgrestClause = (row: Record<string, any>, clause: string): boolean => {
+    if (clause.startsWith('and(') && clause.endsWith(')')) {
+      return splitTopLevelCommas(clause.slice(4, -1)).every((sub) => evalPostgrestClause(row, sub));
+    }
+    if (clause.startsWith('or(') && clause.endsWith(')')) {
+      return splitTopLevelCommas(clause.slice(3, -1)).some((sub) => evalPostgrestClause(row, sub));
+    }
+    const firstDot = clause.indexOf('.');
+    const secondDot = clause.indexOf('.', firstDot + 1);
+    if (firstDot === -1 || secondDot === -1) return false;
+    const col = clause.slice(0, firstDot);
+    const op = clause.slice(firstDot + 1, secondDot);
+    const rawVal = clause.slice(secondDot + 1);
+    const cell = row[col];
+
+    if (op === 'is' && rawVal === 'null') return cell === null || cell === undefined;
+    if (op === 'eq') return String(cell ?? '') === rawVal;
+    if (op === 'lt') return Number(cell) < Number(rawVal);
+    if (op === 'lte') {
+      if (!cell) return false;
+      const cellTs = Date.parse(String(cell));
+      const valTs = Date.parse(rawVal);
+      return Number.isFinite(cellTs) && Number.isFinite(valTs)
+        ? cellTs <= valTs
+        : Number(cell) <= Number(rawVal);
+    }
+    if (op === 'in' && rawVal.startsWith('(') && rawVal.endsWith(')')) {
+      const vals = rawVal
+        .slice(1, -1)
+        .split(',')
+        .map((s) => s.trim());
+      return vals.includes(String(cell ?? ''));
+    }
+    return false;
+  };
+
   const from = (table: string) => {
     const rows = getTable(table);
     const filters: Array<(r: any) => boolean> = [];
     let updatePatch: Record<string, any> | null = null;
     let insertRow: Record<string, any> | null = null;
     let limitVal: number | null = null;
+    let orderCol: string | null = null;
+    let orderAsc = true;
 
     const builder: any = {
       select: () => builder,
@@ -105,12 +161,21 @@ function createInMemorySupabase() {
         }
         return builder;
       },
+      or: (expr: string) => {
+        const branches = splitTopLevelCommas(expr);
+        filters.push((r) => branches.some((b) => evalPostgrestClause(r, b)));
+        return builder;
+      },
       lte: (col: string, val: string) => {
         const target = Date.parse(val);
         filters.push((r) => r[col] && Date.parse(r[col]) <= target);
         return builder;
       },
-      order: () => builder,
+      order: (col: string, opts?: { ascending?: boolean }) => {
+        orderCol = col;
+        orderAsc = opts?.ascending !== false;
+        return builder;
+      },
       limit: (n: number) => {
         limitVal = n;
         return builder;
@@ -165,7 +230,14 @@ function createInMemorySupabase() {
           for (const m of matched) Object.assign(m, updatePatch);
           return Promise.resolve({ data: matched, error: null }).then(resolve);
         }
-        const out = limitVal !== null ? matched.slice(0, limitVal) : matched;
+        const sorted = orderCol
+          ? [...matched].sort((a, b) => {
+              const av = String(a[orderCol!] ?? '');
+              const bv = String(b[orderCol!] ?? '');
+              return orderAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+            })
+          : matched;
+        const out = limitVal !== null ? sorted.slice(0, limitVal) : sorted;
         return Promise.resolve({ data: out.map((r) => ({ ...r })), error: null }).then(resolve);
       },
     };
@@ -182,6 +254,7 @@ function createInMemorySupabase() {
       if (pay.status === 'captured') {
         if (wh) {
           wh.processing_state = 'ignored_duplicate';
+          wh.processing_claim_expires_at = null;
           wh.next_retry_at = null;
           wh.failure_classification = null;
         }
@@ -205,6 +278,7 @@ function createInMemorySupabase() {
       if (res) res.status = 'confirmed';
       if (wh) {
         wh.processing_state = 'processed';
+        wh.processing_claim_expires_at = null;
         wh.next_retry_at = null;
         wh.failure_classification = null;
       }
@@ -819,6 +893,257 @@ async function run() {
     assert.equal(uncfg.status, 503);
   }
   console.log('✓ 10. Reconciliation endpoint enforces constant-time bearer auth & non-wildcard CORS');
+
+  // 11. Pre-limit candidate eligibility filtering prevents old confirmed_unpaid,
+  //     resolved, and exhausted unresolved rows from starving newer pending payments
+  {
+    const mem = createInMemorySupabase();
+    const ineligibleSpecs = [
+      { id: 'old_1', status: 'confirmed_unpaid', attempts: 1, ts: '2026-12-07T01:00:00.000Z' },
+      { id: 'old_2', status: 'confirmed_unpaid', attempts: 2, ts: '2026-12-07T01:01:00.000Z' },
+      { id: 'old_3', status: 'resolved', attempts: 1, ts: '2026-12-07T01:02:00.000Z' },
+      { id: 'old_4', status: 'unresolved', attempts: 6, ts: '2026-12-07T01:03:00.000Z' },
+      { id: 'old_5', status: 'unresolved', attempts: 9, ts: '2026-12-07T01:04:00.000Z' },
+    ];
+    for (const s of ineligibleSpecs) {
+      mem.reservations.push({ id: `res_${s.id}`, reference_code: `CB-${s.id.toUpperCase()}`, status: 'expired' });
+      mem.payments.push({
+        id: `pay_${s.id}`,
+        reservation_id: `res_${s.id}`,
+        provider_name: 'hitpay',
+        checkout_session_id: `hp_pr_${s.id}`,
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+        reconciliation_status: s.status,
+        reconciliation_attempts: s.attempts,
+        created_at: s.ts,
+      });
+    }
+
+    // Two newer eligible payments behind the 5 ineligible rows
+    mem.reservations.push(
+      { id: 'res_new_1', reference_code: 'CB-NEW01', status: 'pending' },
+      { id: 'res_new_2', reference_code: 'CB-NEW02', status: 'pending' }
+    );
+    mem.payments.push(
+      {
+        id: 'pay_new_1',
+        reservation_id: 'res_new_1',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_new_1',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+        reconciliation_status: 'none',
+        reconciliation_attempts: 0,
+        created_at: '2026-12-07T06:00:00.000Z',
+      },
+      {
+        id: 'pay_new_2',
+        reservation_id: 'res_new_2',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_new_2',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+        reconciliation_status: 'unresolved',
+        reconciliation_attempts: 2,
+        created_at: '2026-12-07T06:01:00.000Z',
+      }
+    );
+
+    const fetchedUrls: string[] = [];
+    const batchFetch = async (url: string | URL | Request) => {
+      const u = String(url);
+      fetchedUrls.push(u);
+      if (u.endsWith('/v1/payment-requests/hp_pr_new_1')) {
+        return new Response(
+          JSON.stringify({
+            id: 'hp_pr_new_1',
+            status: 'completed',
+            amount: '1,050.00',
+            currency: 'PHP',
+            reference_number: 'CB-NEW01',
+            payments: [{ id: 'hp_chg_new_1', status: 'succeeded', amount: '1,050.00', currency: 'PHP' }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.endsWith('/v1/payment-requests/hp_pr_new_2')) {
+        return new Response(
+          JSON.stringify({
+            id: 'hp_pr_new_2',
+            status: 'completed',
+            amount: '1,050.00',
+            currency: 'PHP',
+            reference_number: 'CB-NEW02',
+            payments: [{ id: 'hp_chg_new_2', status: 'succeeded', amount: '1,050.00', currency: 'PHP' }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const req = new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${TEST_CRON_SECRET}`,
+      },
+      body: JSON.stringify({ mode: 'reconcile_payments', limit: 2 }),
+    });
+    const res = await handleReconcileHitPayRequest(req, {
+      supabaseAdmin: mem.supabaseAdmin,
+      env: BASE_ENV,
+      fetchFn: batchFetch,
+      retryDelaysMs: [0],
+    });
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as Record<string, any>;
+    assert.equal(json.paymentsChecked, 2, 'Both newer eligible payments must fill the limit=2 batch');
+    assert.equal(json.paymentsCaptured, 2);
+    assert.equal(fetchedUrls.some((u) => u.includes('old_')), false, 'Old ineligible rows must never be fetched');
+  }
+  console.log('✓ 11. Pre-limit eligibility filter prevents old confirmed_unpaid/resolved/exhausted rows from starving newer payments');
+
+  // 12. Expiring webhook processing claims & stale-claim recovery (both worker & duplicate webhook)
+  {
+    const mem = createInMemorySupabase();
+    const baseMs = Date.parse('2026-12-07T06:45:00.000Z');
+    mem.reservations.push(
+      { id: 'res_stale_1', reference_code: 'CB-STL01', status: 'pending' },
+      { id: 'res_stale_2', reference_code: 'CB-STL02', status: 'pending' }
+    );
+    mem.payments.push(
+      {
+        id: 'pay_stale_1',
+        reservation_id: 'res_stale_1',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_stl_1',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+      },
+      {
+        id: 'pay_stale_2',
+        reservation_id: 'res_stale_2',
+        provider_name: 'hitpay',
+        checkout_session_id: 'hp_pr_stl_2',
+        expected_amount: 1050,
+        currency: 'PHP',
+        status: 'pending',
+      }
+    );
+
+    const stlPayload1 = {
+      id: 'hp_pr_stl_1',
+      status: 'completed',
+      amount: '1,050.00',
+      currency: 'PHP',
+      reference_number: 'CB-STL01',
+      payments: [{ id: 'hp_chg_stl_1', status: 'succeeded', amount: '1,050.00', currency: 'PHP' }],
+    };
+    const stlPayload2 = {
+      id: 'hp_pr_stl_2',
+      status: 'completed',
+      amount: '1,050.00',
+      currency: 'PHP',
+      reference_number: 'CB-STL02',
+      payments: [{ id: 'hp_chg_stl_2', status: 'succeeded', amount: '1,050.00', currency: 'PHP' }],
+    };
+    const hash1 = crypto.createHash('sha256').update(JSON.stringify(stlPayload1)).digest('hex');
+
+    // Seed stuck processing claim #1 (explicit future expiry first -> must return 409 on duplicate)
+    mem.webhooks.push({
+      id: 'wh_stale_1',
+      provider_name: 'hitpay',
+      provider_event_id: 'hp_pr_hp_pr_stl_1_payment_request.completed',
+      event_type: 'payment_request.completed',
+      signature_verification_status: 'verified',
+      payload_hash: hash1,
+      processing_state: 'processing',
+      processing_claim_expires_at: new Date(baseMs + 30_000).toISOString(),
+      checkout_session_id: 'hp_pr_stl_1',
+      retry_count: 0,
+      max_retries: 5,
+      updated_at: new Date(baseMs - 30_000).toISOString(),
+      payload: stlPayload1,
+    });
+    // Seed legacy stuck processing claim #2 (null expiry, updated_at 90s ago -> stale)
+    mem.webhooks.push({
+      id: 'wh_stale_2',
+      provider_name: 'hitpay',
+      provider_event_id: 'hp_pr_hp_pr_stl_2_payment_request.completed',
+      event_type: 'payment_request.completed',
+      signature_verification_status: 'verified',
+      payload_hash: 'hash_2',
+      processing_state: 'processing',
+      processing_claim_expires_at: null,
+      checkout_session_id: 'hp_pr_stl_2',
+      retry_count: 0,
+      max_retries: 5,
+      updated_at: new Date(baseMs - 90_000).toISOString(),
+      payload: stlPayload2,
+    });
+
+    const stlFetch = async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/v1/payment-requests/hp_pr_stl_1')) {
+        return new Response(JSON.stringify(stlPayload1), { status: 200 });
+      }
+      if (u.endsWith('/v1/payment-requests/hp_pr_stl_2')) {
+        return new Response(JSON.stringify(stlPayload2), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    // Active claim on wh_stale_1 blocks concurrent duplicate webhook with 409
+    const dupActive = await handleHitPayWebhookRequest(
+      makeWebhookReq(stlPayload1, { eventType: 'completed', eventObject: 'payment_request' }),
+      { supabaseAdmin: mem.supabaseAdmin, env: BASE_ENV, fetchFn: stlFetch, retryDelaysMs: [0], nowMs: baseMs }
+    );
+    assert.equal(dupActive.status, 409, 'Active processing_claim_expires_at must block concurrent duplicate');
+
+    // Run worker at baseMs: only wh_stale_2 is stale right now (wh_stale_1 still active)
+    const run1 = await handleReconcileHitPayRequest(
+      new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TEST_CRON_SECRET}` },
+        body: JSON.stringify({ mode: 'retry_webhooks' }),
+      }),
+      { supabaseAdmin: mem.supabaseAdmin, env: BASE_ENV, fetchFn: stlFetch, retryDelaysMs: [0], nowMs: baseMs }
+    );
+    const j1 = (await run1.json()) as Record<string, any>;
+    assert.equal(j1.staleClaimsRecovered, 1);
+    assert.equal(j1.webhooksSettled, 1);
+    assert.equal(mem.reservations[1].status, 'confirmed');
+    assert.equal(mem.reservations[0].status, 'pending');
+
+    // Advance past wh_stale_1's claim expiration -> worker reclaims & settles wh_stale_1
+    const run2 = await handleReconcileHitPayRequest(
+      new Request('https://example.supabase.co/functions/v1/reconcile-hitpay-payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TEST_CRON_SECRET}` },
+        body: JSON.stringify({ mode: 'retry_webhooks' }),
+      }),
+      {
+        supabaseAdmin: mem.supabaseAdmin,
+        env: BASE_ENV,
+        fetchFn: stlFetch,
+        retryDelaysMs: [0],
+        nowMs: baseMs + 31_000,
+      }
+    );
+    const j2 = (await run2.json()) as Record<string, any>;
+    assert.equal(j2.staleClaimsRecovered, 1);
+    assert.equal(j2.webhooksSettled, 1);
+    assert.equal(mem.reservations[0].status, 'confirmed');
+    assert.equal(mem.webhooks[0].processing_claim_expires_at, null, 'Settled webhook must clear claim expiry');
+    assert.equal(mem.webhooks[0].processing_state, 'processed');
+  }
+  console.log('✓ 12. Expiring webhook processing claims block active races and recover stale claims cleanly');
 
   console.log('================================================================================');
   console.log('ALL HITPAY RELIABILITY REGRESSION TESTS PASSED ✓');

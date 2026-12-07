@@ -31,9 +31,11 @@ import {
   type HitPayFetchLike,
 } from '../_shared/hitpay.ts';
 import {
+  computeWebhookClaimExpiresIso,
   executeIdempotentHitPayCapture,
   recordWebhookInboxFailure,
   sha256Hex,
+  HITPAY_WEBHOOK_CLAIM_TTL_MS,
   HITPAY_WEBHOOK_MAX_RETRIES,
   type HitPayVerificationSource,
 } from '../_shared/hitpayReconciliation.ts';
@@ -470,6 +472,7 @@ export async function processVerifiedHitPayInboxEvent(params: {
           .from('provider_webhook_events')
           .update({
             processing_state: 'ignored_duplicate',
+            processing_claim_expires_at: null,
             processed_at: new Date(nowMs).toISOString(),
             last_error: null,
           })
@@ -673,6 +676,7 @@ export async function processVerifiedHitPayInboxEvent(params: {
       .from('provider_webhook_events')
       .update({
         processing_state: 'processed',
+        processing_claim_expires_at: null,
         processed_at: new Date(nowMs).toISOString(),
         last_error: null,
       })
@@ -795,6 +799,12 @@ export async function handleHitPayWebhookRequest(
   const eventType = normalized.eventType || 'unknown';
 
   // 3. Ingest HMAC-verified event into append-only provider_webhook_events inbox
+  //    with an immediate expiring processing claim so concurrent duplicates cannot race
+  //    and crashed workers are deterministically recovered once the claim expires.
+  const nowMs = deps.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const claimExpiresIso = computeWebhookClaimExpiresIso(nowMs);
+
   const insertPayload: Record<string, unknown> = {
     provider_name: 'hitpay',
     provider_event_id: providerEventId,
@@ -802,7 +812,9 @@ export async function handleHitPayWebhookRequest(
     signature_verification_status: 'verified',
     signature_header: signatureHeader,
     payload_hash: payloadHash,
-    processing_state: 'pending',
+    processing_state: 'processing',
+    processing_claim_expires_at: claimExpiresIso,
+    last_attempt_at: nowIso,
     last_error: null,
     payload: parsedPayload,
   };
@@ -818,10 +830,11 @@ export async function handleHitPayWebhookRequest(
 
   if (
     inboxError &&
-    insertPayload.checkout_session_id &&
-    /column .*checkout_session_id.* does not exist/i.test(String(inboxError.message || ''))
+    /column .* does not exist/i.test(String(inboxError.message || ''))
   ) {
     delete insertPayload.checkout_session_id;
+    delete insertPayload.processing_claim_expires_at;
+    delete insertPayload.last_attempt_at;
     const retryInsert = await deps.supabaseAdmin
       .from('provider_webhook_events')
       .insert(insertPayload)
@@ -838,7 +851,9 @@ export async function handleHitPayWebhookRequest(
     if (inboxError.code === '23505') {
       const { data: existingEvent, error: fetchErr } = await deps.supabaseAdmin
         .from('provider_webhook_events')
-        .select('id, payload_hash, processing_state, retry_count, updated_at, created_at')
+        .select(
+          'id, payload_hash, processing_state, processing_claim_expires_at, retry_count, updated_at, created_at'
+        )
         .eq('provider_name', 'hitpay')
         .eq('provider_event_id', providerEventId)
         .single();
@@ -888,11 +903,15 @@ export async function handleHitPayWebhookRequest(
       priorRetryCount = Math.max(0, Number(existingEvent.retry_count ?? 0));
 
       if (existingEvent.processing_state === 'processing') {
-        const leaseTimestamp = new Date(
-          existingEvent.updated_at || existingEvent.created_at
-        ).getTime();
-        const leaseAgeMs = (deps.nowMs ?? Date.now()) - leaseTimestamp;
-        if (leaseAgeMs < 60_000) {
+        const claimExpiryMs = existingEvent.processing_claim_expires_at
+          ? Date.parse(existingEvent.processing_claim_expires_at)
+          : NaN;
+        const claimIsActive = Number.isFinite(claimExpiryMs)
+          ? claimExpiryMs > nowMs
+          : nowMs - new Date(existingEvent.updated_at || existingEvent.created_at).getTime() <
+            HITPAY_WEBHOOK_CLAIM_TTL_MS;
+
+        if (claimIsActive) {
           return jsonResponse(
             {
               success: false,
@@ -908,8 +927,10 @@ export async function handleHitPayWebhookRequest(
           .from('provider_webhook_events')
           .update({
             processing_state: 'processing',
+            processing_claim_expires_at: claimExpiresIso,
+            last_attempt_at: nowIso,
             last_error: 'Recovered stale processing lease',
-            updated_at: new Date(deps.nowMs ?? Date.now()).toISOString(),
+            updated_at: nowIso,
           })
           .eq('id', existingEvent.id)
           .eq('processing_state', 'processing')
@@ -933,7 +954,13 @@ export async function handleHitPayWebhookRequest(
       } else {
         const { data: leased, error: leaseErr } = await deps.supabaseAdmin
           .from('provider_webhook_events')
-          .update({ processing_state: 'processing', last_error: null })
+          .update({
+            processing_state: 'processing',
+            processing_claim_expires_at: claimExpiresIso,
+            last_attempt_at: nowIso,
+            updated_at: nowIso,
+            last_error: null,
+          })
           .eq('id', existingEvent.id)
           .eq('processing_state', existingEvent.processing_state)
           .select('id')

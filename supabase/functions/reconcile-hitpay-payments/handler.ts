@@ -22,8 +22,11 @@ import {
   type HitPayFetchLike,
 } from '../_shared/hitpay.ts';
 import {
+  computeWebhookClaimExpiresIso,
   reconcileSingleHitPayPayment,
+  recordWebhookInboxFailure,
   HITPAY_RECONCILE_MAX_ATTEMPTS,
+  HITPAY_WEBHOOK_CLAIM_TTL_MS,
   HITPAY_WEBHOOK_MAX_RETRIES,
   type ReconcilePaymentOutcome,
   type SupabaseAdminLike,
@@ -198,12 +201,15 @@ export async function handleReconcileHitPayRequest(
 
   const nowMs = deps.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const staleCutoffIso = new Date(nowMs - HITPAY_WEBHOOK_CLAIM_TTL_MS).toISOString();
+  const claimExpiresIso = computeWebhookClaimExpiresIso(nowMs);
   const retryDelaysMs = Array.isArray(deps.retryDelaysMs) ? deps.retryDelaysMs : [250, 600];
 
   const summary = {
     mode,
     executedAt: nowIso,
     webhooksRetried: 0,
+    staleClaimsRecovered: 0,
     webhooksSettled: 0,
     webhooksDeferred: 0,
     webhooksExhausted: 0,
@@ -219,19 +225,25 @@ export async function handleReconcileHitPayRequest(
     paymentOutcomes: [] as ReconcilePaymentOutcome[],
   };
 
-  // Step A: Durable retry of due signature-verified webhook events
+  // Step A: Durable retry of due signature-verified webhook events AND recovery
+  // of stale/expired processing claims & orphaned pending rows (filtered BEFORE limit).
   if (mode === 'all' || mode === 'retry_webhooks') {
     let whQuery = deps.supabaseAdmin
       .from('provider_webhook_events')
       .select(
-        'id, provider_event_id, event_type, payload, retry_count, max_retries, checkout_session_id, processing_state'
+        'id, provider_event_id, event_type, payload, retry_count, max_retries, checkout_session_id, processing_state, processing_claim_expires_at, updated_at'
       )
       .eq('provider_name', 'hitpay')
       .eq('signature_verification_status', 'verified')
-      .eq('processing_state', 'failed')
-      .eq('failure_classification', 'transient')
-      .lte('next_retry_at', nowIso)
-      .order('next_retry_at', { ascending: true })
+      .or(
+        [
+          `and(processing_state.eq.failed,failure_classification.eq.transient,next_retry_at.lte.${nowIso})`,
+          `and(processing_state.eq.processing,processing_claim_expires_at.lte.${nowIso})`,
+          `and(processing_state.eq.processing,processing_claim_expires_at.is.null,updated_at.lte.${staleCutoffIso})`,
+          `and(processing_state.eq.pending,updated_at.lte.${staleCutoffIso})`,
+        ].join(',')
+      )
+      .order('updated_at', { ascending: true })
       .limit(limit);
 
     if (filterCheckoutSessionId) {
@@ -242,28 +254,57 @@ export async function handleReconcileHitPayRequest(
     const rows = Array.isArray(dueEvents) ? dueEvents : [];
 
     for (const row of rows) {
+      const priorState = String(row.processing_state || '');
+      const isStaleProcessing = priorState === 'processing';
       const priorRetryCount = Math.max(0, Number(row.retry_count ?? 0));
       const maxRetries = Math.max(1, Number(row.max_retries ?? HITPAY_WEBHOOK_MAX_RETRIES));
-      if (priorRetryCount >= maxRetries) continue;
 
-      // Atomically claim processing lease so concurrent cron runs never double-process
-      const { data: leased, error: leaseErr } = await deps.supabaseAdmin
+      if (priorRetryCount >= maxRetries) {
+        if (isStaleProcessing || priorState === 'pending') {
+          await recordWebhookInboxFailure({
+            supabaseAdmin: deps.supabaseAdmin,
+            inboxId: row.id,
+            reason: `Stale webhook claim exceeded max retries (${maxRetries}).`,
+            retryable: true,
+            priorRetryCount,
+            maxRetries,
+            checkoutSessionId: row.checkout_session_id || undefined,
+            nowMs,
+          });
+          summary.webhooksExhausted += 1;
+        }
+        continue;
+      }
+
+      // Atomically claim processing lease with an explicit expiration timestamp
+      // so concurrent cron runs never double-process a due retry or stale claim.
+      let claimQuery = deps.supabaseAdmin
         .from('provider_webhook_events')
         .update({
           processing_state: 'processing',
+          processing_claim_expires_at: claimExpiresIso,
           last_attempt_at: nowIso,
           updated_at: nowIso,
+          ...(isStaleProcessing ? { last_error: 'Recovered stale processing claim' } : {}),
         })
         .eq('id', row.id)
-        .eq('processing_state', 'failed')
-        .select('id')
-        .single();
+        .eq('processing_state', priorState);
+
+      if (isStaleProcessing && row.updated_at) {
+        claimQuery = claimQuery.eq('updated_at', row.updated_at);
+      }
+
+      const { data: leased, error: leaseErr } = await claimQuery.select('id').single();
 
       if (leaseErr || !leased) {
         continue;
       }
 
       summary.webhooksRetried += 1;
+      if (isStaleProcessing) {
+        summary.staleClaimsRecovered += 1;
+      }
+
       const payloadObj =
         row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
           ? (row.payload as Record<string, unknown>)
@@ -301,8 +342,10 @@ export async function handleReconcileHitPayRequest(
     }
   }
 
-  // Step B: Scheduled API reconciliation of unresolved bound HitPay checkouts
-  // Covers payments with active holds AND payments whose holds have already expired.
+  // Step B: Scheduled API reconciliation of unresolved bound HitPay checkouts.
+  // Eligibility is filtered IN THE DATABASE QUERY BEFORE .limit(limit) so old
+  // confirmed_unpaid, resolved, or exhausted unresolved rows cannot starve newer
+  // pending payments.
   if (mode === 'all' || mode === 'reconcile_payments') {
     let payQuery = deps.supabaseAdmin
       .from('payments')
@@ -312,6 +355,9 @@ export async function handleReconcileHitPayRequest(
       .eq('provider_name', 'hitpay')
       .in('status', ['pending', 'processing', 'requires_action'])
       .not('checkout_session_id', 'like', 'cs_pending_%')
+      .or(
+        `reconciliation_status.is.null,reconciliation_status.in.(none,pending_check,transient_error),and(reconciliation_status.eq.unresolved,reconciliation_attempts.lt.${HITPAY_RECONCILE_MAX_ATTEMPTS})`
+      )
       .order('created_at', { ascending: true })
       .limit(limit);
 

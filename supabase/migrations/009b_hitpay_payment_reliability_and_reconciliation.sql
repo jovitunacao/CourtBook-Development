@@ -38,7 +38,8 @@ ALTER TABLE public.provider_webhook_events
     ADD COLUMN IF NOT EXISTS failure_classification VARCHAR(32),
     ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS max_retries INTEGER NOT NULL DEFAULT 5,
-    ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS processing_claim_expires_at TIMESTAMPTZ;
 
 DO $$
 BEGIN
@@ -88,6 +89,12 @@ CREATE INDEX IF NOT EXISTS idx_webhook_events_hitpay_active_session
           )
       );
 
+CREATE INDEX IF NOT EXISTS idx_webhook_events_hitpay_stale_claims
+    ON public.provider_webhook_events (processing_claim_expires_at ASC, updated_at ASC)
+    WHERE provider_name = 'hitpay'
+      AND signature_verification_status = 'verified'
+      AND processing_state IN ('pending', 'processing');
+
 -- ==============================================================================
 -- 2. Reconciliation & Bounded Outage Grace Window Columns on payments
 -- ==============================================================================
@@ -132,11 +139,17 @@ BEGIN
     END IF;
 END $$;
 
+DROP INDEX IF EXISTS public.idx_payments_hitpay_unresolved;
 CREATE INDEX IF NOT EXISTS idx_payments_hitpay_unresolved
     ON public.payments (created_at ASC)
     WHERE provider_name = 'hitpay'
       AND status IN ('pending', 'processing', 'requires_action')
-      AND checkout_session_id NOT LIKE 'cs_pending_%';
+      AND checkout_session_id NOT LIKE 'cs_pending_%'
+      AND (
+          reconciliation_status IS NULL
+          OR reconciliation_status IN ('none', 'pending_check', 'transient_error')
+          OR (reconciliation_status = 'unresolved' AND reconciliation_attempts < 6)
+      );
 
 -- ==============================================================================
 -- 3. Deduplicated Operator Refund & Review Cases (payment_review_cases)
@@ -313,7 +326,8 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-    SELECT EXISTS (
+    SELECT (p_hold_expires_at + interval '30 minutes') > now()
+       AND EXISTS (
         SELECT 1
         FROM public.payments p
         WHERE p.reservation_id = p_reservation_id
@@ -323,10 +337,7 @@ AS $$
           AND p.checkout_session_id NOT LIKE 'cs_pending_%'
           AND COALESCE(p.reconciliation_status, 'none') != 'confirmed_unpaid'
           AND (
-              LEAST(
-                  COALESCE(p.reconciliation_grace_until, p_hold_expires_at + interval '10 minutes'),
-                  p_hold_expires_at + interval '30 minutes'
-              ) > now()
+              COALESCE(p.reconciliation_grace_until, p_hold_expires_at + interval '10 minutes') > now()
               OR EXISTS (
                   SELECT 1
                   FROM public.provider_webhook_events w
@@ -334,7 +345,14 @@ AS $$
                     AND w.signature_verification_status = 'verified'
                     AND w.checkout_session_id = p.checkout_session_id
                     AND (
-                        w.processing_state IN ('pending', 'processing')
+                        (
+                            w.processing_state = 'processing'
+                            AND (
+                                w.processing_claim_expires_at IS NULL
+                                OR w.processing_claim_expires_at > now()
+                            )
+                        )
+                        OR w.processing_state = 'pending'
                         OR (
                             w.processing_state = 'failed'
                             AND w.failure_classification = 'transient'
@@ -1140,6 +1158,7 @@ BEGIN
                 last_error = NULL,
                 failure_classification = NULL,
                 next_retry_at = NULL,
+                processing_claim_expires_at = NULL,
                 updated_at = now()
             WHERE id = p_webhook_event_id;
 
@@ -1158,6 +1177,7 @@ BEGIN
                 last_error = NULL,
                 failure_classification = NULL,
                 next_retry_at = NULL,
+                processing_claim_expires_at = NULL,
                 updated_at = now()
             WHERE id = p_webhook_event_id;
 
@@ -1262,6 +1282,7 @@ BEGIN
             last_error = NULL,
             failure_classification = NULL,
             next_retry_at = NULL,
+            processing_claim_expires_at = NULL,
             updated_at = now()
         WHERE id = p_webhook_event_id;
 
@@ -1385,6 +1406,7 @@ BEGIN
             last_error = NULL,
             failure_classification = NULL,
             next_retry_at = NULL,
+            processing_claim_expires_at = NULL,
             updated_at = now()
         WHERE id = p_webhook_event_id;
 
@@ -1504,6 +1526,7 @@ BEGIN
             last_error = NULL,
             failure_classification = NULL,
             next_retry_at = NULL,
+            processing_claim_expires_at = NULL,
             updated_at = now()
         WHERE id = p_webhook_event_id;
 

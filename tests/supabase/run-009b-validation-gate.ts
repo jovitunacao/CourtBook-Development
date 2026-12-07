@@ -97,12 +97,15 @@ function shiftDay(days: number): string {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+let fixturePhoneSeq = 1;
+
 async function createBoundHitPayBooking(
   db: PGlite,
   opts: { key: string; day: string; hour: number; facilityId?: string; courtId?: string }
 ) {
   const facilityId = opts.facilityId || IDS.facA;
   const courtId = opts.courtId || IDS.courtA;
+  const phone = `0917${String(fixturePhoneSeq++).padStart(7, '0')}`;
   return asRole(db, 'service_role', null, async () => {
     const r = await db.query<{
       res: { reservation_id: string; payment_id: string; reference_code: string };
@@ -113,7 +116,7 @@ async function createBoundHitPayBooking(
         facilityId,
         courtId,
         'Fixture Guest',
-        '09170000001',
+        phone,
         `fixture_${opts.key}@example.test`,
         opts.day,
         manilaTs(opts.day, opts.hour),
@@ -780,6 +783,165 @@ async function main() {
       assert.equal(r2.rows[0].res.review_case_created, false);
     });
     console.log('✓ Step 8: RLS tenant isolation, service_role-only RPC ACLs & single review-case deduplication verified');
+
+    // ------------------------------------------------------------------
+    // Step 9: Hard 30-minute maximum hold grace deadline enforced across ALL THREE
+    // expiry paths (global, facility, court) EVEN when a webhook is stuck in `processing`
+    // ------------------------------------------------------------------
+    const day2 = shiftDay(6);
+    const bStuckGlobal = await createBoundHitPayBooking(db, { key: 'stuck_glob', day: day2, hour: 8 });
+    const bStuckFac = await createBoundHitPayBooking(db, { key: 'stuck_fac', day: day2, hour: 10 });
+    const bStuckCourt = await createBoundHitPayBooking(db, { key: 'stuck_crt', day: day2, hour: 12 });
+
+    for (const [idx, bk] of [bStuckGlobal, bStuckFac, bStuckCourt].entries()) {
+      const whId = await insertVerifiedWebhook(
+        db,
+        `hp_pr_${bk.checkoutSessionId}_stuck_${idx}`,
+        'payment_request.completed',
+        {
+          id: bk.checkoutSessionId,
+          status: 'completed',
+          amount: '1050.00',
+          currency: 'PHP',
+          reference_number: bk.reference_code,
+        },
+        bk.checkoutSessionId
+      );
+      // Mark webhook stuck in 'processing' with a FUTURE claim expiration
+      await db.query(
+        `UPDATE public.provider_webhook_events
+         SET processing_state = 'processing',
+             processing_claim_expires_at = now() + interval '10 minutes',
+             updated_at = now()
+         WHERE id = $1`,
+        [whId]
+      );
+      // Place hold_expires_at 15 min ago (past 10m default grace, INSIDE 30m max cap)
+      await db.query(
+        `UPDATE public.reservations
+         SET hold_expires_at = now() - interval '15 minutes'
+         WHERE id = $1`,
+        [bk.reservation_id]
+      );
+    }
+
+    // Inside 30m cap with active unexpired processing claim -> all 3 expiry paths protect holds
+    const pGlob = await asRole(db, 'service_role', null, async () =>
+      db.query<{ n: number }>(`SELECT public.expire_stale_reservations() AS n`)
+    );
+    const pFac = await asRole(db, 'authenticated', IDS.ownerA, async () =>
+      db.query<{ n: number }>(`SELECT public.expire_facility_stale_reservations($1) AS n`, [IDS.facA])
+    );
+    const pCrt = await db.query<{ n: number }>(
+      `SELECT public.expire_court_stale_reservations(ARRAY[$1::uuid]) AS n`,
+      [IDS.courtA]
+    );
+    assert.equal(pGlob.rows[0].n, 0, 'Active processing claim inside 30m cap protects hold (global)');
+    assert.equal(pFac.rows[0].n, 0, 'Active processing claim inside 30m cap protects hold (facility)');
+    assert.equal(pCrt.rows[0].n, 0, 'Active processing claim inside 30m cap protects hold (court)');
+
+    // Move hold_expires_at 31 min ago (PAST 30m hard max cap) while webhooks are STILL stuck in
+    // 'processing' with a future processing_claim_expires_at AND inflated reconciliation_grace_until
+    for (const bk of [bStuckGlobal, bStuckFac, bStuckCourt]) {
+      await db.query(
+        `UPDATE public.payments SET reconciliation_grace_until = now() + interval '20 minutes' WHERE id = $1`,
+        [bk.payment_id]
+      );
+    }
+
+    // 9a. Court-scoped expiry releases bStuckCourt past 30m hard cap
+    await db.query(
+      `UPDATE public.reservations SET hold_expires_at = now() - interval '31 minutes' WHERE id = $1`,
+      [bStuckCourt.reservation_id]
+    );
+    const hardCrt = await db.query<{ n: number }>(
+      `SELECT public.expire_court_stale_reservations(ARRAY[$1::uuid]) AS n`,
+      [IDS.courtA]
+    );
+    assert.equal(hardCrt.rows[0].n, 1, 'Court-scoped expiry must enforce 30m hard cap even with stuck processing webhook');
+
+    // 9b. Facility-scoped expiry releases bStuckFac past 30m hard cap
+    await db.query(
+      `UPDATE public.reservations SET hold_expires_at = now() - interval '31 minutes' WHERE id = $1`,
+      [bStuckFac.reservation_id]
+    );
+    const hardFac = await asRole(db, 'authenticated', IDS.ownerA, async () =>
+      db.query<{ n: number }>(`SELECT public.expire_facility_stale_reservations($1) AS n`, [IDS.facA])
+    );
+    assert.equal(hardFac.rows[0].n, 1, 'Facility-scoped expiry must enforce 30m hard cap even with stuck processing webhook');
+
+    // 9c. Global expiry releases bStuckGlobal past 30m hard cap
+    await db.query(
+      `UPDATE public.reservations SET hold_expires_at = now() - interval '31 minutes' WHERE id = $1`,
+      [bStuckGlobal.reservation_id]
+    );
+    const hardGlob = await asRole(db, 'service_role', null, async () =>
+      db.query<{ n: number }>(`SELECT public.expire_stale_reservations() AS n`)
+    );
+    assert.equal(hardGlob.rows[0].n, 1, 'Global expiry must enforce 30m hard cap even with stuck processing webhook');
+
+    // 9d. Expired processing_claim_expires_at past default 10m grace no longer blocks expiry
+    const bExpClaim = await createBoundHitPayBooking(db, { key: 'exp_claim', day: day2, hour: 14 });
+    const whExpClaim = await insertVerifiedWebhook(
+      db,
+      `hp_pr_${bExpClaim.checkoutSessionId}_expclaim`,
+      'payment_request.completed',
+      {
+        id: bExpClaim.checkoutSessionId,
+        status: 'completed',
+        amount: '1050.00',
+        currency: 'PHP',
+        reference_number: bExpClaim.reference_code,
+      },
+      bExpClaim.checkoutSessionId
+    );
+    await db.query(
+      `UPDATE public.provider_webhook_events
+       SET processing_state = 'processing',
+           processing_claim_expires_at = now() - interval '2 minutes'
+       WHERE id = $1`,
+      [whExpClaim]
+    );
+    await db.query(
+      `UPDATE public.reservations SET hold_expires_at = now() - interval '15 minutes' WHERE id = $1`,
+      [bExpClaim.reservation_id]
+    );
+    const releasedExpClaim = await asRole(db, 'service_role', null, async () =>
+      db.query<{ n: number }>(`SELECT public.expire_stale_reservations() AS n`)
+    );
+    assert.equal(releasedExpClaim.rows[0].n, 1, 'Expired processing claim past 10m default grace must not block expiry');
+    console.log('✓ Step 9: Hard 30m max grace deadline enforced across all 3 expiry paths even with stuck processing webhooks');
+
+    // ------------------------------------------------------------------
+    // Step 10: Pre-limit SQL eligibility filter & stale-claim column verification
+    // ------------------------------------------------------------------
+    const bStarveNew = await createBoundHitPayBooking(db, { key: 'starve_new', day: day2, hour: 16 });
+    // Exhaust bOutage (older) so bGrace (confirmed_unpaid), bOutage (exhausted unresolved) are ahead of bStarveNew
+    await db.query(
+      `UPDATE public.payments
+       SET reconciliation_status = 'unresolved', reconciliation_attempts = 6
+       WHERE id = $1`,
+      [bOutage.payment_id]
+    );
+    const eligible = await db.query<{ id: string }>(
+      `SELECT id
+       FROM public.payments
+       WHERE provider_name = 'hitpay'
+         AND status IN ('pending', 'processing', 'requires_action')
+         AND checkout_session_id NOT LIKE 'cs_pending_%'
+         AND (
+           reconciliation_status IS NULL
+           OR reconciliation_status IN ('none', 'pending_check', 'transient_error')
+           OR (reconciliation_status = 'unresolved' AND reconciliation_attempts < 6)
+         )
+         AND id IN ($1, $2, $3)
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [bGrace.payment_id, bOutage.payment_id, bStarveNew.payment_id]
+    );
+    assert.equal(eligible.rows.length, 1);
+    assert.equal(eligible.rows[0].id, bStarveNew.payment_id, 'Eligible newer payment must not be starved by older ineligible rows');
+    console.log('✓ Step 10: Pre-limit SQL eligibility query excludes confirmed_unpaid/resolved/exhausted rows cleanly');
 
     console.log('================================================================================');
     console.log('ALL 009B VALIDATION GATE CHECKS PASSED ✓');
