@@ -23,3 +23,7 @@ verify_jwt = false
 [functions.verify-checkin]
 verify_jwt = true
 
+# Scheduled reconciliation & webhook retry worker (authenticates via constant-time
+# RECONCILE_CRON_SECRET or SUPABASE_SERVICE_ROLE_KEY Bearer token inside handler).
+[functions.reconcile-hitpay-payments]
+verify_jwt = false

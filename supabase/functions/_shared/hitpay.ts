@@ -72,6 +72,7 @@ export interface HitPayNormalizedEvent {
   refundId?: string;
   referenceNumber?: string;
   capturedAmount?: number;
+  capturedAmountCentavos?: number;
   currency?: string;
   status: 'paid' | 'failed' | 'refunded' | 'unknown';
   rawPayload: Record<string, unknown>;
@@ -111,9 +112,11 @@ export interface HitPayPaymentRequestSnapshot {
   url: string;
   currency: string;
   amount: number | null;
+  amountCentavos: number | null;
   paymentId?: string;
   paymentStatus?: string;
   referenceNumber: string;
+  paidAt?: string;
 }
 
 export interface HitPayRefundRecord {
@@ -232,18 +235,79 @@ export function formatCentavosToHitPayDecimal(amountCentavos: number): string {
   return (amountCentavos / 100).toFixed(2);
 }
 
-export function parseHitPayDecimalAmount(raw: unknown): number | null {
+/**
+ * Parses a HitPay decimal money representation (e.g. "1,050.00", "1050", 1050, 1050.5)
+ * into an exact strictly-positive integer count of centavos without binary float drift.
+ * Rejects zero, negative, non-numeric, malformed comma groupings, and non-zero sub-centavo precision.
+ */
+export function parseHitPayAmountToCentavos(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
-  const num =
-    typeof raw === 'number'
-      ? raw
-      : (() => {
-          const cleaned = String(raw).trim().replace(/,/g, '');
-          if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return NaN;
-          return Number(cleaned);
-        })();
-  if (!Number.isFinite(num) || num <= 0) return null;
-  return Math.round(num * 100) / 100;
+
+  let text: string;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    // Reject sub-centavo drift beyond 6 decimals cleanly
+    text = raw.toFixed(6);
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (trimmed.includes(',')) {
+      if (!/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return null;
+      text = trimmed.replace(/,/g, '');
+    } else {
+      if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+      text = trimmed;
+    }
+  } else {
+    return null;
+  }
+
+  const parts = text.split('.');
+  if (parts.length > 2) return null;
+
+  const wholeStr = parts[0];
+  const fracRaw = parts[1] ?? '';
+
+  // Reject any non-zero digit past 2 decimal places (sub-centavo ambiguity)
+  if (fracRaw.length > 2 && !/^0+$/.test(fracRaw.slice(2))) {
+    return null;
+  }
+
+  const fracPadded = (fracRaw.slice(0, 2) + '00').slice(0, 2);
+  const whole = Number(wholeStr);
+  const frac = Number(fracPadded);
+  if (!Number.isSafeInteger(whole) || !Number.isSafeInteger(frac)) return null;
+
+  const total = whole * 100 + frac;
+  if (!Number.isSafeInteger(total) || total <= 0) return null;
+  return total;
+}
+
+export function centavosToDecimalAmount(centavos: number): number {
+  if (!Number.isSafeInteger(centavos) || centavos < 0) {
+    throw new HitPayValidationError(
+      `Invalid centavos integer "${centavos}". Expected a non-negative safe integer.`
+    );
+  }
+  return Number((centavos / 100).toFixed(2));
+}
+
+export function amountsEqualCentavos(
+  a: number | null | undefined,
+  b: number | null | undefined
+): boolean {
+  return (
+    typeof a === 'number' &&
+    typeof b === 'number' &&
+    Number.isSafeInteger(a) &&
+    Number.isSafeInteger(b) &&
+    a === b
+  );
+}
+
+export function parseHitPayDecimalAmount(raw: unknown): number | null {
+  const centavos = parseHitPayAmountToCentavos(raw);
+  return centavos === null ? null : centavosToDecimalAmount(centavos);
 }
 
 export function isHitPaySandboxCheckoutUrl(urlStr: string): boolean {
@@ -375,11 +439,54 @@ function pickPreferredEmbeddedPayment(
   return paidMatch || candidates[0];
 }
 
+function firstValidAmountCentavos(...candidates: Array<unknown>): number | null {
+  for (const val of candidates) {
+    const parsed = parseHitPayAmountToCentavos(val);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+function normalizeIsoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return undefined;
+  return new Date(parsed).toISOString();
+}
+
+function unwrapHitPayApiRecord(
+  json: unknown,
+  wrapperKeys: string[],
+  maxDepth: number = 3
+): Record<string, unknown> | null {
+  let current = asRecord(json);
+  for (let depth = 0; depth < maxDepth && current; depth++) {
+    if (typeof current.id === 'string' && current.id.trim().length > 0) {
+      return current;
+    }
+    let next: Record<string, unknown> | null = null;
+    for (const key of wrapperKeys) {
+      const candidate = asRecord(current[key]);
+      if (candidate) {
+        next = candidate;
+        break;
+      }
+    }
+    if (!next) break;
+    current = next;
+  }
+  return current;
+}
+
 export function resolveHitPayPaymentRequestSnapshot(
   remote: HitPayPaymentRequestRecord,
   preferredPaymentId?: string
 ): HitPayPaymentRequestSnapshot {
-  const rec = remote as Record<string, unknown>;
+  const rec =
+    unwrapHitPayApiRecord(remote, ['payment_request', 'data', 'object']) ||
+    (remote as Record<string, unknown>);
   const paymentCandidates = Array.isArray(rec.payments)
     ? (rec.payments.map(asRecord).filter(Boolean) as Array<Record<string, unknown>>)
     : [];
@@ -393,29 +500,39 @@ export function resolveHitPayPaymentRequestSnapshot(
     firstNonEmptyString(matchedPayment?.id, matchedPayment?.payment_id, rec.payment_id) || undefined;
   const paymentStatus = firstNonEmptyString(matchedPayment?.status).toLowerCase() || undefined;
 
-  const amount =
-    firstValidAmount(
-      rec.amount,
-      rec.captured_amount,
-      matchedPayment?.amount,
-      matchedPayment?.captured_amount
-    ) ?? null;
+  const amountCentavos = firstValidAmountCentavos(
+    rec.amount,
+    rec.captured_amount,
+    matchedPayment?.amount,
+    matchedPayment?.captured_amount
+  );
+  const amount = amountCentavos === null ? null : centavosToDecimalAmount(amountCentavos);
 
   const currency = firstNonEmptyString(rec.currency, matchedPayment?.currency).toUpperCase();
   const referenceNumber = firstNonEmptyString(
     rec.reference_number,
     matchedPayment?.reference_number
   );
+  const requestStatus = firstNonEmptyString(rec.status).toLowerCase();
+  const matchedPaymentIsPaid =
+    paymentStatus !== undefined && HITPAY_PAID_PAYMENT_STATUSES.has(paymentStatus);
+  const paidAt = matchedPaymentIsPaid
+    ? normalizeIsoTimestamp(matchedPayment?.updated_at ?? matchedPayment?.created_at)
+    : requestStatus === 'completed'
+    ? normalizeIsoTimestamp(rec.updated_at)
+    : undefined;
 
   return {
     requestId: firstNonEmptyString(rec.id),
-    requestStatus: firstNonEmptyString(rec.status).toLowerCase(),
+    requestStatus,
     url: firstNonEmptyString(rec.url),
     currency,
     amount,
+    amountCentavos,
     paymentId,
     paymentStatus,
     referenceNumber,
+    paidAt,
   };
 }
 
@@ -572,16 +689,21 @@ export function normalizeHitPayWebhook(
     status = 'paid';
   }
 
-  const capturedAmount = firstValidAmount(
-    payload.captured_amount,
-    payload.amount,
-    chargeObj?.captured_amount,
-    chargeObj?.amount,
-    envelopeObject?.captured_amount,
-    envelopeObject?.amount,
-    preferredPayment?.amount,
-    paymentRequestObj?.amount
-  );
+  const capturedAmountCentavos =
+    firstValidAmountCentavos(
+      payload.captured_amount,
+      payload.amount,
+      chargeObj?.captured_amount,
+      chargeObj?.amount,
+      envelopeObject?.captured_amount,
+      envelopeObject?.amount,
+      preferredPayment?.amount,
+      paymentRequestObj?.amount
+    ) ?? undefined;
+  const capturedAmount =
+    capturedAmountCentavos !== undefined
+      ? centavosToDecimalAmount(capturedAmountCentavos)
+      : undefined;
 
   const currency =
     firstNonEmptyString(
@@ -639,6 +761,7 @@ export function normalizeHitPayWebhook(
     refundId,
     referenceNumber,
     capturedAmount,
+    capturedAmountCentavos,
     currency,
     status,
     rawPayload: payload,
@@ -696,10 +819,9 @@ export async function getHitPayPaymentRequestStatus(
     );
 
     const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    const unwrapped =
-      json && typeof json === 'object' && !('id' in json) && asRecord(json.data)
-        ? (asRecord(json.data) as unknown as HitPayPaymentRequestRecord)
-        : (json as unknown as HitPayPaymentRequestRecord | null);
+    const unwrapped = unwrapHitPayApiRecord(json, ['payment_request', 'data', 'object']) as unknown as
+      | HitPayPaymentRequestRecord
+      | null;
     if (!res.ok || !unwrapped || typeof unwrapped !== 'object') {
       return {
         ok: false,
@@ -748,10 +870,12 @@ export async function getHitPayChargeStatus(
     );
 
     const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    const unwrapped =
-      json && typeof json === 'object' && !('id' in json)
-        ? ((asRecord(json.data) || asRecord(json.charge)) as unknown as HitPayChargeRecord | null)
-        : (json as unknown as HitPayChargeRecord | null);
+    const unwrapped = unwrapHitPayApiRecord(json, [
+      'charge',
+      'payment',
+      'data',
+      'object',
+    ]) as unknown as HitPayChargeRecord | null;
     if (!res.ok || !unwrapped || typeof unwrapped !== 'object') {
       return {
         ok: false,
@@ -799,8 +923,11 @@ export async function getHitPayRefundStatus(
       fetchFn
     );
 
-    const json = (await res.json().catch(() => null)) as HitPayRefundRecord | null;
-    if (!res.ok || !json || typeof json !== 'object') {
+    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const unwrapped = unwrapHitPayApiRecord(json, ['refund', 'data', 'object']) as unknown as
+      | HitPayRefundRecord
+      | null;
+    if (!res.ok || !unwrapped || typeof unwrapped !== 'object') {
       return {
         ok: false,
         statusCode: res.status,
@@ -808,7 +935,7 @@ export async function getHitPayRefundStatus(
       };
     }
 
-    return { ok: true, statusCode: res.status, data: json };
+    return { ok: true, statusCode: res.status, data: unwrapped };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'HitPay refund lookup failed';
     return { ok: false, statusCode: 503, error: msg };
@@ -822,8 +949,6 @@ export async function findHitPayPaymentRequestByReference(
   existingRequestId?: string,
   fetchFn: HitPayFetchLike = globalThis.fetch
 ): Promise<HitPayPaymentRequestRecord | null> {
-  const expectedDecimal = Number((expectedAmountCentavos / 100).toFixed(2));
-
   const isMatchingActiveRecord = (rec: unknown): rec is HitPayPaymentRequestRecord => {
     if (!rec || typeof rec !== 'object') return false;
     const r = rec as Record<string, unknown>;
@@ -832,14 +957,13 @@ export async function findHitPayPaymentRequestByReference(
     const recUrl = String(r.url || '').trim();
     const recStatus = String(r.status || '').trim().toLowerCase();
     const recCurrency = String(r.currency || '').trim().toUpperCase();
-    const recAmount = parseHitPayDecimalAmount(r.amount);
+    const recAmountCentavos = parseHitPayAmountToCentavos(r.amount);
 
     return (
       recId.length > 0 &&
       recRef === referenceCode &&
       recCurrency === 'PHP' &&
-      recAmount !== null &&
-      Math.abs(recAmount - expectedDecimal) < 0.001 &&
+      amountsEqualCentavos(recAmountCentavos, expectedAmountCentavos) &&
       (recStatus === 'pending' || recStatus === 'completed') &&
       isHitPaySandboxCheckoutUrl(recUrl)
     );
@@ -1061,3 +1185,421 @@ export async function createHitPaySandboxPaymentRequest(
     rawResponse: rawJson,
   };
 }
+
+// ==============================================================================
+// Authoritative Capture Verification Helper (Shared by Webhook & Reconciliation)
+// ==============================================================================
+
+const HITPAY_TERMINAL_UNPAID_STATUSES = new Set([
+  'expired',
+  'failed',
+  'canceled',
+  'cancelled',
+  'voided',
+  'deleted',
+]);
+
+async function sleepMsInternal(ms: number): Promise<void> {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export type HitPayCaptureVerificationClassification =
+  | 'verified_captured'
+  | 'still_pending'
+  | 'terminal_unpaid'
+  | 'transient_error'
+  | 'mismatch_or_ambiguous';
+
+export interface VerifyHitPayCaptureInput {
+  checkoutSessionId?: string;
+  webhookPaymentId?: string;
+  webhookAmountCentavos?: number;
+  webhookReferenceNumber?: string;
+  eventType?: string;
+  retryDelaysMs?: number[];
+  /** When true (scheduled reconciliation), do not spin-wait on 'pending' requests. */
+  isScheduledReconciliation?: boolean;
+}
+
+export interface HitPayCaptureVerificationResult {
+  classification: HitPayCaptureVerificationClassification;
+  httpStatus: number;
+  retryable: boolean;
+  error?: string;
+  code?: string;
+  checkoutSessionId?: string;
+  providerPaymentId?: string;
+  verifiedAmount?: number;
+  verifiedAmountCentavos?: number;
+  currency?: 'PHP';
+  referenceNumber?: string;
+  requestStatus?: string;
+  paidAt?: string;
+  snapshot?: HitPayPaymentRequestSnapshot;
+  rawPaymentRequest?: HitPayPaymentRequestRecord;
+  rawCharge?: HitPayChargeRecord | null;
+}
+
+/**
+ * Independently verifies capture state against the authenticated HitPay Sandbox API
+ * (`GET /v1/payment-requests/{id}` + `GET /v1/charges/{id}` fallback).
+ *
+ * Strictly compares all amounts in integer centavos. Never substitutes booking totals
+ * or webhook amounts when provider verification evidence is missing or ambiguous.
+ */
+export async function verifyHitPayCaptureWithApi(
+  input: VerifyHitPayCaptureInput,
+  config: HitPaySandboxConfig,
+  fetchFn: HitPayFetchLike = globalThis.fetch
+): Promise<HitPayCaptureVerificationResult> {
+  const retryDelays = Array.isArray(input.retryDelaysMs) ? input.retryDelaysMs : [400, 800, 1500];
+  let checkoutSessionId = (input.checkoutSessionId || '').trim();
+  const webhookPaymentId = (input.webhookPaymentId || '').trim();
+  const webhookAmountCentavos = input.webhookAmountCentavos;
+  const eventType = (input.eventType || 'payment_request.completed').trim().toLowerCase();
+
+  let prefetchedCharge: HitPayChargeRecord | null = null;
+  let prefetchTransient = false;
+
+  if (!checkoutSessionId && eventType === 'charge.created' && webhookPaymentId) {
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      const chargeLookup = await getHitPayChargeStatus(webhookPaymentId, config, fetchFn);
+      if (chargeLookup.ok && chargeLookup.data) {
+        prefetchedCharge = chargeLookup.data;
+        checkoutSessionId = String(
+          chargeLookup.data.payment_request_id ||
+            (chargeLookup.data.target_type === 'payment_request' ? chargeLookup.data.target_id : '') ||
+            ''
+        ).trim();
+        if (checkoutSessionId || attempt >= retryDelays.length) break;
+      } else {
+        const isTransient = chargeLookup.statusCode === 429 || chargeLookup.statusCode >= 500;
+        prefetchTransient = isTransient;
+        if (!isTransient || attempt >= retryDelays.length) break;
+      }
+      await sleepMsInternal(retryDelays[attempt] ?? 0);
+    }
+  }
+
+  if (!checkoutSessionId) {
+    if (prefetchTransient) {
+      return {
+        classification: 'transient_error',
+        httpStatus: 503,
+        retryable: true,
+        error: 'Unable to resolve payment request identity from HitPay charge API (transient error).',
+      };
+    }
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      error:
+        'HitPay capture webhook payload missing mandatory payment request identity, payment identity, or positive amount.',
+    };
+  }
+
+  let recheck = await getHitPayPaymentRequestStatus(checkoutSessionId, config, fetchFn);
+  let snapshot =
+    recheck.ok && recheck.data
+      ? resolveHitPayPaymentRequestSnapshot(recheck.data, webhookPaymentId)
+      : null;
+
+  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+    const transientHttpError =
+      !recheck.ok && (recheck.statusCode === 429 || recheck.statusCode >= 500);
+    const pendingPropagationLag =
+      !input.isScheduledReconciliation &&
+      recheck.ok &&
+      snapshot !== null &&
+      (snapshot.requestStatus === 'pending' ||
+        (snapshot.requestStatus === 'completed' &&
+          snapshot.amountCentavos === null &&
+          !snapshot.paymentId &&
+          !webhookPaymentId));
+
+    if (!transientHttpError && !pendingPropagationLag) {
+      break;
+    }
+
+    await sleepMsInternal(retryDelays[attempt] ?? 0);
+    recheck = await getHitPayPaymentRequestStatus(checkoutSessionId, config, fetchFn);
+    snapshot =
+      recheck.ok && recheck.data
+        ? resolveHitPayPaymentRequestSnapshot(recheck.data, webhookPaymentId)
+        : null;
+  }
+
+  if (!recheck.ok || !recheck.data || !snapshot) {
+    const isTransient = recheck.statusCode === 429 || recheck.statusCode >= 500;
+    return {
+      classification: isTransient ? 'transient_error' : 'mismatch_or_ambiguous',
+      httpStatus: isTransient ? 503 : 502,
+      retryable: isTransient || recheck.statusCode === 404,
+      checkoutSessionId,
+      error: recheck.error || 'Unable to verify payment request status with HitPay sandbox API.',
+    };
+  }
+
+  if (snapshot.requestId !== checkoutSessionId) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      checkoutSessionId,
+      snapshot,
+      error: 'Authoritative HitPay API returned mismatched payment request ID.',
+    };
+  }
+
+  if (snapshot.url && !isHitPaySandboxCheckoutUrl(snapshot.url)) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      checkoutSessionId,
+      snapshot,
+      error: 'Environment mismatch: HitPay API returned non-sandbox checkout URL.',
+    };
+  }
+
+  const candidateChargeId =
+    webhookPaymentId ||
+    (snapshot.paymentId && snapshot.paymentId !== checkoutSessionId ? snapshot.paymentId : '');
+
+  let verifiedCharge: HitPayChargeRecord | null = prefetchedCharge;
+  let chargeFetchTransientFailure = false;
+
+  if (
+    !verifiedCharge &&
+    candidateChargeId &&
+    candidateChargeId !== checkoutSessionId &&
+    (snapshot.amountCentavos === null || !snapshot.currency || snapshot.requestStatus !== 'completed')
+  ) {
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      const chargeRecheck = await getHitPayChargeStatus(candidateChargeId, config, fetchFn);
+      if (chargeRecheck.ok && chargeRecheck.data) {
+        verifiedCharge = chargeRecheck.data;
+        chargeFetchTransientFailure = false;
+        break;
+      }
+      const isTransient = chargeRecheck.statusCode === 429 || chargeRecheck.statusCode >= 500;
+      chargeFetchTransientFailure = isTransient;
+      if (!isTransient || attempt >= retryDelays.length) {
+        break;
+      }
+      await sleepMsInternal(retryDelays[attempt] ?? 0);
+    }
+  }
+
+  let chargeAmountCentavos: number | null = null;
+  let chargeCurrency = '';
+  let chargeVerifiedCompleted = false;
+  let chargePaidAt: string | undefined;
+
+  if (verifiedCharge) {
+    const remoteChargeId = String(verifiedCharge.id || '').trim();
+    const remoteChargeReqId = String(
+      verifiedCharge.payment_request_id ||
+        (verifiedCharge.target_type === 'payment_request' ? verifiedCharge.target_id : '') ||
+        ''
+    ).trim();
+    const remoteChargeStatus = String(verifiedCharge.status || '').trim().toLowerCase();
+    const parsedChargeAmtCentavos = firstValidAmountCentavos(
+      verifiedCharge.amount,
+      verifiedCharge.captured_amount
+    );
+    const parsedChargeCurr = String(verifiedCharge.currency || '').trim().toUpperCase();
+
+    if (remoteChargeId && remoteChargeId !== candidateChargeId) {
+      return {
+        classification: 'mismatch_or_ambiguous',
+        httpStatus: 400,
+        retryable: false,
+        checkoutSessionId,
+        snapshot,
+        error: 'Authoritative HitPay charge API returned mismatched charge ID.',
+      };
+    }
+    if (remoteChargeReqId && remoteChargeReqId !== checkoutSessionId) {
+      return {
+        classification: 'mismatch_or_ambiguous',
+        httpStatus: 400,
+        retryable: false,
+        checkoutSessionId,
+        snapshot,
+        error: 'Authoritative HitPay charge API returned mismatched payment request ID.',
+      };
+    }
+
+    if (HITPAY_PAID_PAYMENT_STATUSES.has(remoteChargeStatus)) {
+      chargeAmountCentavos = parsedChargeAmtCentavos;
+      chargeCurrency = parsedChargeCurr;
+      chargePaidAt = normalizeIsoTimestamp(verifiedCharge.updated_at ?? verifiedCharge.created_at);
+      chargeVerifiedCompleted = Boolean(
+        remoteChargeId === candidateChargeId &&
+          (!remoteChargeReqId || remoteChargeReqId === checkoutSessionId) &&
+          parsedChargeAmtCentavos !== null &&
+          parsedChargeCurr === 'PHP'
+      );
+    }
+  }
+
+  if (snapshot.requestStatus !== 'completed' && !chargeVerifiedCompleted) {
+    if (HITPAY_TERMINAL_UNPAID_STATUSES.has(snapshot.requestStatus) && !chargeFetchTransientFailure) {
+      return {
+        classification: 'terminal_unpaid',
+        httpStatus: 400,
+        retryable: false,
+        checkoutSessionId,
+        requestStatus: snapshot.requestStatus,
+        snapshot,
+        rawPaymentRequest: recheck.data,
+        rawCharge: verifiedCharge,
+        error: `Authoritative HitPay status is "${snapshot.requestStatus}", expected "completed".`,
+      };
+    }
+
+    return {
+      classification: chargeFetchTransientFailure ? 'transient_error' : 'still_pending',
+      httpStatus: chargeFetchTransientFailure ? 503 : 400,
+      retryable: true,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus || 'missing',
+      snapshot,
+      rawPaymentRequest: recheck.data,
+      rawCharge: verifiedCharge,
+      error: `Authoritative HitPay status is "${snapshot.requestStatus || 'missing'}", expected "completed".`,
+    };
+  }
+
+  const remoteCurrency = snapshot.currency || chargeCurrency;
+  let currency: 'PHP';
+  try {
+    currency = assertHitPayPhpCurrency(remoteCurrency || '');
+  } catch {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: !remoteCurrency,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      error: `Authoritative HitPay currency "${remoteCurrency || 'missing'}" is not PHP.`,
+    };
+  }
+
+  if (
+    snapshot.amountCentavos !== null &&
+    chargeAmountCentavos !== null &&
+    !amountsEqualCentavos(snapshot.amountCentavos, chargeAmountCentavos)
+  ) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      error: `Amount mismatch between HitPay payment request (${centavosToDecimalAmount(snapshot.amountCentavos)}) and charge (${centavosToDecimalAmount(chargeAmountCentavos)}).`,
+    };
+  }
+
+  const remoteAmountCentavos = snapshot.amountCentavos ?? chargeAmountCentavos;
+  const expectedWebhookLabel =
+    webhookAmountCentavos !== undefined ? centavosToDecimalAmount(webhookAmountCentavos) : 'null';
+
+  if (remoteAmountCentavos === null) {
+    // Missing provider verification amount is ALWAYS unresolved — never substitute webhook or booking total.
+    return {
+      classification: chargeFetchTransientFailure ? 'transient_error' : 'mismatch_or_ambiguous',
+      httpStatus: chargeFetchTransientFailure ? 503 : 400,
+      retryable: true,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      rawPaymentRequest: recheck.data,
+      rawCharge: verifiedCharge,
+      error: `Amount mismatch between webhook (${expectedWebhookLabel}) and HitPay API (null).`,
+    };
+  }
+
+  if (
+    webhookAmountCentavos !== undefined &&
+    !amountsEqualCentavos(remoteAmountCentavos, webhookAmountCentavos)
+  ) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      error: `Amount mismatch between webhook (${expectedWebhookLabel}) and HitPay API (${centavosToDecimalAmount(remoteAmountCentavos)}).`,
+    };
+  }
+
+  const verifiedAmount = centavosToDecimalAmount(remoteAmountCentavos);
+  const providerPaymentId =
+    webhookPaymentId ||
+    snapshot.paymentId ||
+    (eventType === 'payment_request.completed' ? checkoutSessionId : '');
+
+  if (!providerPaymentId || remoteAmountCentavos <= 0) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: !providerPaymentId,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      error:
+        'HitPay capture webhook payload missing mandatory payment request identity, payment identity, or positive amount.',
+    };
+  }
+
+  const remoteRef =
+    snapshot.referenceNumber || String(verifiedCharge?.reference_number || '').trim();
+  if (!remoteRef) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      error: 'Authoritative HitPay payment request is missing reference_number.',
+    };
+  }
+
+  if (input.webhookReferenceNumber && input.webhookReferenceNumber !== remoteRef) {
+    return {
+      classification: 'mismatch_or_ambiguous',
+      httpStatus: 400,
+      retryable: false,
+      checkoutSessionId,
+      requestStatus: snapshot.requestStatus,
+      snapshot,
+      error: `Reference number mismatch between webhook ("${input.webhookReferenceNumber}") and HitPay API ("${remoteRef}").`,
+    };
+  }
+
+  return {
+    classification: 'verified_captured',
+    httpStatus: 200,
+    retryable: false,
+    checkoutSessionId,
+    providerPaymentId,
+    verifiedAmount,
+    verifiedAmountCentavos: remoteAmountCentavos,
+    currency,
+    referenceNumber: remoteRef,
+    requestStatus: snapshot.requestStatus,
+    paidAt: chargePaidAt || snapshot.paidAt,
+    snapshot,
+    rawPaymentRequest: recheck.data,
+    rawCharge: verifiedCharge,
+  };
+}
+
