@@ -21,6 +21,8 @@ import { PortalOverviewPage } from './admin/PortalOverviewPage';
 import { ReservationsManagementView } from './admin/ReservationsManagementView';
 import { VenueQrScannerPage } from './admin/VenueQrScannerPage';
 import { EquipmentCatalogPage } from './admin/EquipmentCatalogPage';
+import { OpenPlayStaffPage } from './admin/OpenPlayStaffPage';
+import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
 import {
   CustomersPageView,
   HelpSupportPageView,
@@ -445,6 +447,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             onNavigateToBooking={onNavigateToBooking}
           />
         </div>
+      )}
+
+      {section === 'open-play' && isOpenPlayBuildFlagEnabled() && (
+        <OpenPlayStaffPage settings={settings} />
       )}
 
       {section === 'notifications' && (

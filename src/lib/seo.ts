@@ -53,6 +53,7 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
       ['/admin/reservations', 'Reservations - LockACourt Partner Portal'],
       ['/admin/scan', 'Scan Booking QR - LockACourt Partner Portal'],
       ['/admin/schedule', 'Court Schedule - LockACourt Partner Portal'],
+      ['/admin/open-play', 'Open Play - LockACourt Partner Portal'],
       ['/admin/notifications', 'Notifications - LockACourt Partner Portal'],
       ['/admin/facilities', 'Facilities & Courts - LockACourt Partner Portal'],
       ['/admin/equipment', 'Equipment & Rentals - LockACourt Partner Portal'],

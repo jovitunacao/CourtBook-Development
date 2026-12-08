@@ -27,6 +27,7 @@ import {
   X,
   ChevronDown,
   QrCode,
+  Trophy,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
@@ -35,12 +36,14 @@ import {
   computeFinancialBreakdown,
 } from '../lib/dashboardAnalytics';
 import { DEFAULT_FACILITY_SETTINGS } from '../types/booking';
+import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
 
 export type PortalModuleId =
   | 'overview'
   | 'reservations'
   | 'scan'
   | 'schedule'
+  | 'open-play'
   | 'notifications'
   | 'facilities'
   | 'equipment'
@@ -54,11 +57,15 @@ export type PortalModuleId =
 
 export const NOTIF_READ_EVENT = 'lockacourt:notif-read-updated';
 
-export function resolvePortalModuleFromPath(pathname: string): PortalModuleId {
+export function resolvePortalModuleFromPath(
+  pathname: string,
+  openPlayEnabled: boolean = isOpenPlayBuildFlagEnabled()
+): PortalModuleId {
   if (pathname === '/settings' || pathname.startsWith('/admin/settings')) return 'settings';
   if (pathname.startsWith('/admin/reservations')) return 'reservations';
   if (pathname.startsWith('/admin/scan')) return 'scan';
   if (pathname.startsWith('/admin/schedule')) return 'schedule';
+  if (pathname.startsWith('/admin/open-play')) return openPlayEnabled ? 'open-play' : 'overview';
   if (pathname.startsWith('/admin/notifications')) return 'notifications';
   if (pathname.startsWith('/admin/facilities')) return 'facilities';
   if (pathname.startsWith('/admin/equipment')) return 'equipment';
@@ -309,6 +316,9 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
         { id: 'reservations', label: 'Reservations', path: '/admin/reservations', icon: ListChecks },
         { id: 'scan', label: 'Scan Booking QR', path: '/admin/scan', icon: QrCode },
         { id: 'schedule', label: 'Court Schedule', path: '/admin/schedule', icon: Calendar },
+        ...(isOpenPlayBuildFlagEnabled()
+          ? [{ id: 'open-play' as const, label: 'Open Play', path: '/admin/open-play', icon: Trophy }]
+          : []),
         {
           id: 'notifications',
           label: 'Notifications',

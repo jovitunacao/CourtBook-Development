@@ -32,6 +32,7 @@
     "test:rebrand": "tsx tests/frontend/lockacourt-rebrand.test.ts",
     "test:dashboard": "tsx tests/frontend/owner-dashboard-analytics.test.ts",
     "test:equipment": "tsx tests/frontend/equipment-catalog.test.ts",
+    "test:open-play": "tsx tests/frontend/open-play-staff.test.ts",
     "test:browser": "tsx tests/browser/booking-schedule-regression.ts",
     "test:homepage": "tsx tests/browser/homepage-navigation-regression.ts",
     "test:auth": "tsx tests/browser/auth-partner-regression.ts",

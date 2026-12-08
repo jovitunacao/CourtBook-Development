@@ -54,10 +54,121 @@ export interface OpenPlaySession {
   held_participants_count: number;
   status: OpenPlaySessionStatus;
   is_demo: boolean;
+  published_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
-export function isOpenPlayBuildFlagEnabled(): boolean {
-  const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+export interface OpenPlaySessionWithCourts extends OpenPlaySession {
+  court_ids: string[];
+}
+
+export interface OpenPlayDraftFormInput {
+  title: string;
+  description: string;
+  sportType: string;
+  skillLevel: OpenPlaySkillLevel;
+  rotationMode: OpenPlayRotationMode;
+  winnersStayConsecutiveLimit: number | null;
+  /** YYYY-MM-DD in Asia/Manila */
+  sessionDate: string;
+  /** HH:mm in Asia/Manila (24-hour) */
+  startTimeLocal: string;
+  /** HH:mm in Asia/Manila (24-hour) */
+  endTimeLocal: string;
+  /** YYYY-MM-DDTHH:mm in Asia/Manila */
+  registrationOpensLocal: string;
+  /** YYYY-MM-DDTHH:mm in Asia/Manila */
+  registrationClosesLocal: string;
+  minParticipants: number;
+  maxParticipants: number;
+  /** Price per player in PHP (>= 0) */
+  pricePerParticipant: number;
+  courtIds: string[];
+}
+
+export interface OpenPlayFacilitySnapshot {
+  settings: OpenPlaySettings | null;
+  sessions: OpenPlaySessionWithCourts[];
+  migrationMissing?: boolean;
+  error?: string;
+}
+
+export const OPEN_PLAY_ROTATION_OPTIONS: Array<{
+  value: OpenPlayRotationMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'four_in_four_out',
+    label: '4-In / 4-Out',
+    description: 'All four players rotate off together after each game.',
+  },
+  {
+    value: 'winners_stay',
+    label: 'Winners Stay',
+    description: 'Winning pair stays on court up to the consecutive game limit.',
+  },
+  {
+    value: 'paddle_rack',
+    label: 'Paddle Rack / Queue',
+    description: 'Standard first-in, first-out queue rotation.',
+  },
+  {
+    value: 'skill_matched',
+    label: 'Skill Matched',
+    description: 'Group players by comparable skill level each round.',
+  },
+  {
+    value: 'king_of_the_court',
+    label: 'King of the Court',
+    description: 'Winners move up a court; challengers rotate down.',
+  },
+  {
+    value: 'round_robin',
+    label: 'Round Robin',
+    description: 'Structured pairings across participating players.',
+  },
+  {
+    value: 'manual',
+    label: 'Manual Host Rotation',
+    description: 'Staff or host assigns matches manually during the session.',
+  },
+];
+
+export const OPEN_PLAY_SKILL_OPTIONS: Array<{
+  value: OpenPlaySkillLevel;
+  label: string;
+}> = [
+  { value: 'all_levels', label: 'All Levels' },
+  { value: 'beginner', label: 'Beginner' },
+  { value: 'intermediate', label: 'Intermediate' },
+  { value: 'advanced', label: 'Advanced' },
+  { value: 'competitive', label: 'Competitive' },
+];
+
+export const OPEN_PLAY_STATUS_LABELS: Record<OpenPlaySessionStatus, string> = {
+  draft: 'Draft',
+  published: 'Published',
+  in_progress: 'In Progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
+export function getRotationModeLabel(mode: OpenPlayRotationMode): string {
+  return OPEN_PLAY_ROTATION_OPTIONS.find((o) => o.value === mode)?.label || mode;
+}
+
+export function getSkillLevelLabel(level: OpenPlaySkillLevel): string {
+  return OPEN_PLAY_SKILL_OPTIONS.find((o) => o.value === level)?.label || level;
+}
+
+export function isOpenPlayBuildFlagEnabled(
+  envOverride?: Record<string, string | undefined>
+): boolean {
+  const metaEnv =
+    envOverride ??
+    (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
   const raw = metaEnv?.VITE_OPEN_PLAY_ENABLED ?? 'false';
-  return raw.toLowerCase() === 'true';
+  return raw.trim().toLowerCase() === 'true';
 }

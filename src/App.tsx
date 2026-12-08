@@ -31,6 +31,7 @@ import { PartnersPage } from './pages/PartnersPage';
 import { FindBookingPage } from './pages/FindBookingPage';
 import { usePageSeo } from './lib/seo';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
+import { isOpenPlayBuildFlagEnabled } from './types/openPlay';
 import {
   getStoredReservations,
   saveStoredReservations,
@@ -215,6 +216,7 @@ function LockaCourtMainContent() {
       reservations: 'Reservations Management',
       scan: 'Scan Booking QR',
       schedule: 'Court Schedule',
+      'open-play': 'Open Play',
       notifications: 'Portal Notifications',
       facilities: 'Facilities & Courts',
       equipment: 'Equipment & Rentals',
@@ -531,6 +533,16 @@ function LockaCourtMainContent() {
           <Route path="/admin/reservations" element={renderProtectedAdministrativeScreen('reservations')} />
           <Route path="/admin/scan" element={renderProtectedAdministrativeScreen('scan')} />
           <Route path="/admin/schedule" element={renderProtectedAdministrativeScreen('schedule')} />
+          <Route
+            path="/admin/open-play"
+            element={
+              isOpenPlayBuildFlagEnabled() ? (
+                renderProtectedAdministrativeScreen('open-play')
+              ) : (
+                <Navigate to="/admin" replace />
+              )
+            }
+          />
           <Route path="/admin/notifications" element={renderProtectedAdministrativeScreen('notifications')} />
           <Route path="/admin/facilities" element={renderProtectedAdministrativeScreen('facilities')} />
           <Route path="/admin/equipment" element={renderProtectedAdministrativeScreen('equipment')} />
