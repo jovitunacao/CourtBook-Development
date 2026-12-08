@@ -60,6 +60,7 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scanSummaryRef = useRef<HTMLDialogElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastDecodedRef = useRef<{ value: string; at: number } | null>(null);
@@ -77,6 +78,13 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
 
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyVenueCheckinResult | null>(null);
+
+  useEffect(() => {
+    const dialog = scanSummaryRef.current;
+    if (verifyResult?.valid_for_checkin && verifyResult.booking?.payment_verified && dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  }, [verifyResult]);
 
   const [confirming, setConfirming] = useState(false);
   const [checkinMessage, setCheckinMessage] = useState<{
@@ -607,6 +615,43 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
 
           {!verifying && verifyResult && booking && (
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+              <dialog
+                ref={scanSummaryRef}
+                aria-labelledby="qr-scan-summary-heading"
+                className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/60 sm:p-6"
+              >
+                <div className="space-y-4">
+                  <div>
+                    <h2 id="qr-scan-summary-heading" className="text-lg font-extrabold text-emerald-800">
+                      Reservation confirmed and paid
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-600">
+                      {booking.reference_code} · {booking.court_name} · {booking.time_slot_label}
+                    </p>
+                  </div>
+                  <ul className="space-y-2 border-y border-slate-200 py-3 text-sm">
+                    <li className="flex justify-between gap-3">
+                      <span>Court booking</span>
+                      <span>{cur}{Number(booking.court_total).toFixed(2)}</span>
+                    </li>
+                    {booking.rental_items.map((item) => (
+                      <li key={item.equipment_item_id || item.name} className="flex justify-between gap-3">
+                        <span>{item.quantity} × {item.name}</span>
+                        <span className="shrink-0">{cur}{Number(item.line_total).toFixed(2)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="flex justify-between gap-3 text-sm font-bold">
+                    <span>Total paid</span>
+                    <span>{cur}{Number(booking.total_price).toFixed(2)}</span>
+                  </p>
+                  <form method="dialog">
+                    <button type="submit" className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-800">
+                      Continue to check-in
+                    </button>
+                  </form>
+                </div>
+              </dialog>
               {/* Status Banner */}
               <div
                 className={`p-4 sm:p-5 flex items-start justify-between gap-3 ${
