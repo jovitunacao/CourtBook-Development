@@ -166,9 +166,7 @@ export function getSkillLevelLabel(level: OpenPlaySkillLevel): string {
 export function isOpenPlayBuildFlagEnabled(
   envOverride?: Record<string, string | undefined>
 ): boolean {
-  const metaEnv =
-    envOverride ??
-    (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+  const metaEnv = envOverride ?? import.meta.env;
   const raw = metaEnv?.VITE_OPEN_PLAY_ENABLED ?? 'false';
   return raw.trim().toLowerCase() === 'true';
 }
