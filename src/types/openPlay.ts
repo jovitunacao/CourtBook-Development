@@ -63,6 +63,64 @@ export interface OpenPlaySessionWithCourts extends OpenPlaySession {
   court_ids: string[];
 }
 
+export type OpenPlayRegistrationStatus = 'confirmed' | 'cancelled';
+
+/** Strictly public, non-PII session shape returned by get_public_open_play_sessions. */
+export interface PublicOpenPlaySession {
+  id: string;
+  facility_id: string;
+  facility_name: string;
+  facility_slug: string;
+  facility_address: string | null;
+  title: string;
+  description: string | null;
+  sport_type: string;
+  skill_level: OpenPlaySkillLevel;
+  rotation_mode: OpenPlayRotationMode;
+  winners_stay_consecutive_limit: number | null;
+  session_date: string;
+  start_time: string;
+  end_time: string;
+  registration_opens_at: string;
+  registration_closes_at: string;
+  price_per_participant: number;
+  currency: 'PHP';
+  min_participants: number;
+  max_participants: number;
+  confirmed_participants_count: number;
+  held_participants_count: number;
+  spots_remaining: number;
+  court_names: string[];
+  status: OpenPlaySessionStatus;
+}
+
+/** Authenticated customer's own registration row returned by get_my_open_play_registrations. */
+export interface CustomerOpenPlayRegistration {
+  registration_id: string;
+  session_id: string;
+  facility_id: string;
+  facility_name: string;
+  facility_address: string | null;
+  confirmation_code: string;
+  registration_status: OpenPlayRegistrationStatus;
+  amount_due: number;
+  currency: 'PHP';
+  joined_at: string;
+  cancelled_at: string | null;
+  cancellation_reason: string | null;
+  session_title: string;
+  sport_type: string;
+  skill_level: OpenPlaySkillLevel;
+  rotation_mode: OpenPlayRotationMode;
+  session_date: string;
+  start_time: string;
+  end_time: string;
+  session_status: OpenPlaySessionStatus;
+  price_per_participant: number;
+  spots_remaining: number;
+  court_names: string[];
+}
+
 export interface OpenPlayDraftFormInput {
   title: string;
   description: string;

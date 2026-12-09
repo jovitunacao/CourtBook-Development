@@ -32,6 +32,14 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
       canonicalPath: '/find-booking',
     };
   }
+  if (pathname === '/open-play') {
+    return {
+      title: 'Open Play Sessions - LockACourt',
+      description:
+        'Browse upcoming published Open Play sessions at participating sports venues and join free drop-in spots on LockACourt.',
+      canonicalPath: '/open-play',
+    };
+  }
   if (pathname.startsWith('/book')) {
     return {
       title: 'Book a Court - LockACourt Online Reservations',

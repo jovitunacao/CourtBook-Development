@@ -29,6 +29,7 @@ import {
 } from './components/ManagementPortalShell';
 import { PartnersPage } from './pages/PartnersPage';
 import { FindBookingPage } from './pages/FindBookingPage';
+import { OpenPlayPage } from './pages/OpenPlayPage';
 import { usePageSeo } from './lib/seo';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
 import { isOpenPlayBuildFlagEnabled } from './types/openPlay';
@@ -436,7 +437,11 @@ function LockaCourtMainContent() {
         onClose={() => setIsAuthModalOpen(false)}
         initialMode={authModalMode}
         onAuthSuccess={() => {
-          if (!location.pathname.startsWith('/admin') && !location.pathname.startsWith('/settings')) {
+          if (
+            !location.pathname.startsWith('/admin') &&
+            !location.pathname.startsWith('/settings') &&
+            !location.pathname.startsWith('/open-play')
+          ) {
             navigate('/admin');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
@@ -480,6 +485,18 @@ function LockaCourtMainContent() {
 
           {/* Customer Booking Recovery & Digital Pass Lookup */}
           <Route path="/find-booking" element={<FindBookingPage />} />
+
+          {/* Customer Open Play Browsing & Free Registration (Feature Flagged) */}
+          <Route
+            path="/open-play"
+            element={
+              isOpenPlayBuildFlagEnabled() ? (
+                <OpenPlayPage onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)} />
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
 
           {/* Preserved VenueDirectory component route */}
           <Route

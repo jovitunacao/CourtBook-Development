@@ -3,9 +3,10 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Menu, X, LogOut, LayoutDashboard, ArrowRight } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
+import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
 
 interface NavbarProps {
-  currentTab?: 'home' | 'booking' | 'find-booking' | 'partners' | 'admin' | 'settings';
+  currentTab?: 'home' | 'booking' | 'open-play' | 'find-booking' | 'partners' | 'admin' | 'settings';
   setCurrentTab?: (tab: 'home' | 'booking' | 'admin' | 'settings') => void;
   activeReservationsCount?: number;
   facilityName?: string;
@@ -22,9 +23,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const { user, isDemoSession, demoProfile, staffData, onboardingState, signOut } = useSupabaseAuth();
 
+  const showOpenPlay = isOpenPlayBuildFlagEnabled();
+
   const currentTab =
     propCurrentTab ||
-    (location.pathname.startsWith('/find-booking')
+    (location.pathname.startsWith('/open-play')
+      ? 'open-play'
+      : location.pathname.startsWith('/find-booking')
       ? 'find-booking'
       : location.pathname.startsWith('/book') || location.pathname === '/directory'
       ? 'booking'
@@ -44,9 +49,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const isPartnerLanding = currentTab === 'partners';
 
-  const handleNav = (tab: 'home' | 'booking' | 'find-booking' | 'partners' | 'admin' | 'settings') => {
+  const handleNav = (
+    tab: 'home' | 'booking' | 'open-play' | 'find-booking' | 'partners' | 'admin' | 'settings'
+  ) => {
     setMobileMenuOpen(false);
-    if (setCurrentTab && tab !== 'partners' && tab !== 'find-booking') {
+    if (setCurrentTab && tab !== 'partners' && tab !== 'find-booking' && tab !== 'open-play') {
       setCurrentTab(tab);
     }
 
@@ -55,6 +62,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'booking') {
       navigate('/book/sport');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'open-play') {
+      navigate('/open-play');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'find-booking') {
       navigate('/find-booking');
@@ -141,6 +151,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               Book a Court
             </button>
+            {showOpenPlay && (
+              <button
+                type="button"
+                data-testid="navbar-open-play-link"
+                onClick={() => handleNav('open-play')}
+                className={`py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  currentTab === 'open-play'
+                    ? 'text-white border-[#38BDF8]'
+                    : 'text-slate-300 border-transparent hover:text-white hover:border-white/35'
+                }`}
+              >
+                Open Play
+              </button>
+            )}
             <button
               type="button"
               data-testid="navbar-find-booking-link"
@@ -254,6 +278,20 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             Book a Court
           </button>
+          {showOpenPlay && (
+            <button
+              type="button"
+              data-testid="mobile-open-play-link"
+              onClick={() => handleNav('open-play')}
+              className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center transition-colors ${
+                currentTab === 'open-play'
+                  ? 'bg-[#155DFB]/20 text-[#38BDF8] border border-[#38BDF8]/30'
+                  : 'text-slate-200 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Open Play
+            </button>
+          )}
           <button
             type="button"
             data-testid="mobile-find-booking-link"
