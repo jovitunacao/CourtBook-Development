@@ -28,6 +28,7 @@ import {
   fetchMyOpenPlayRegistrations,
   fetchPublicOpenPlaySessions,
   getPublicSessionRegistrationState,
+  joinFreeOpenPlaySessionViaRpc,
   type PublicSessionAvailabilityCode,
 } from '../lib/openPlayCustomerService';
 import {
@@ -101,10 +102,9 @@ const AVAILABILITY_META: Record<
     className: 'bg-slate-100 text-slate-500 border-slate-200',
     helperText: 'This session has already ended.',
   },
-  free_unavailable: {
-    label: 'Paid Checkout Only',
-    className: 'bg-slate-100 text-slate-600 border-slate-200',
-    helperText: 'Online self-join is currently enabled only for paid Open Play sessions.',
+  open_free: {
+    label: 'Open · Free',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   },
 };
 
@@ -172,8 +172,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
           setLoadError(publicRes.error);
         } else {
           setMigrationMissing(false);
-          // First public release offers paid joining only: keep free fixtures out of the public browse flow
-          setSessions(publicRes.sessions.filter((s) => Number(s.price_per_participant) > 0));
+          setSessions(publicRes.sessions);
         }
 
         if (isSignedInCustomer && !publicRes.migrationMissing) {
@@ -358,7 +357,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
     }
   };
 
-  const handlePayToJoin = async (opSession: PublicOpenPlaySession | { id: string }) => {
+  const handleJoin = async (opSession: PublicOpenPlaySession | { id: string }) => {
     if (!isSignedInCustomer || !session?.access_token) {
       onOpenAuthModal('signin');
       return;
@@ -370,6 +369,17 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
     setGlobalNotice(null);
 
     try {
+      if ('price_per_participant' in opSession && Number(opSession.price_per_participant) === 0) {
+        const res = await joinFreeOpenPlaySessionViaRpc(opSession.id);
+        setCardNotice({
+          sessionId: opSession.id,
+          type: res.success ? 'success' : 'error',
+          message: res.success ? 'Your spot is confirmed.' : res.error || 'Unable to join this session.',
+        });
+        await loadData({ silent: true });
+        return;
+      }
+
       const res = await createOpenPlayCheckoutViaEdge({
         sessionId: opSession.id,
         accessToken: session.access_token,
@@ -448,7 +458,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
                 Browse upcoming published Open Play sessions across participating venues. Sign in,
-                hold your spot, and complete checkout to lock in your confirmation.
+                join free sessions, or complete checkout for paid sessions.
               </p>
             </div>
 
@@ -567,7 +577,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
             <Info className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
             <span>
               You are viewing an offline demo session. Sign in with a verified LockACourt account to
-              pay and join Open Play sessions.
+              join Open Play sessions.
             </span>
           </div>
         )}
@@ -681,7 +691,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                 </h2>
                 <p className="text-sm text-slate-500 max-w-md mx-auto">
                   {sessions.length === 0
-                    ? 'Participating venues have not published upcoming paid Open Play sessions yet. Check back soon!'
+                    ? 'Participating venues have not published upcoming Open Play sessions yet. Check back soon!'
                     : 'Try clearing your search or choosing a different sport or venue.'}
                 </p>
                 {sessions.length > 0 && (
@@ -984,7 +994,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handlePayToJoin(opSession)}
+                                onClick={() => void handleJoin({ id: opSession.id })}
                                 data-testid={`open-play-resume-pay-${opSession.id}`}
                                 className="flex-1 py-2.5 px-4 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                               >
@@ -1004,20 +1014,22 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                               <span>Check Status</span>
                             </button>
                           </div>
-                        ) : state === 'open_paid' ? (
+                        ) : state === 'open_paid' || state === 'open_free' ? (
                           isSignedInCustomer ? (
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => void handlePayToJoin(opSession)}
-                              data-testid={`open-play-pay-btn-${opSession.id}`}
+                              onClick={() => void handleJoin(opSession)}
+                              data-testid={`open-play-${state === 'open_free' ? 'free' : 'pay'}-btn-${opSession.id}`}
                               className="w-full py-2.5 px-4 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                             >
                               {isBusy ? (
                                 <>
                                   <Loader2 className="w-4 h-4 animate-spin" />
-                                  <span>Holding Spot &amp; Opening Checkout...</span>
+                                  <span>{state === 'open_free' ? 'Joining...' : 'Holding Spot & Opening Checkout...'}</span>
                                 </>
+                              ) : state === 'open_free' ? (
+                                <span>Join Free Session</span>
                               ) : (
                                 <>
                                   <CreditCard className="w-4 h-4" />
@@ -1036,8 +1048,9 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                             >
                               <LogIn className="w-4 h-4" />
                               <span>
-                                Sign In to Pay &amp; Join (
-                                {formatPhpPrice(opSession.price_per_participant)})
+                                {state === 'open_free'
+                                  ? 'Sign In to Join Free'
+                                  : `Sign In to Pay & Join (${formatPhpPrice(opSession.price_per_participant)})`}
                               </span>
                             </button>
                           )
@@ -1243,7 +1256,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => void handlePayToJoin({ id: reg.session_id })}
+                          onClick={() => void handleJoin({ id: reg.session_id })}
                           className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                         >
                           {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

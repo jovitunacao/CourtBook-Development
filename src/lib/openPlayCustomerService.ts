@@ -21,7 +21,7 @@ export type PublicSessionAvailabilityCode =
   | 'payment_pending'
   | 'paid_confirmed'
   | 'refund_review'
-  | 'free_unavailable'
+  | 'open_free'
   | 'full'
   | 'not_open_yet'
   | 'closed'
@@ -239,7 +239,7 @@ export function getPublicSessionRegistrationState(
   if (nowMs > Date.parse(session.registration_closes_at)) return 'closed';
   if (session.spots_remaining <= 0) return 'full';
   if (Number(session.price_per_participant) > 0) return 'open_paid';
-  return 'free_unavailable';
+  return 'open_free';
 }
 
 function getClient(override?: OpenPlayCustomerClientLike | null): OpenPlayCustomerClientLike | null {

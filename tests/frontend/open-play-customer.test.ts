@@ -225,17 +225,18 @@ async function main() {
     assert.ok(pageSrc.includes('Payment Pending'), 'OpenPlayPage must display Payment Pending');
     assert.ok(pageSrc.includes('Paid &amp; Confirmed') || pageSrc.includes('Paid & Confirmed'));
     assert.ok(
-      pageSrc.includes('price_per_participant) > 0'),
-      'OpenPlayPage must keep free fixtures out of the public join flow'
+      pageSrc.includes('setSessions(publicRes.sessions)'),
+      'OpenPlayPage must show free and paid sessions from the public feed'
     );
-    assert.equal(pageSrc.includes('Join Free Session'), false);
+    assert.ok(pageSrc.includes('Join Free Session'));
+    assert.ok(pageSrc.includes('await joinFreeOpenPlaySessionViaRpc(opSession.id)'));
     assert.equal(pageSrc.includes('Paid · Coming Soon'), false);
     assert.equal(pageSrc.includes('window.open'), false);
     assert.equal(pageSrc.includes('window.alert'), false);
     assert.equal(pageSrc.includes('window.confirm'), false);
   });
 
-  await test('2. getPublicSessionRegistrationState derives paid, pending, confirmed, refund review, and free_unavailable cleanly', () => {
+  await test('2. getPublicSessionRegistrationState derives free, paid, pending, confirmed, and refund review states', () => {
     const now = Date.parse('2026-12-10T10:00:00+08:00');
     const base = makeBaseSession();
 
@@ -265,7 +266,7 @@ async function main() {
     );
     assert.equal(
       getPublicSessionRegistrationState({ ...base, price_per_participant: 0 }, null, now),
-      'free_unavailable'
+      'open_free'
     );
     assert.equal(
       getPublicSessionRegistrationState({ ...base, spots_remaining: 0 }, null, now),
