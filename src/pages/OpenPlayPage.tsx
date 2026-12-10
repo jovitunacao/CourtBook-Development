@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
+  ExternalLink,
   Info,
   Loader2,
   LogIn,
@@ -20,11 +24,10 @@ import {
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import {
   cancelMyOpenPlayRegistrationViaRpc,
+  createOpenPlayCheckoutViaEdge,
   fetchMyOpenPlayRegistrations,
   fetchPublicOpenPlaySessions,
   getPublicSessionRegistrationState,
-  joinFreeOpenPlaySessionViaRpc,
-  type JoinOpenPlayResponse,
   type PublicSessionAvailabilityCode,
 } from '../lib/openPlayCustomerService';
 import {
@@ -44,27 +47,40 @@ interface OpenPlayPageProps {
   onOpenAuthModal: (mode?: 'signin' | 'register') => void;
 }
 
-interface JoinedConfirmationModalState {
-  session: PublicOpenPlaySession;
-  result: JoinOpenPlayResponse;
+interface PaidConfirmedModalState {
+  registration: CustomerOpenPlayRegistration;
 }
 
 const AVAILABILITY_META: Record<
   PublicSessionAvailabilityCode,
   { label: string; className: string; helperText?: string }
 > = {
-  open_free: {
-    label: 'Open · Free',
+  open_paid: {
+    label: 'Open · Pay to Join',
     className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  payment_pending: {
+    label: 'Payment Pending',
+    className: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  paid_confirmed: {
+    label: 'Paid & Confirmed',
+    className: 'bg-blue-50 text-blue-700 border-blue-200',
   },
   joined: {
     label: 'Spot Confirmed',
     className: 'bg-blue-50 text-blue-700 border-blue-200',
   },
+  refund_review: {
+    label: 'Refund Review Opened',
+    className: 'bg-amber-50 text-amber-800 border-amber-200',
+    helperText:
+      'Your payment arrived after the hold expired or after the session reached capacity. A refund review has been opened.',
+  },
   full: {
     label: 'Session Full',
     className: 'bg-amber-50 text-amber-800 border-amber-200',
-    helperText: 'All spots are currently taken. Check back if a player cancels.',
+    helperText: 'All spots are currently held or confirmed. Check back if an unpaid hold expires.',
   },
   not_open_yet: {
     label: 'Opens Soon',
@@ -85,15 +101,16 @@ const AVAILABILITY_META: Record<
     className: 'bg-slate-100 text-slate-500 border-slate-200',
     helperText: 'This session has already ended.',
   },
-  paid_coming_soon: {
-    label: 'Paid · Coming Soon',
-    className: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-    helperText: 'Online payment for paid Open Play sessions is not available yet. Only free sessions can be joined right now.',
+  free_unavailable: {
+    label: 'Paid Checkout Only',
+    className: 'bg-slate-100 text-slate-600 border-slate-200',
+    helperText: 'Online self-join is currently enabled only for paid Open Play sessions.',
   },
 };
 
 export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) => {
-  const { user, isDemoSession, isConfigured } = useSupabaseAuth();
+  const { user, session, isDemoSession, isConfigured } = useSupabaseAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const isSignedInCustomer = Boolean(user && !isDemoSession);
 
   const [activeTab, setActiveTab] = useState<'browse' | 'my-spots'>('browse');
@@ -124,14 +141,17 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
     message: string;
   } | null>(null);
 
-  // Post-join confirmation modal & copy state
-  const [joinedConfirmation, setJoinedConfirmation] = useState<JoinedConfirmationModalState | null>(
-    null
-  );
+  // Payment return verification state (?op_ref=...)
+  const returnedOpRef = searchParams.get('op_ref')?.trim() || '';
+  const [verifyingPaymentRef, setVerifyingPaymentRef] = useState<string | null>(null);
+  const handledReturnRef = useRef<string | null>(null);
+
+  // Confirmation modal & copy state
+  const [paidConfirmation, setPaidConfirmation] = useState<PaidConfirmedModalState | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const loadData = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean }): Promise<CustomerOpenPlayRegistration[]> => {
       if (opts?.silent) {
         setRefreshing(true);
       } else {
@@ -140,6 +160,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
       setLoadError(null);
       setMyRegError(null);
 
+      let loadedRegs: CustomerOpenPlayRegistration[] = [];
       try {
         const publicRes = await fetchPublicOpenPlaySessions();
         if (publicRes.migrationMissing) {
@@ -151,7 +172,8 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
           setLoadError(publicRes.error);
         } else {
           setMigrationMissing(false);
-          setSessions(publicRes.sessions);
+          // First public release offers paid joining only: keep free fixtures out of the public browse flow
+          setSessions(publicRes.sessions.filter((s) => Number(s.price_per_participant) > 0));
         }
 
         if (isSignedInCustomer && !publicRes.migrationMissing) {
@@ -159,6 +181,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
           if (myRes.error) {
             setMyRegError(myRes.error);
           } else {
+            loadedRegs = myRes.registrations;
             setMyRegistrations(myRes.registrations);
           }
         } else {
@@ -168,6 +191,8 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
         setLoading(false);
         setRefreshing(false);
       }
+
+      return loadedRegs;
     },
     [isSignedInCustomer]
   );
@@ -176,10 +201,94 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
     void loadData();
   }, [loadData]);
 
-  const activeRegistrationBySessionId = useMemo(() => {
+  // Verify authoritative settlement status when returning from HitPay (?op_ref=OP-...)
+  useEffect(() => {
+    if (!returnedOpRef || !isSignedInCustomer) return;
+    if (handledReturnRef.current === returnedOpRef) return;
+    handledReturnRef.current = returnedOpRef;
+
+    let cancelled = false;
+    const clearReturnParams = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('op_ref');
+      next.delete('pay');
+      setSearchParams(next, { replace: true });
+    };
+
+    const verifyReturn = async () => {
+      setVerifyingPaymentRef(returnedOpRef);
+      setActiveTab('my-spots');
+
+      for (let attempt = 0; attempt < 6; attempt++) {
+        if (cancelled) return;
+        const regs = await loadData({ silent: true });
+        if (cancelled) return;
+
+        const matched = regs.find((r) => r.confirmation_code === returnedOpRef);
+        if (matched) {
+          if (matched.registration_status === 'confirmed') {
+            setVerifyingPaymentRef(null);
+            setPaidConfirmation({ registration: matched });
+            clearReturnParams();
+            return;
+          }
+          if (matched.registration_status === 'expired' && matched.refund_review_status) {
+            setVerifyingPaymentRef(null);
+            setGlobalNotice({
+              type: 'info',
+              message:
+                matched.refund_review_summary ||
+                `Payment for ${matched.confirmation_code} was received after the hold expired or the session filled. A refund review has been opened.`,
+            });
+            clearReturnParams();
+            return;
+          }
+          if (matched.registration_status === 'expired') {
+            setVerifyingPaymentRef(null);
+            setGlobalNotice({
+              type: 'error',
+              message: `Your hold (${matched.confirmation_code}) expired before payment completed.`,
+            });
+            clearReturnParams();
+            return;
+          }
+        }
+
+        if (attempt < 5) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      }
+
+      if (!cancelled) {
+        setVerifyingPaymentRef(null);
+        setGlobalNotice({
+          type: 'info',
+          message: `Waiting for HitPay payment confirmation for ${returnedOpRef}. You can click "Refresh Status" below or resume checkout if payment wasn't completed.`,
+        });
+      }
+    };
+
+    void verifyReturn();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [returnedOpRef, isSignedInCustomer, loadData, searchParams, setSearchParams]);
+
+  // Prioritize confirmed > pending_payment > expired with refund_review_status per session
+  const registrationBySessionId = useMemo(() => {
     const map = new Map<string, CustomerOpenPlayRegistration>();
+    const rank = (r: CustomerOpenPlayRegistration): number => {
+      if (r.registration_status === 'confirmed') return 3;
+      if (r.registration_status === 'pending_payment') return 2;
+      if (r.registration_status === 'expired' && r.refund_review_status) return 1;
+      return 0;
+    };
     for (const reg of myRegistrations) {
-      if (reg.registration_status === 'confirmed') {
+      const rRank = rank(reg);
+      if (rRank === 0) continue;
+      const prev = map.get(reg.session_id);
+      if (!prev || rRank > rank(prev)) {
         map.set(reg.session_id, reg);
       }
     }
@@ -187,7 +296,10 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
   }, [myRegistrations]);
 
   const activeCount = useMemo(
-    () => myRegistrations.filter((r) => r.registration_status === 'confirmed').length,
+    () =>
+      myRegistrations.filter(
+        (r) => r.registration_status === 'confirmed' || r.registration_status === 'pending_payment'
+      ).length,
     [myRegistrations]
   );
 
@@ -212,6 +324,9 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sessions.filter((s) => {
+      if (Number(s.price_per_participant) <= 0) {
+        return false;
+      }
       if (selectedSport !== 'all' && s.sport_type.toLowerCase() !== selectedSport.toLowerCase()) {
         return false;
       }
@@ -243,38 +358,36 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
     }
   };
 
-  const handleJoinFreeSession = async (session: PublicOpenPlaySession) => {
-    if (!isSignedInCustomer) {
+  const handlePayToJoin = async (opSession: PublicOpenPlaySession | { id: string }) => {
+    if (!isSignedInCustomer || !session?.access_token) {
       onOpenAuthModal('signin');
       return;
     }
-    if (busySessionRef.current.has(session.id)) return;
-    busySessionRef.current.add(session.id);
-    setBusySessionId(session.id);
+    if (busySessionRef.current.has(opSession.id)) return;
+    busySessionRef.current.add(opSession.id);
+    setBusySessionId(opSession.id);
     setCardNotice(null);
     setGlobalNotice(null);
 
     try {
-      const res = await joinFreeOpenPlaySessionViaRpc(session.id);
-      if (res.success && res.data) {
-        setJoinedConfirmation({ session, result: res.data });
-        setCardNotice({
-          sessionId: session.id,
-          type: 'success',
-          message: `Spot confirmed! Code: ${res.data.confirmation_code}`,
-        });
-        await loadData({ silent: true });
-      } else {
-        setCardNotice({
-          sessionId: session.id,
-          type: 'error',
-          message: res.error || 'Unable to join this Open Play session.',
-        });
-        // Refresh so updated capacity / status (e.g. final spot just taken) reflects immediately
-        await loadData({ silent: true });
+      const res = await createOpenPlayCheckoutViaEdge({
+        sessionId: opSession.id,
+        accessToken: session.access_token,
+      });
+
+      if (res.success && res.data?.checkout_url) {
+        window.location.assign(res.data.checkout_url);
+        return;
       }
+
+      setCardNotice({
+        sessionId: opSession.id,
+        type: 'error',
+        message: res.error || 'Unable to start payment checkout for this Open Play session.',
+      });
+      await loadData({ silent: true });
     } finally {
-      busySessionRef.current.delete(session.id);
+      busySessionRef.current.delete(opSession.id);
       setBusySessionId(null);
     }
   };
@@ -334,8 +447,8 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                 Drop In &amp; Join Open Play
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                Browse upcoming published Open Play sessions across participating venues. Sign in to
-                reserve or release your spot in free sessions instantly.
+                Browse upcoming published Open Play sessions across participating venues. Sign in,
+                hold your spot, and complete checkout to lock in your confirmation.
               </p>
             </div>
 
@@ -400,6 +513,21 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
 
       {/* Main Content */}
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+        {/* Payment return verification banner */}
+        {verifyingPaymentRef && (
+          <div
+            role="status"
+            className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 flex items-center gap-3"
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-[#155DFB] shrink-0" />
+            <span className="font-medium">
+              Verifying payment confirmation for{' '}
+              <strong className="font-mono">{verifyingPaymentRef}</strong>... Your spot will be
+              confirmed automatically once HitPay settlement is verified.
+            </span>
+          </div>
+        )}
+
         {/* Global Status Notice */}
         {globalNotice && (
           <div
@@ -439,7 +567,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
             <Info className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
             <span>
               You are viewing an offline demo session. Sign in with a verified LockACourt account to
-              join or cancel Open Play spots.
+              pay and join Open Play sessions.
             </span>
           </div>
         )}
@@ -448,7 +576,9 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
         {loading ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
             <Loader2 className="w-7 h-7 animate-spin text-[#155DFB] mx-auto" />
-            <p className="text-sm font-semibold text-slate-700">Loading upcoming Open Play sessions...</p>
+            <p className="text-sm font-semibold text-slate-700">
+              Loading upcoming Open Play sessions...
+            </p>
           </div>
         ) : !isConfigured ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-10 text-center space-y-2 max-w-xl mx-auto">
@@ -551,7 +681,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                 </h2>
                 <p className="text-sm text-slate-500 max-w-md mx-auto">
                   {sessions.length === 0
-                    ? 'Participating venues have not published upcoming Open Play sessions yet. Check back soon!'
+                    ? 'Participating venues have not published upcoming paid Open Play sessions yet. Check back soon!'
                     : 'Try clearing your search or choosing a different sport or venue.'}
                 </p>
                 {sessions.length > 0 && (
@@ -566,20 +696,18 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                {filteredSessions.map((session) => {
-                  const activeReg = activeRegistrationBySessionId.get(session.id);
-                  const state = getPublicSessionRegistrationState(session, Boolean(activeReg));
+                {filteredSessions.map((opSession) => {
+                  const reg = registrationBySessionId.get(opSession.id);
+                  const state = getPublicSessionRegistrationState(opSession, reg);
                   const meta = AVAILABILITY_META[state];
-                  const isBusy = busySessionId === session.id;
-                  const isConfirmingCancel = confirmCancelSessionId === session.id;
+                  const isBusy = busySessionId === opSession.id;
                   const noticeForCard =
-                    cardNotice && cardNotice.sessionId === session.id ? cardNotice : null;
-                  const isFree = Number(session.price_per_participant) === 0;
+                    cardNotice && cardNotice.sessionId === opSession.id ? cardNotice : null;
 
                   return (
                     <article
-                      key={session.id}
-                      data-testid={`open-play-card-${session.id}`}
+                      key={opSession.id}
+                      data-testid={`open-play-card-${opSession.id}`}
                       className="bg-white rounded-2xl border border-slate-200 shadow-sm hover:border-slate-300 transition-colors flex flex-col justify-between p-5 sm:p-6 gap-4"
                     >
                       <div className="space-y-4">
@@ -587,19 +715,19 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
                             <span className="px-2.5 py-1 rounded-md bg-slate-900 text-white">
-                              {session.sport_type}
+                              {opSession.sport_type}
                             </span>
                             <span className="px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                              {getSkillLevelLabel(session.skill_level)}
+                              {getSkillLevelLabel(opSession.skill_level)}
                             </span>
                           </div>
                           <span
                             className={`px-2.5 py-1 rounded-md text-xs font-bold border ${meta.className}`}
                           >
-                            {state === 'open_free'
-                              ? `Free · ${session.spots_remaining} ${
-                                  session.spots_remaining === 1 ? 'spot' : 'spots'
-                                } left`
+                            {state === 'open_paid'
+                              ? `${formatPhpPrice(opSession.price_per_participant)} · ${
+                                  opSession.spots_remaining
+                                } ${opSession.spots_remaining === 1 ? 'spot' : 'spots'} left`
                               : meta.label}
                           </span>
                         </div>
@@ -607,11 +735,11 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                         {/* Title & Description */}
                         <div className="space-y-1.5">
                           <h2 className="text-lg font-extrabold text-[#051332] leading-snug">
-                            {session.title}
+                            {opSession.title}
                           </h2>
-                          {session.description && (
+                          {opSession.description && (
                             <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">
-                              {session.description}
+                              {opSession.description}
                             </p>
                           )}
                         </div>
@@ -623,10 +751,12 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                             <div className="min-w-0">
                               <dt className="sr-only">Venue</dt>
                               <dd className="font-bold text-slate-900 truncate">
-                                {session.facility_name}
+                                {opSession.facility_name}
                               </dd>
-                              {session.facility_address && (
-                                <dd className="text-slate-500 truncate">{session.facility_address}</dd>
+                              {opSession.facility_address && (
+                                <dd className="text-slate-500 truncate">
+                                  {opSession.facility_address}
+                                </dd>
                               )}
                             </div>
                           </div>
@@ -636,11 +766,11 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                             <div>
                               <dt className="sr-only">Schedule</dt>
                               <dd className="font-bold text-slate-900">
-                                {formatManilaDate(session.start_time)}
+                                {formatManilaDate(opSession.start_time)}
                               </dd>
                               <dd className="text-slate-600">
-                                {formatManilaTime(session.start_time)} –{' '}
-                                {formatManilaTime(session.end_time)} PHT
+                                {formatManilaTime(opSession.start_time)} –{' '}
+                                {formatManilaTime(opSession.end_time)} PHT
                               </dd>
                             </div>
                           </div>
@@ -653,8 +783,10 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                               </dt>
                               <dd className="text-slate-700 font-medium">
                                 {state === 'not_open_yet'
-                                  ? `Opens ${formatManilaDateTime(session.registration_opens_at)} PHT`
-                                  : `Closes ${formatManilaDateTime(session.registration_closes_at)} PHT`}
+                                  ? `Opens ${formatManilaDateTime(opSession.registration_opens_at)} PHT`
+                                  : `Closes ${formatManilaDateTime(
+                                      opSession.registration_closes_at
+                                    )} PHT`}
                               </dd>
                             </div>
                           </div>
@@ -666,15 +798,15 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                                 Rotation &amp; Courts
                               </dt>
                               <dd className="text-slate-700 font-medium">
-                                {getRotationModeLabel(session.rotation_mode)}
-                                {session.rotation_mode === 'winners_stay' &&
-                                session.winners_stay_consecutive_limit
-                                  ? ` (max ${session.winners_stay_consecutive_limit})`
+                                {getRotationModeLabel(opSession.rotation_mode)}
+                                {opSession.rotation_mode === 'winners_stay' &&
+                                opSession.winners_stay_consecutive_limit
+                                  ? ` (max ${opSession.winners_stay_consecutive_limit})`
                                   : ''}
                               </dd>
-                              {session.court_names.length > 0 && (
+                              {opSession.court_names.length > 0 && (
                                 <dd className="text-slate-500 truncate">
-                                  {session.court_names.join(', ')}
+                                  {opSession.court_names.join(', ')}
                                 </dd>
                               )}
                             </div>
@@ -686,58 +818,71 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                           <div className="flex items-center justify-between text-xs">
                             <span className="font-semibold text-slate-600">
                               Price per player:{' '}
-                              <strong className={isFree ? 'text-emerald-700' : 'text-slate-900'}>
-                                {formatPhpPrice(session.price_per_participant)}
+                              <strong className="text-slate-900">
+                                {formatPhpPrice(opSession.price_per_participant)}
                               </strong>
                             </span>
                             <span className="font-bold text-slate-800">
-                              {session.confirmed_participants_count}/{session.max_participants} joined
+                              {opSession.confirmed_participants_count}/{opSession.max_participants}{' '}
+                              confirmed
+                              {opSession.held_participants_count > 0 && (
+                                <span className="text-amber-700">
+                                  {' '}
+                                  · {opSession.held_participants_count} held
+                                </span>
+                              )}
                               {' · '}
                               <span
                                 className={
-                                  session.spots_remaining === 0
+                                  opSession.spots_remaining === 0
                                     ? 'text-amber-700'
                                     : 'text-emerald-700'
                                 }
                               >
-                                {session.spots_remaining} left
+                                {opSession.spots_remaining} left
                               </span>
                             </span>
                           </div>
                           <progress
                             value={
-                              session.confirmed_participants_count + session.held_participants_count
+                              opSession.confirmed_participants_count +
+                              opSession.held_participants_count
                             }
-                            max={Math.max(1, session.max_participants)}
-                            aria-label={`Session capacity: ${session.confirmed_participants_count} of ${session.max_participants} joined`}
+                            max={Math.max(1, opSession.max_participants)}
+                            aria-label={`Session capacity: ${
+                              opSession.confirmed_participants_count +
+                              opSession.held_participants_count
+                            } of ${opSession.max_participants} taken or held`}
                             className={`w-full h-2 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-value]:rounded-full ${
-                              session.spots_remaining === 0
+                              opSession.spots_remaining === 0
                                 ? '[&::-webkit-progress-value]:bg-amber-500 [&::-moz-progress-bar]:bg-amber-500'
-                                : activeReg
+                                : state === 'paid_confirmed'
                                 ? '[&::-webkit-progress-value]:bg-[#155DFB] [&::-moz-progress-bar]:bg-[#155DFB]'
+                                : state === 'payment_pending'
+                                ? '[&::-webkit-progress-value]:bg-amber-500 [&::-moz-progress-bar]:bg-amber-500'
                                 : '[&::-webkit-progress-value]:bg-emerald-500 [&::-moz-progress-bar]:bg-emerald-500'
                             }`}
                           />
                         </div>
 
-                        {/* Active registration confirmation snippet */}
-                        {activeReg && (
+                        {/* Confirmed snippet */}
+                        {reg && state === 'paid_confirmed' && (
                           <div className="rounded-xl bg-blue-50 border border-blue-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                             <div className="flex items-center gap-2 text-blue-900">
                               <Ticket className="w-4 h-4 text-blue-600 shrink-0" />
                               <span>
                                 Confirmation Code:{' '}
                                 <strong className="font-mono tracking-wide">
-                                  {activeReg.confirmation_code}
+                                  {reg.confirmation_code}
                                 </strong>
                               </span>
                             </div>
                             <button
                               type="button"
-                              onClick={() => void handleCopyCode(activeReg.confirmation_code)}
+                              onClick={() => void handleCopyCode(reg.confirmation_code)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-blue-200 text-blue-700 font-semibold hover:bg-blue-100/60 cursor-pointer"
                             >
-                              {copiedCode === activeReg.confirmation_code ? (
+                              {copiedCode === reg.confirmation_code ? (
                                 <>
                                   <Check className="w-3 h-3" />
                                   <span>Copied</span>
@@ -749,6 +894,35 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                                 </>
                               )}
                             </button>
+                          </div>
+                        )}
+
+                        {/* Payment Pending snippet */}
+                        {reg && state === 'payment_pending' && (
+                          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 space-y-1">
+                            <div className="flex items-center justify-between gap-2 font-bold">
+                              <span>Hold Reference: {reg.confirmation_code}</span>
+                              {reg.hold_expires_at && (
+                                <span>
+                                  Expires {formatManilaDateTime(reg.hold_expires_at)} PHT
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-amber-800">
+                              Your spot is temporarily held. Complete payment via HitPay to confirm
+                              your registration.
+                            </p>
+                          </div>
+                        )}
+
+                        {/* Refund review snippet */}
+                        {reg && state === 'refund_review' && (
+                          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            <span>
+                              {reg.refund_review_summary ||
+                                'Late payment captured after hold expiry or full capacity. Refund review is open.'}
+                            </span>
                           </div>
                         )}
 
@@ -776,79 +950,95 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
 
                       {/* Card Footer Actions */}
                       <div className="pt-3 border-t border-slate-100">
-                        {activeReg ? (
-                          isConfirmingCancel ? (
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-red-50/70 border border-red-200 rounded-xl p-3">
-                              <span className="text-xs font-semibold text-red-900">
-                                Release your spot in this session?
+                        {state === 'paid_confirmed' && reg ? (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>
+                                Paid &amp; Confirmed ({formatPhpPrice(reg.amount_due)})
                               </span>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmCancelSessionId(null)}
-                                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
-                                >
-                                  Keep Spot
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleConfirmCancelSpot(session.id, session.title)
-                                  }
-                                  data-testid={`open-play-confirm-cancel-${session.id}`}
-                                  className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                                >
-                                  {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                  <span>Confirm Cancel</span>
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-3">
-                              <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
-                                <CheckCircle2 className="w-4 h-4" />
-                                <span>You&apos;re in this session</span>
-                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('my-spots')}
+                              className="text-xs font-bold text-[#155DFB] hover:underline cursor-pointer text-left sm:text-right"
+                            >
+                              View Spot Details
+                            </button>
+                          </div>
+                        ) : state === 'payment_pending' && reg ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {reg.checkout_url ? (
+                              <a
+                                href={reg.checkout_url}
+                                data-testid={`open-play-resume-pay-${opSession.id}`}
+                                className="flex-1 py-2.5 px-4 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                              >
+                                <CreditCard className="w-4 h-4" />
+                                <span>
+                                  Complete Payment · {formatPhpPrice(opSession.price_per_participant)}
+                                </span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            ) : (
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => setConfirmCancelSessionId(session.id)}
-                                data-testid={`open-play-cancel-btn-${session.id}`}
-                                className="px-3.5 py-2 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                                onClick={() => void handlePayToJoin(opSession)}
+                                data-testid={`open-play-resume-pay-${opSession.id}`}
+                                className="flex-1 py-2.5 px-4 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                               >
-                                Cancel My Spot
+                                {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                                <span>Resume Checkout</span>
                               </button>
-                            </div>
-                          )
-                        ) : state === 'open_free' ? (
+                            )}
+                            <button
+                              type="button"
+                              disabled={refreshing}
+                              onClick={() => void loadData({ silent: true })}
+                              className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                              />
+                              <span>Check Status</span>
+                            </button>
+                          </div>
+                        ) : state === 'open_paid' ? (
                           isSignedInCustomer ? (
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => void handleJoinFreeSession(session)}
-                              data-testid={`open-play-join-btn-${session.id}`}
+                              onClick={() => void handlePayToJoin(opSession)}
+                              data-testid={`open-play-pay-btn-${opSession.id}`}
                               className="w-full py-2.5 px-4 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                             >
                               {isBusy ? (
                                 <>
                                   <Loader2 className="w-4 h-4 animate-spin" />
-                                  <span>Reserving Your Spot...</span>
+                                  <span>Holding Spot &amp; Opening Checkout...</span>
                                 </>
                               ) : (
-                                <span>Join Free Session</span>
+                                <>
+                                  <CreditCard className="w-4 h-4" />
+                                  <span>
+                                    Pay to Join · {formatPhpPrice(opSession.price_per_participant)}
+                                  </span>
+                                </>
                               )}
                             </button>
                           ) : (
                             <button
                               type="button"
                               onClick={() => onOpenAuthModal('signin')}
-                              data-testid={`open-play-signin-join-${session.id}`}
+                              data-testid={`open-play-signin-join-${opSession.id}`}
                               className="w-full py-2.5 px-4 rounded-xl bg-[#051332] hover:bg-[#0b204d] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                             >
                               <LogIn className="w-4 h-4" />
-                              <span>Sign In to Join (Free)</span>
+                              <span>
+                                Sign In to Pay &amp; Join (
+                                {formatPhpPrice(opSession.price_per_participant)})
+                              </span>
                             </button>
                           )
                         ) : (
@@ -857,7 +1047,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                             <span>
                               {state === 'not_open_yet'
                                 ? `Registration opens on ${formatManilaDateTime(
-                                    session.registration_opens_at
+                                    opSession.registration_opens_at
                                   )} PHT.`
                                 : meta.helperText || 'Registration is currently unavailable.'}
                             </span>
@@ -877,8 +1067,8 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
             <div className="space-y-1">
               <h2 className="text-base font-bold text-slate-900">Sign In to View Your Spots</h2>
               <p className="text-sm text-slate-600">
-                Sign in with your LockACourt account to see your confirmed and cancelled Open Play
-                registrations.
+                Sign in with your LockACourt account to track pending checkouts, confirmed Open Play
+                passes, and refund reviews.
               </p>
             </div>
             <button
@@ -908,7 +1098,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
             <div className="space-y-1">
               <h2 className="text-base font-bold text-slate-900">No Open Play Registrations Yet</h2>
               <p className="text-sm text-slate-500">
-                Browse upcoming free Open Play sessions and reserve your spot in one click.
+                Browse upcoming Open Play sessions and pay to lock in your spot.
               </p>
             </div>
             <button
@@ -923,6 +1113,9 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
           <div className="space-y-4">
             {myRegistrations.map((reg) => {
               const isConfirmed = reg.registration_status === 'confirmed';
+              const isPendingPayment = reg.registration_status === 'pending_payment';
+              const isExpired = reg.registration_status === 'expired';
+              const isPaidSpot = Number(reg.amount_due) > 0;
               const isSessionCancelled = reg.session_status === 'cancelled';
               const isSessionEnded =
                 reg.session_status === 'completed' || Date.parse(reg.end_time) <= Date.now();
@@ -932,11 +1125,12 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
               return (
                 <div
                   key={reg.registration_id}
+                  data-testid={`my-spot-row-${reg.registration_id}`}
                   className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4"
                 >
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                      {isSessionCancelled ? (
+                      {isSessionCancelled && !isPendingPayment ? (
                         <span className="px-2.5 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 inline-flex items-center gap-1">
                           <XCircle className="w-3.5 h-3.5" />
                           <span>Session Cancelled by Venue</span>
@@ -944,11 +1138,25 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                       ) : isConfirmed ? (
                         <span className="px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Confirmed</span>
+                          <span>{isPaidSpot ? 'Paid & Confirmed' : 'Confirmed'}</span>
+                        </span>
+                      ) : isPendingPayment ? (
+                        <span className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Payment Pending</span>
+                        </span>
+                      ) : isExpired && reg.refund_review_status ? (
+                        <span className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>Refund Review Opened</span>
+                        </span>
+                      ) : isExpired ? (
+                        <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                          Hold Expired
                         </span>
                       ) : (
                         <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
-                          Cancelled by You
+                          Cancelled
                         </span>
                       )}
                       <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
@@ -1002,10 +1210,58 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                       </button>
                       <span>·</span>
                       <span>{formatPhpPrice(reg.amount_due)}</span>
+                      {isPendingPayment && reg.hold_expires_at && (
+                        <>
+                          <span>·</span>
+                          <span className="text-amber-700 font-medium">
+                            Hold expires {formatManilaDateTime(reg.hold_expires_at)} PHT
+                          </span>
+                        </>
+                      )}
                     </div>
+
+                    {isExpired && reg.refund_review_status && (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        {reg.refund_review_summary ||
+                          'Verified payment arrived after hold expiry or when the session was already full. Our support team has an open refund review case.'}
+                      </p>
+                    )}
                   </div>
 
-                  {isConfirmed && !isSessionEnded && (
+                  {isPendingPayment && !isSessionEnded && (
+                    <div className="shrink-0 flex flex-wrap items-center gap-2">
+                      {reg.checkout_url ? (
+                        <a
+                          href={reg.checkout_url}
+                          className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>Complete Payment</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handlePayToJoin({ id: reg.session_id })}
+                          className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Resume Checkout</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={refreshing}
+                        onClick={() => void loadData({ silent: true })}
+                        className="px-3 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        Refresh Status
+                      </button>
+                    </div>
+                  )}
+
+                  {isConfirmed && !isPaidSpot && !isSessionEnded && (
                     <div className="shrink-0">
                       {isConfirmingCancel ? (
                         <div className="flex items-center gap-2">
@@ -1048,8 +1304,8 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
         )}
       </div>
 
-      {/* Post-Join Confirmation Modal */}
-      {joinedConfirmation && (
+      {/* Paid & Confirmed Modal */}
+      {paidConfirmation && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1067,14 +1323,16 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                     id="open-play-confirmed-title"
                     className="text-lg font-extrabold text-[#051332]"
                   >
-                    You&apos;re Registered!
+                    Paid &amp; Confirmed!
                   </h2>
-                  <p className="text-xs text-slate-500">Your free Open Play spot is confirmed.</p>
+                  <p className="text-xs text-slate-500">
+                    Your Open Play payment has been verified and settled.
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setJoinedConfirmation(null)}
+                onClick={() => setPaidConfirmation(null)}
                 aria-label="Close confirmation"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
@@ -1090,14 +1348,14 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
                 data-testid="open-play-confirmation-code"
                 className="text-2xl font-mono font-extrabold tracking-widest text-[#051332]"
               >
-                {joinedConfirmation.result.confirmation_code}
+                {paidConfirmation.registration.confirmation_code}
               </div>
               <button
                 type="button"
-                onClick={() => void handleCopyCode(joinedConfirmation.result.confirmation_code)}
+                onClick={() => void handleCopyCode(paidConfirmation.registration.confirmation_code)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-bold text-[#155DFB] hover:bg-blue-50 cursor-pointer"
               >
-                {copiedCode === joinedConfirmation.result.confirmation_code ? (
+                {copiedCode === paidConfirmation.registration.confirmation_code ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
                     <span>Copied to Clipboard</span>
@@ -1115,34 +1373,36 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
               <div className="flex justify-between gap-3">
                 <dt className="text-slate-500">Session</dt>
                 <dd className="font-bold text-slate-900 text-right">
-                  {joinedConfirmation.session.title}
+                  {paidConfirmation.registration.session_title}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
                 <dt className="text-slate-500">Venue</dt>
                 <dd className="font-semibold text-slate-900 text-right">
-                  {joinedConfirmation.session.facility_name}
+                  {paidConfirmation.registration.facility_name}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
                 <dt className="text-slate-500">Date &amp; Time</dt>
                 <dd className="font-semibold text-slate-900 text-right">
-                  {formatManilaDate(joinedConfirmation.session.start_time)} ·{' '}
-                  {formatManilaTime(joinedConfirmation.session.start_time)} –{' '}
-                  {formatManilaTime(joinedConfirmation.session.end_time)} PHT
+                  {formatManilaDate(paidConfirmation.registration.start_time)} ·{' '}
+                  {formatManilaTime(paidConfirmation.registration.start_time)} –{' '}
+                  {formatManilaTime(paidConfirmation.registration.end_time)} PHT
                 </dd>
               </div>
-              {joinedConfirmation.session.court_names.length > 0 && (
+              {paidConfirmation.registration.court_names.length > 0 && (
                 <div className="flex justify-between gap-3">
                   <dt className="text-slate-500">Courts</dt>
                   <dd className="font-semibold text-slate-900 text-right">
-                    {joinedConfirmation.session.court_names.join(', ')}
+                    {paidConfirmation.registration.court_names.join(', ')}
                   </dd>
                 </div>
               )}
               <div className="flex justify-between gap-3">
-                <dt className="text-slate-500">Fee</dt>
-                <dd className="font-bold text-emerald-700 text-right">Free (₱0.00)</dd>
+                <dt className="text-slate-500">Amount Paid</dt>
+                <dd className="font-bold text-emerald-700 text-right">
+                  {formatPhpPrice(paidConfirmation.registration.amount_due)}
+                </dd>
               </div>
             </dl>
 
@@ -1150,7 +1410,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
               <button
                 type="button"
                 onClick={() => {
-                  setJoinedConfirmation(null);
+                  setPaidConfirmation(null);
                   setActiveTab('my-spots');
                 }}
                 className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
@@ -1159,7 +1419,7 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
               </button>
               <button
                 type="button"
-                onClick={() => setJoinedConfirmation(null)}
+                onClick={() => setPaidConfirmation(null)}
                 className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#2a6eff] text-white text-xs font-bold cursor-pointer"
               >
                 Done

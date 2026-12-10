@@ -33,14 +33,16 @@ export const corsHeaders: Record<string, string> = {
 export type ActiveCheckoutProvider = 'paymongo' | 'hitpay';
 
 export interface CreateCheckoutBody {
-  facility_id: string;
-  court_id: string;
+  target_type?: 'booking' | 'open_play';
+  open_play_session_id?: string;
+  facility_id?: string;
+  court_id?: string;
   rentals?: Record<string, number>;
-  customer_name: string;
+  customer_name?: string;
   customer_phone?: string;
   customer_email?: string;
-  booking_date: string;
-  start_time: string;
+  booking_date?: string;
+  start_time?: string;
   duration_minutes?: number;
   idempotency_key?: string;
   provider_name?: string;
@@ -48,6 +50,12 @@ export interface CreateCheckoutBody {
 }
 
 export interface SupabaseAdminCheckoutLike {
+  auth?: {
+    getUser: (jwt: string) => Promise<{
+      data: { user: { id: string; email?: string | null; is_anonymous?: boolean } | null };
+      error: { message?: string } | null;
+    }>;
+  };
   rpc: (
     fn: string,
     params?: Record<string, unknown>
@@ -58,6 +66,14 @@ export interface CreateCheckoutDeps {
   supabaseAdmin: SupabaseAdminCheckoutLike;
   env: Record<string, string | undefined>;
   fetchFn?: HitPayFetchLike;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractBearerJwt(req: Request): string {
+  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  return match ? match[1].trim() : '';
 }
 
 function jsonResponse(body: Record<string, unknown>, status: number): Response {
@@ -183,17 +199,51 @@ export async function handleCreateCheckoutSessionRequest(
     }
     const cleanIdempotencyKey = idempotencyKey.trim();
 
-    // 1. Server-controlled payment provider selection & readiness check
-    const providerResolution = resolveServerControlledProvider(body.provider_name, env);
-    if (!providerResolution.ok) {
-      return jsonResponse(
-        { error: providerResolution.error, is_ready: false },
-        providerResolution.status
-      );
-    }
-    const providerName: ActiveCheckoutProvider = providerResolution.provider;
+    const isOpenPlayTarget =
+      body.target_type === 'open_play' ||
+      (typeof body.open_play_session_id === 'string' && body.open_play_session_id.trim().length > 0);
 
-    // Pre-validate HitPay Stage 2 Sandbox configuration BEFORE acquiring reservation hold
+    // 1. Server-controlled payment provider selection & readiness check
+    let providerName: ActiveCheckoutProvider;
+    if (isOpenPlayTarget) {
+      const requestedOpProvider = (body.provider_name || '').trim().toLowerCase();
+      if (requestedOpProvider && requestedOpProvider !== 'hitpay') {
+        const res = resolveServerControlledProvider(requestedOpProvider, env);
+        return jsonResponse(
+          {
+            success: false,
+            error: !res.ok
+              ? res.error
+              : 'Paid Open Play checkout requires HitPay sandbox checkout.',
+            is_ready: false,
+          },
+          400
+        );
+      }
+      const forcedRaw = (env.FORCE_PAYMENT_PROVIDER || '').trim().toLowerCase();
+      if (forcedRaw && forcedRaw !== 'hitpay') {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Payment provider "hitpay" is disabled because FORCE_PAYMENT_PROVIDER="${forcedRaw}".`,
+            is_ready: false,
+          },
+          400
+        );
+      }
+      providerName = 'hitpay';
+    } else {
+      const providerResolution = resolveServerControlledProvider(body.provider_name, env);
+      if (!providerResolution.ok) {
+        return jsonResponse(
+          { error: providerResolution.error, is_ready: false },
+          providerResolution.status
+        );
+      }
+      providerName = providerResolution.provider;
+    }
+
+    // Pre-validate HitPay Stage 2 Sandbox configuration BEFORE acquiring hold/reservation
     let hitpayConfig: ReturnType<typeof resolveHitPaySandboxConfig> | null = null;
     if (providerName === 'hitpay') {
       try {
@@ -233,6 +283,252 @@ export async function handleCreateCheckoutSessionRequest(
       return jsonResponse({ error: 'Server environment misconfiguration.' }, 500);
     }
 
+    // ========================================================================
+    // Open Play Paid Registration Path (No private reservations/allocations)
+    // ========================================================================
+    if (isOpenPlayTarget) {
+      const openPlaySessionId = String(body.open_play_session_id || '').trim();
+      if (!UUID_REGEX.test(openPlaySessionId)) {
+        return jsonResponse(
+          { success: false, error: 'A valid open_play_session_id is required.' },
+          400
+        );
+      }
+
+      const jwt = extractBearerJwt(req);
+      if (!jwt || !deps.supabaseAdmin.auth?.getUser) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'unauthorized',
+            error: 'Authentication required. Please sign in to pay for an Open Play spot.',
+          },
+          401
+        );
+      }
+
+      const { data: authData, error: authErr } = await deps.supabaseAdmin.auth.getUser(jwt);
+      const authUser = authData?.user;
+      if (authErr || !authUser?.id || authUser.is_anonymous) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'unauthorized',
+            error: 'Authentication required. Please sign in with a verified customer account to join Open Play.',
+          },
+          401
+        );
+      }
+
+      const { data: holdData, error: holdErr } = await deps.supabaseAdmin.rpc(
+        'create_open_play_checkout_hold',
+        {
+          p_session_id: openPlaySessionId,
+          p_user_id: authUser.id,
+          p_idempotency_key: cleanIdempotencyKey,
+          p_provider_name: 'hitpay',
+        }
+      );
+
+      if (holdErr || !holdData) {
+        const errMsg = String(holdErr?.message || '');
+        const lower = errMsg.toLowerCase();
+        console.error('[create-checkout-session] create_open_play_checkout_hold error:', errMsg);
+        const status = lower.includes('not found')
+          ? 404
+          : lower.includes('session is full') || lower.includes('already have an active spot')
+          ? 409
+          : lower.includes('authentication required')
+          ? 401
+          : 400;
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              errMsg ||
+              'Unable to hold an Open Play spot right now. Please refresh and try again.',
+          },
+          status
+        );
+      }
+
+      const existingOpSessionId = String(holdData.checkout_session_id || '').trim();
+      if (
+        holdData.checkout_url &&
+        existingOpSessionId &&
+        !existingOpSessionId.startsWith('cs_pending_')
+      ) {
+        return jsonResponse(
+          {
+            ...holdData,
+            provider_name: 'hitpay',
+            checkout_session_id: existingOpSessionId,
+            checkout_url: holdData.checkout_url,
+            reused: true,
+          },
+          200
+        );
+      }
+
+      const appBaseUrl = (env.APP_BASE_URL || 'https://lockacourt.com').trim().replace(/\/+$/, '');
+      const amountCentavos = Math.round(Number(holdData.expected_amount) * 100);
+      const confirmationCode = String(holdData.confirmation_code || '');
+      const successUrl = `${appBaseUrl}/open-play?op_ref=${encodeURIComponent(
+        confirmationCode
+      )}&pay=${encodeURIComponent(String(holdData.payment_id))}`;
+      const hitpayWebhookUrl = (
+        env.HITPAY_WEBHOOK_URL || `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/hitpay-webhook`
+      ).trim();
+
+      const allowedPaymentMethods = Array.isArray(body.payment_methods)
+        ? body.payment_methods.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : undefined;
+
+      const resolvedCustomerEmail = String(
+        holdData.customer_email || authUser.email || body.customer_email || ''
+      ).trim();
+      const resolvedCustomerName =
+        String(body.customer_name || '').trim() ||
+        (resolvedCustomerEmail ? resolvedCustomerEmail.split('@')[0] : 'LockaCourt Player');
+
+      let providerCheckoutId: string;
+      let checkoutUrl: string;
+
+      try {
+        const hpRes = await createHitPaySandboxPaymentRequest(
+          {
+            amountCentavos,
+            currency: String(holdData.currency || 'PHP'),
+            description: `LockaCourt Open Play: ${holdData.session_title} (${holdData.facility_name})`,
+            customerName: resolvedCustomerName,
+            customerPhone: body.customer_phone?.trim() || undefined,
+            customerEmail: resolvedCustomerEmail || undefined,
+            referenceCode: confirmationCode,
+            successUrl,
+            webhookUrl: hitpayWebhookUrl,
+            paymentMethods: allowedPaymentMethods,
+            isIdempotentReplay: Boolean(existingOpSessionId && !existingOpSessionId.startsWith('cs_pending_')),
+            existingRequestId:
+              existingOpSessionId && !existingOpSessionId.startsWith('cs_pending_')
+                ? existingOpSessionId
+                : undefined,
+          },
+          hitpayConfig!,
+          fetchFn
+        );
+        providerCheckoutId = hpRes.providerCheckoutId;
+        checkoutUrl = hpRes.checkoutUrl;
+      } catch (hpErr: unknown) {
+        if (hpErr instanceof HitPayReconciliationError) {
+          return jsonResponse(
+            {
+              success: false,
+              status: 'reconciliation_required',
+              provider_name: 'hitpay',
+              payment_id: holdData.payment_id,
+              confirmation_code: confirmationCode,
+              error:
+                'Open Play checkout session recovery failed or no active HitPay sandbox request found. Refusing to create a duplicate payable session.',
+            },
+            503
+          );
+        }
+        if (hpErr instanceof HitPayNotConfiguredError) {
+          return jsonResponse(
+            {
+              success: false,
+              status: 'provider_not_configured',
+              code: 'provider_not_configured',
+              is_ready: false,
+              provider_name: 'hitpay',
+              error: hpErr.message,
+            },
+            503
+          );
+        }
+        if (hpErr instanceof HitPayConfigError) {
+          return jsonResponse(
+            { success: false, is_ready: false, provider_name: 'hitpay', error: hpErr.message },
+            500
+          );
+        }
+        if (hpErr instanceof HitPayValidationError) {
+          return jsonResponse(
+            { success: false, provider_name: 'hitpay', error: hpErr.message },
+            400
+          );
+        }
+        console.error('[create-checkout-session] Open Play HitPay API error:', hpErr);
+        return jsonResponse(
+          {
+            success: false,
+            provider_name: 'hitpay',
+            error:
+              'HitPay sandbox gateway is temporarily unable to create a checkout session. Please try again shortly.',
+          },
+          502
+        );
+      }
+
+      let opBindSuccess = false;
+      let opBindFailureDetail = '';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const { data: bindData, error: bindError } = await deps.supabaseAdmin.rpc(
+          'bind_open_play_checkout_session',
+          {
+            p_payment_id: holdData.payment_id,
+            p_open_play_registration_id: holdData.open_play_registration_id,
+            p_provider_name: 'hitpay',
+            p_checkout_session_id: providerCheckoutId,
+            p_checkout_url: checkoutUrl,
+            p_idempotency_key: `${cleanIdempotencyKey}_bind`,
+            p_metadata: {
+              target_type: 'open_play',
+              provider_name: 'hitpay',
+              provider_session_id: providerCheckoutId,
+              attempt,
+            },
+          }
+        );
+
+        if (!bindError && bindData?.success) {
+          opBindSuccess = true;
+          break;
+        }
+        opBindFailureDetail = bindError?.message || 'Binding failed';
+        if (opBindFailureDetail.includes('already bound') || bindData?.status === 'already_bound') {
+          opBindSuccess = true;
+          break;
+        }
+      }
+
+      if (!opBindSuccess) {
+        console.error('[create-checkout-session] Open Play checkout binding failure:', {
+          confirmationCode,
+          opBindFailureDetail,
+        });
+        return jsonResponse(
+          {
+            error:
+              'Unable to finalize Open Play checkout session binding. Please retry to recover your spot hold.',
+            confirmation_code: confirmationCode,
+          },
+          500
+        );
+      }
+
+      return jsonResponse(
+        {
+          ...holdData,
+          provider_name: 'hitpay',
+          checkout_session_id: providerCheckoutId,
+          checkout_url: checkoutUrl,
+          is_simulated: false,
+        },
+        200
+      );
+    }
+
     const hasRentals =
       body.rentals !== undefined &&
       body.rentals !== null &&
@@ -256,7 +552,7 @@ export async function handleCreateCheckoutSessionRequest(
       p_idempotency_key: cleanIdempotencyKey,
       p_facility_id: body.facility_id,
       p_court_id: body.court_id,
-      p_customer_name: body.customer_name,
+      p_customer_name: body.customer_name || '',
       p_customer_phone: body.customer_phone || null,
       p_customer_email: body.customer_email || null,
       p_booking_date: body.booking_date,
@@ -344,7 +640,7 @@ export async function handleCreateCheckoutSessionRequest(
             amountCentavos,
             currency: String(data.currency || 'PHP'),
             description: checkoutDescription,
-            customerName: body.customer_name.trim(),
+            customerName: (body.customer_name || '').trim(),
             customerPhone: body.customer_phone?.trim() || undefined,
             customerEmail: body.customer_email?.trim() || undefined,
             referenceCode: String(data.reference_code),

@@ -242,10 +242,10 @@ export async function processVerifiedHitPayInboxEvent(params: {
     const verifiedAmountCentavos = verified.verifiedAmountCentavos!;
     const remoteRef = verified.referenceNumber!;
 
-    // Verify provider reference matches stored reservation reference_code BEFORE settlement
+    // Verify provider reference matches stored reservation reference_code or Open Play confirmation_code BEFORE settlement
     const { data: storedPayment, error: payLookupErr } = await deps.supabaseAdmin
       .from('payments')
-      .select('id, reservation_id, provider_name, checkout_session_id')
+      .select('id, reservation_id, open_play_registration_id, provider_name, checkout_session_id')
       .eq('provider_name', 'hitpay')
       .eq('checkout_session_id', checkoutSessionId)
       .maybeSingle();
@@ -257,26 +257,69 @@ export async function processVerifiedHitPayInboxEvent(params: {
       });
     }
 
-    const { data: storedReservation, error: resLookupErr } = await deps.supabaseAdmin
-      .from('reservations')
-      .select('id, reference_code')
-      .eq('id', storedPayment.reservation_id)
-      .maybeSingle();
+    if (storedPayment.reservation_id) {
+      const { data: storedReservation, error: resLookupErr } = await deps.supabaseAdmin
+        .from('reservations')
+        .select('id, reference_code')
+        .eq('id', storedPayment.reservation_id)
+        .maybeSingle();
 
-    if (resLookupErr || !storedReservation) {
-      return failInbox('Associated reservation record not found for HitPay capture webhook.', 400, {
-        retryable: Boolean(resLookupErr),
-        checkoutSessionId,
-        paymentId: storedPayment.id,
-      });
-    }
+      if (resLookupErr || !storedReservation) {
+        return failInbox('Associated reservation record not found for HitPay capture webhook.', 400, {
+          retryable: Boolean(resLookupErr),
+          checkoutSessionId,
+          paymentId: storedPayment.id,
+        });
+      }
 
-    if (String(storedReservation.reference_code || '').trim() !== remoteRef) {
+      if (String(storedReservation.reference_code || '').trim() !== remoteRef) {
+        return failInbox(
+          `Booking reference mismatch: HitPay reference_number ("${remoteRef}") does not match stored booking reference_code ("${storedReservation.reference_code}").`,
+          400,
+          {
+            code: 'reference_mismatch',
+            retryable: false,
+            checkoutSessionId,
+            paymentId: storedPayment.id,
+          }
+        );
+      }
+    } else if (storedPayment.open_play_registration_id) {
+      const { data: storedOpReg, error: opLookupErr } = await deps.supabaseAdmin
+        .from('open_play_registrations')
+        .select('id, confirmation_code')
+        .eq('id', storedPayment.open_play_registration_id)
+        .maybeSingle();
+
+      if (opLookupErr || !storedOpReg) {
+        return failInbox(
+          'Associated Open Play registration record not found for HitPay capture webhook.',
+          400,
+          {
+            retryable: Boolean(opLookupErr),
+            checkoutSessionId,
+            paymentId: storedPayment.id,
+          }
+        );
+      }
+
+      if (String(storedOpReg.confirmation_code || '').trim() !== remoteRef) {
+        return failInbox(
+          `Booking reference mismatch: HitPay reference_number ("${remoteRef}") does not match stored Open Play confirmation_code ("${storedOpReg.confirmation_code}").`,
+          400,
+          {
+            code: 'reference_mismatch',
+            retryable: false,
+            checkoutSessionId,
+            paymentId: storedPayment.id,
+          }
+        );
+      }
+    } else {
       return failInbox(
-        `Booking reference mismatch: HitPay reference_number ("${remoteRef}") does not match stored booking reference_code ("${storedReservation.reference_code}").`,
+        'Associated HitPay payment record lacks a reservation or Open Play registration target.',
         400,
         {
-          code: 'reference_mismatch',
           retryable: false,
           checkoutSessionId,
           paymentId: storedPayment.id,
@@ -292,7 +335,8 @@ export async function processVerifiedHitPayInboxEvent(params: {
       eventType,
       checkoutSessionId,
       providerPaymentId,
-      reservationId: storedPayment.reservation_id,
+      reservationId: storedPayment.reservation_id ?? undefined,
+      openPlayRegistrationId: storedPayment.open_play_registration_id ?? undefined,
       verifiedAmount,
       verifiedAmountCentavos,
       currency: 'PHP',

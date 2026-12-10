@@ -74,7 +74,8 @@ export interface ExecuteIdempotentCaptureParams {
   eventType: string;
   checkoutSessionId: string;
   providerPaymentId: string;
-  reservationId: string;
+  reservationId?: string;
+  openPlayRegistrationId?: string;
   verifiedAmount: number;
   verifiedAmountCentavos: number;
   currency: 'PHP';
@@ -461,7 +462,8 @@ export async function ensureApiReconciliationEvidenceRow(params: {
 
 export interface UnresolvedPaymentCandidate {
   id: string;
-  reservation_id: string;
+  reservation_id?: string | null;
+  open_play_registration_id?: string | null;
   checkout_session_id: string;
   provider_payment_id?: string | null;
   expected_amount: number | string;
@@ -527,7 +529,10 @@ export async function reconcileSingleHitPayPayment(params: {
   // Step 2: Apply authoritative outcome atomically in DB
   if (verified.classification === 'verified_captured') {
     if (verified.referenceNumber !== String(payment.reference_code || '').trim()) {
-      const reason = `Reference mismatch during reconciliation: HitPay ("${verified.referenceNumber}") vs reservation ("${payment.reference_code}").`;
+      const targetLabel = payment.open_play_registration_id
+        ? 'open play registration'
+        : 'reservation';
+      const reason = `Reference mismatch during reconciliation: HitPay ("${verified.referenceNumber}") vs ${targetLabel} ("${payment.reference_code}").`;
       await supabaseAdmin.rpc('record_payment_reconciliation_outcome', {
         p_payment_id: payment.id,
         p_status: 'unresolved',
@@ -565,7 +570,8 @@ export async function reconcileSingleHitPayPayment(params: {
       eventType: 'payment_request.completed',
       checkoutSessionId: verified.checkoutSessionId!,
       providerPaymentId: verified.providerPaymentId!,
-      reservationId: payment.reservation_id,
+      reservationId: payment.reservation_id ?? undefined,
+      openPlayRegistrationId: payment.open_play_registration_id ?? undefined,
       verifiedAmount: verified.verifiedAmount!,
       verifiedAmountCentavos: verified.verifiedAmountCentavos!,
       currency: 'PHP',

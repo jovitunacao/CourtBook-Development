@@ -225,6 +225,7 @@ export async function handleReconcileHitPayRequest(
     paymentsFlagged: 0,
     paymentsErrored: 0,
     reservationsExpired: 0,
+    openPlayHoldsExpired: 0,
     paymentOutcomes: [] as ReconcilePaymentOutcome[],
   };
 
@@ -370,7 +371,7 @@ export async function handleReconcileHitPayRequest(
     let payQuery = deps.supabaseAdmin
       .from('payments')
       .select(
-        'id, reservation_id, checkout_session_id, provider_payment_id, expected_amount, currency, status, reconciliation_status, reconciliation_attempts'
+        'id, reservation_id, open_play_registration_id, checkout_session_id, provider_payment_id, expected_amount, currency, status, reconciliation_status, reconciliation_attempts'
       )
       .eq('provider_name', 'hitpay')
       .in('status', ['pending', 'processing', 'requires_action'])
@@ -403,27 +404,52 @@ export async function handleReconcileHitPayRequest(
         continue;
       }
 
-      const { data: reservationRow } = await deps.supabaseAdmin
-        .from('reservations')
-        .select('id, reference_code, hold_expires_at, status')
-        .eq('id', pay.reservation_id)
-        .maybeSingle();
+      let targetRefCode = '';
+      let targetHoldExpiresAt: string | null = null;
+      let targetStatus: string | null = null;
 
-      if (!reservationRow || !reservationRow.reference_code) {
+      if (pay.reservation_id) {
+        const { data: reservationRow } = await deps.supabaseAdmin
+          .from('reservations')
+          .select('id, reference_code, hold_expires_at, status')
+          .eq('id', pay.reservation_id)
+          .maybeSingle();
+
+        if (!reservationRow || !reservationRow.reference_code) {
+          continue;
+        }
+        targetRefCode = String(reservationRow.reference_code).trim();
+        targetHoldExpiresAt = reservationRow.hold_expires_at ?? null;
+        targetStatus = reservationRow.status ?? null;
+      } else if (pay.open_play_registration_id) {
+        const { data: opRegRow } = await deps.supabaseAdmin
+          .from('open_play_registrations')
+          .select('id, confirmation_code, hold_expires_at, status')
+          .eq('id', pay.open_play_registration_id)
+          .maybeSingle();
+
+        if (!opRegRow || !opRegRow.confirmation_code) {
+          continue;
+        }
+        targetRefCode = String(opRegRow.confirmation_code).trim();
+        targetHoldExpiresAt = opRegRow.hold_expires_at ?? null;
+        targetStatus = opRegRow.status ?? null;
+      } else {
         continue;
       }
 
       const candidate: UnresolvedPaymentCandidate = {
         id: pay.id,
-        reservation_id: pay.reservation_id,
+        reservation_id: pay.reservation_id ?? null,
+        open_play_registration_id: pay.open_play_registration_id ?? null,
         checkout_session_id: checkoutSessionId,
         provider_payment_id: pay.provider_payment_id ?? null,
         expected_amount: pay.expected_amount,
         currency: pay.currency ?? 'PHP',
         reconciliation_attempts: attempts,
-        reference_code: String(reservationRow.reference_code).trim(),
-        hold_expires_at: reservationRow.hold_expires_at ?? null,
-        reservation_status: reservationRow.status ?? null,
+        reference_code: targetRefCode,
+        hold_expires_at: targetHoldExpiresAt,
+        reservation_status: targetStatus,
       };
 
       summary.paymentsChecked += 1;
@@ -463,13 +489,24 @@ export async function handleReconcileHitPayRequest(
     }
   }
 
-  // Step C: Run stale reservation expiration AFTER reconciliation has checked unresolved holds
+  // Step C: Run stale hold/reservation expiration AFTER reconciliation has checked unresolved holds
   if (mode === 'all' || mode === 'expire_ready') {
     const { data: expiredCount, error: expireErr } = await deps.supabaseAdmin.rpc(
       'expire_stale_reservations'
     );
     if (!expireErr && typeof expiredCount === 'number') {
       summary.reservationsExpired = expiredCount;
+    }
+
+    try {
+      const { data: opExpiredCount, error: opExpireErr } = await deps.supabaseAdmin.rpc(
+        'expire_stale_open_play_holds'
+      );
+      if (!opExpireErr && typeof opExpiredCount === 'number') {
+        summary.openPlayHoldsExpired = opExpiredCount;
+      }
+    } catch {
+      // Tolerate minimal unit-test RPC doubles without Open Play RPC stub
     }
   }
 

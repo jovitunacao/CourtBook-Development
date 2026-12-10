@@ -63,7 +63,11 @@ export interface OpenPlaySessionWithCourts extends OpenPlaySession {
   court_ids: string[];
 }
 
-export type OpenPlayRegistrationStatus = 'confirmed' | 'cancelled';
+export type OpenPlayRegistrationStatus =
+  | 'pending_payment'
+  | 'confirmed'
+  | 'cancelled'
+  | 'expired';
 
 /** Strictly public, non-PII session shape returned by get_public_open_play_sessions. */
 export interface PublicOpenPlaySession {
@@ -119,6 +123,14 @@ export interface CustomerOpenPlayRegistration {
   price_per_participant: number;
   spots_remaining: number;
   court_names: string[];
+  hold_expires_at?: string | null;
+  paid_at?: string | null;
+  expired_at?: string | null;
+  payment_id?: string | null;
+  payment_status?: string | null;
+  checkout_url?: string | null;
+  refund_review_status?: string | null;
+  refund_review_summary?: string | null;
 }
 
 export interface OpenPlayDraftFormInput {

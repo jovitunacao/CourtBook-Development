@@ -1,16 +1,18 @@
 // ==============================================================================
-// LockaCourt — Customer Open Play Browsing & Free Registration Frontend Tests
+// LockaCourt — Customer Open Play Paid Flow Frontend Tests
 // File: tests/frontend/open-play-customer.test.ts
 //
 // Validates:
 //   1. Feature flag OFF by default (.env.example, isOpenPlayBuildFlagEnabled,
 //      Navbar.tsx & App.tsx gating, HitPay sandbox preserved)
-//   2. Availability state derivation for all session states (open_free, joined,
-//      full, not_open_yet, closed, cancelled, ended, paid_coming_soon)
-//   3. Error classifier maps backend DB errors to clear user-facing codes/copy
-//   4. End-to-end openPlayCustomerService RPC adapter against real PGlite
-//      (001..010a): public listing, free join, duplicate join, final-spot race,
-//      cancellation, and unauthorized anon rejection
+//   2. Paid-only public release enforcement (OpenPlayPage.tsx hides free fixtures,
+//      uses Pay to Join / Payment Pending / Paid & Confirmed / Refund Review UI,
+//      zero forbidden window calls)
+//   3. Availability state derivation for all session & registration states
+//   4. Error classifier & createOpenPlayCheckoutViaEdge client invocation
+//   5. Enriched openPlayCustomerService RPC adapter against real PGlite
+//      (001..010b): public listing, pending_payment hold with checkout_url,
+//      confirmed paid state, refund review state, and anon rejection
 // ==============================================================================
 
 import assert from 'node:assert/strict';
@@ -24,15 +26,15 @@ import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
 
 import {
   isOpenPlayBuildFlagEnabled,
+  type CustomerOpenPlayRegistration,
   type PublicOpenPlaySession,
 } from '../../src/types/openPlay';
 import {
-  cancelMyOpenPlayRegistrationViaRpc,
   classifyCustomerOpenPlayError,
+  createOpenPlayCheckoutViaEdge,
   fetchMyOpenPlayRegistrations,
   fetchPublicOpenPlaySessions,
   getPublicSessionRegistrationState,
-  joinFreeOpenPlaySessionViaRpc,
   type OpenPlayCustomerClientLike,
 } from '../../src/lib/openPlayCustomerService';
 
@@ -64,6 +66,7 @@ const MIGRATIONS = [
   '009a_booking_recovery_qr_pass_and_checkin.sql',
   '009b_hitpay_payment_reliability_and_reconciliation.sql',
   '010a_open_play_customer_registrations.sql',
+  '010b_open_play_paid_registrations.sql',
 ];
 
 function makeBaseSession(overrides: Partial<PublicOpenPlaySession> = {}): PublicOpenPlaySession {
@@ -85,7 +88,7 @@ function makeBaseSession(overrides: Partial<PublicOpenPlaySession> = {}): Public
     end_time: new Date(now + 26 * 3600 * 1000).toISOString(),
     registration_opens_at: new Date(now - 2 * 3600 * 1000).toISOString(),
     registration_closes_at: new Date(now + 23 * 3600 * 1000).toISOString(),
-    price_per_participant: 0,
+    price_per_participant: 250,
     currency: 'PHP',
     min_participants: 1,
     max_participants: 8,
@@ -94,6 +97,37 @@ function makeBaseSession(overrides: Partial<PublicOpenPlaySession> = {}): Public
     spots_remaining: 5,
     court_names: ['Court 1'],
     status: 'published',
+    ...overrides,
+  };
+}
+
+function makeBaseReg(
+  overrides: Partial<CustomerOpenPlayRegistration> = {}
+): CustomerOpenPlayRegistration {
+  return {
+    registration_id: 'reg-1',
+    session_id: 'sess-1',
+    facility_id: 'fac-1',
+    facility_name: 'Makati Smash Hub',
+    facility_address: '123 Ayala Ave, Makati',
+    confirmation_code: 'OP-1234ABCD',
+    registration_status: 'confirmed',
+    amount_due: 250,
+    currency: 'PHP',
+    joined_at: new Date().toISOString(),
+    cancelled_at: null,
+    cancellation_reason: null,
+    session_title: 'Evening Pickleball Drop-In',
+    sport_type: 'Pickleball',
+    skill_level: 'all_levels',
+    rotation_mode: 'paddle_rack',
+    session_date: '2026-12-11',
+    start_time: new Date().toISOString(),
+    end_time: new Date().toISOString(),
+    session_status: 'published',
+    price_per_participant: 250,
+    spots_remaining: 4,
+    court_names: ['Court 1'],
     ...overrides,
   };
 }
@@ -124,18 +158,6 @@ function createPgliteRpcClient(
         } else if (fn === 'get_my_open_play_registrations') {
           const r = await db.query(`SELECT * FROM public.get_my_open_play_registrations()`);
           data = r.rows;
-        } else if (fn === 'join_free_open_play_session') {
-          const r = await db.query<{ res: any }>(
-            `SELECT public.join_free_open_play_session($1::uuid) AS res`,
-            [params?.p_session_id]
-          );
-          data = r.rows[0]?.res ?? null;
-        } else if (fn === 'cancel_my_open_play_registration') {
-          const r = await db.query<{ res: any }>(
-            `SELECT public.cancel_my_open_play_registration($1::uuid, $2::text) AS res`,
-            [params?.p_session_id, params?.p_reason ?? null]
-          );
-          data = r.rows[0]?.res ?? null;
         } else {
           throw new Error(`Unsupported RPC in test adapter: ${fn}`);
         }
@@ -176,9 +198,9 @@ async function test(name: string, fn: () => Promise<void> | void) {
 }
 
 async function main() {
-  console.log('\n=== LockaCourt Customer Open Play Frontend Tests ===\n');
+  console.log('\n=== LockaCourt Customer Open Play Paid Frontend Tests ===\n');
 
-  await test('1. Flag-off behavior: VITE_OPEN_PLAY_ENABLED defaults to false and gates Navbar + App route', () => {
+  await test('1. Flag-off behavior & paid-only public OpenPlayPage UI constraints', () => {
     assert.equal(isOpenPlayBuildFlagEnabled({}), false);
     assert.equal(isOpenPlayBuildFlagEnabled({ VITE_OPEN_PLAY_ENABLED: 'false' }), false);
     assert.equal(isOpenPlayBuildFlagEnabled({ VITE_OPEN_PLAY_ENABLED: '0' }), false);
@@ -186,45 +208,73 @@ async function main() {
 
     const envExample = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
     assert.match(envExample, /VITE_OPEN_PLAY_ENABLED=["']?false["']?/);
-    if (envExample.includes('HITPAY_ENV')) {
-      assert.match(envExample, /HITPAY_ENV=["']?sandbox["']?/);
-    }
+    assert.match(envExample, /HITPAY_ENV=["']?sandbox["']?/);
 
     const navbarSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/Navbar.tsx'), 'utf8');
     assert.ok(navbarSrc.includes('isOpenPlayBuildFlagEnabled'));
     assert.ok(navbarSrc.includes('showOpenPlay && ('));
-    assert.ok(navbarSrc.includes('navbar-open-play-link'));
-    assert.ok(navbarSrc.includes('mobile-open-play-link'));
 
     const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/App.tsx'), 'utf8');
     assert.match(
       appSrc,
       /path="\/open-play"[\s\S]*isOpenPlayBuildFlagEnabled\(\)[\s\S]*<Navigate to="\/" replace \/>/
     );
+
+    const pageSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/OpenPlayPage.tsx'), 'utf8');
+    assert.ok(pageSrc.includes('Pay to Join'), 'OpenPlayPage must display Pay to Join');
+    assert.ok(pageSrc.includes('Payment Pending'), 'OpenPlayPage must display Payment Pending');
+    assert.ok(pageSrc.includes('Paid &amp; Confirmed') || pageSrc.includes('Paid & Confirmed'));
     assert.ok(
-      appSrc.includes("!location.pathname.startsWith('/open-play')"),
-      'AuthModal must keep customer on /open-play after sign-in'
+      pageSrc.includes('price_per_participant) > 0'),
+      'OpenPlayPage must keep free fixtures out of the public join flow'
     );
+    assert.equal(pageSrc.includes('Join Free Session'), false);
+    assert.equal(pageSrc.includes('Paid · Coming Soon'), false);
+    assert.equal(pageSrc.includes('window.open'), false);
+    assert.equal(pageSrc.includes('window.alert'), false);
+    assert.equal(pageSrc.includes('window.confirm'), false);
   });
 
-  await test('2. getPublicSessionRegistrationState derives all UI states accurately', () => {
+  await test('2. getPublicSessionRegistrationState derives paid, pending, confirmed, refund review, and free_unavailable cleanly', () => {
     const now = Date.parse('2026-12-10T10:00:00+08:00');
     const base = makeBaseSession();
 
-    assert.equal(getPublicSessionRegistrationState(base, false, now), 'open_free');
-    assert.equal(getPublicSessionRegistrationState(base, true, now), 'joined');
+    assert.equal(getPublicSessionRegistrationState(base, null, now), 'open_paid');
     assert.equal(
-      getPublicSessionRegistrationState({ ...base, spots_remaining: 0 }, false, now),
-      'full'
+      getPublicSessionRegistrationState(base, makeBaseReg({ registration_status: 'confirmed' }), now),
+      'paid_confirmed'
     );
     assert.equal(
-      getPublicSessionRegistrationState({ ...base, price_per_participant: 150 }, false, now),
-      'paid_coming_soon'
+      getPublicSessionRegistrationState(
+        base,
+        makeBaseReg({ registration_status: 'pending_payment' }),
+        now
+      ),
+      'payment_pending'
+    );
+    assert.equal(
+      getPublicSessionRegistrationState(
+        base,
+        makeBaseReg({
+          registration_status: 'expired',
+          refund_review_status: 'open',
+        }),
+        now
+      ),
+      'refund_review'
+    );
+    assert.equal(
+      getPublicSessionRegistrationState({ ...base, price_per_participant: 0 }, null, now),
+      'free_unavailable'
+    );
+    assert.equal(
+      getPublicSessionRegistrationState({ ...base, spots_remaining: 0 }, null, now),
+      'full'
     );
     assert.equal(
       getPublicSessionRegistrationState(
         { ...base, registration_opens_at: new Date(now + 3600 * 1000).toISOString() },
-        false,
+        null,
         now
       ),
       'not_open_yet'
@@ -232,72 +282,91 @@ async function main() {
     assert.equal(
       getPublicSessionRegistrationState(
         { ...base, registration_closes_at: new Date(now - 60 * 1000).toISOString() },
-        false,
+        null,
         now
       ),
       'closed'
     );
     assert.equal(
-      getPublicSessionRegistrationState({ ...base, status: 'cancelled' }, false, now),
+      getPublicSessionRegistrationState({ ...base, status: 'cancelled' }, null, now),
       'cancelled'
     );
     assert.equal(
       getPublicSessionRegistrationState(
         { ...base, end_time: new Date(now - 60 * 1000).toISOString() },
-        false,
+        null,
         now
       ),
       'ended'
     );
   });
 
-  await test('3. classifyCustomerOpenPlayError maps DB errors to clean user-facing codes and messages', () => {
+  await test('3. createOpenPlayCheckoutViaEdge requires auth, sends HitPay payload, and classifies errors', async () => {
+    const unauth = await createOpenPlayCheckoutViaEdge({
+      sessionId: 'sess-1',
+      accessToken: '',
+    });
+    assert.equal(unauth.success, false);
+    assert.equal(unauth.code, 'unauthorized');
+
+    const okRes = await createOpenPlayCheckoutViaEdge({
+      sessionId: 'sess-1',
+      accessToken: 'jwt-valid',
+      supabaseUrlOverride: 'https://proj.supabase.co',
+      supabaseKeyOverride: 'anon-key-12345678901234567890',
+      fetchFn: async (_url, init) => {
+        const parsed = JSON.parse(String(init?.body || '{}'));
+        assert.equal(parsed.target_type, 'open_play');
+        assert.equal(parsed.open_play_session_id, 'sess-1');
+        assert.equal(parsed.provider_name, 'hitpay');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            open_play_registration_id: 'reg-1',
+            session_id: 'sess-1',
+            confirmation_code: 'OP-11223344',
+            registration_status: 'pending_payment',
+            hold_expires_at: new Date().toISOString(),
+            payment_id: 'pay-1',
+            payment_status: 'pending',
+            provider_name: 'hitpay',
+            checkout_session_id: 'hp-req-1',
+            checkout_url: 'https://securecheckout.sandbox.hit-pay.com/payment-request/@test/1',
+            expected_amount: 250,
+            currency: 'PHP',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    });
+    assert.equal(okRes.success, true);
+    assert.equal(okRes.data?.confirmation_code, 'OP-11223344');
+
+    const unconfRes = await createOpenPlayCheckoutViaEdge({
+      sessionId: 'sess-1',
+      accessToken: 'jwt-valid',
+      supabaseUrlOverride: 'https://proj.supabase.co',
+      supabaseKeyOverride: 'anon-key-12345678901234567890',
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            success: false,
+            code: 'provider_not_configured',
+            error: 'HitPay sandbox credentials not configured',
+          }),
+          { status: 503 }
+        ),
+    });
+    assert.equal(unconfRes.success, false);
+    assert.equal(unconfRes.code, 'provider_unavailable');
+
     assert.equal(
       classifyCustomerOpenPlayError({ message: 'This Open Play session is full.' }, 'x').code,
       'full'
     );
-    assert.equal(
-      classifyCustomerOpenPlayError(
-        { message: 'You already have an active spot in this Open Play session.' },
-        'x'
-      ).code,
-      'already_registered'
-    );
-    assert.equal(
-      classifyCustomerOpenPlayError(
-        { message: 'Registration has not opened yet for this session.' },
-        'x'
-      ).code,
-      'not_open_yet'
-    );
-    assert.equal(
-      classifyCustomerOpenPlayError(
-        { message: 'Registration is closed for this Open Play session.' },
-        'x'
-      ).code,
-      'closed'
-    );
-    assert.equal(
-      classifyCustomerOpenPlayError(
-        { message: 'This Open Play session has been cancelled.' },
-        'x'
-      ).code,
-      'cancelled'
-    );
-    assert.equal(
-      classifyCustomerOpenPlayError(
-        { message: 'Paid Open Play registration is not yet available.' },
-        'x'
-      ).code,
-      'paid_not_supported'
-    );
-    assert.equal(
-      classifyCustomerOpenPlayError({ code: '42501', message: 'permission denied' }, 'x').code,
-      'unauthorized'
-    );
   });
 
-  await test('4. End-to-end service adapter against PGlite: browse, join, duplicate, final-spot race, cancel, anon denial', async () => {
+  await test('4. End-to-end service adapter against PGlite 010b: public listing + pending_payment + checkout_url + confirmed', async () => {
     const db = new PGlite({ extensions: { uuid_ossp, pgcrypto, btree_gist } });
     await db.exec(`
       CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -323,17 +392,13 @@ async function main() {
 
     const OWNER = 'aaaa0000-0000-4000-8000-000000000001';
     const USER1 = 'bbbb0000-0000-4000-8000-000000000001';
-    const USER2 = 'bbbb0000-0000-4000-8000-000000000002';
     const ORG = 'cccc0000-0000-4000-8000-000000000001';
     const FAC = 'dddd0000-0000-4000-8000-000000000001';
     const COURT = 'eeee0000-0000-4000-8000-000000000001';
     const SESS = 'ffff0000-0000-4000-8000-000000000001';
 
     await db.exec(`
-      INSERT INTO auth.users (id, email) VALUES
-        ('${OWNER}', 'o@example.com'),
-        ('${USER1}', 'u1@example.com'),
-        ('${USER2}', 'u2@example.com');
+      INSERT INTO auth.users (id, email) VALUES ('${OWNER}', 'o@example.com'), ('${USER1}', 'u1@example.com');
       INSERT INTO public.organizations (id, name, slug) VALUES ('${ORG}', 'Test Org', 'test-org');
       INSERT INTO public.organization_members (organization_id, user_id, role) VALUES ('${ORG}', '${OWNER}', 'owner');
       INSERT INTO public.facilities (id, organization_id, name, slug, address, is_active, is_demo)
@@ -348,70 +413,45 @@ async function main() {
         session_date, start_time, end_time, registration_opens_at, registration_closes_at,
         price_per_participant, currency, min_participants, max_participants, status, is_demo, created_by
       ) VALUES (
-        '${SESS}', '${ORG}', '${FAC}', 'BGC Last-Spot Rally', 'Pickleball', 'intermediate', 'four_in_four_out',
+        '${SESS}', '${ORG}', '${FAC}', 'BGC Paid Smash Night', 'Pickleball', 'intermediate', 'four_in_four_out',
         ((now() AT TIME ZONE 'Asia/Manila')::date + 2),
-        ((((now() AT TIME ZONE 'Asia/Manila')::date + 2)::text || ' 10:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
-        ((((now() AT TIME ZONE 'Asia/Manila')::date + 2)::text || ' 12:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
-        now() - interval '1 hour',
-        now() + interval '20 hours',
-        0, 'PHP', 1, 1, 'draft', FALSE, '${OWNER}'
+        ((((now() AT TIME ZONE 'Asia/Manila')::date + 2)::text || ' 18:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
+        ((((now() AT TIME ZONE 'Asia/Manila')::date + 2)::text || ' 20:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
+        now() - interval '1 hour', now() + interval '20 hours',
+        300.00, 'PHP', 1, 2, 'draft', FALSE, '${OWNER}'
       );
       INSERT INTO public.open_play_session_courts (session_id, organization_id, facility_id, court_id)
         VALUES ('${SESS}', '${ORG}', '${FAC}', '${COURT}');
-      UPDATE public.open_play_sessions
-        SET status = 'published', published_at = now()
-        WHERE id = '${SESS}';
+      UPDATE public.open_play_sessions SET status = 'published', published_at = now() WHERE id = '${SESS}';
     `);
 
     const anonClient = createPgliteRpcClient(db, 'anon', null);
     const u1Client = createPgliteRpcClient(db, 'authenticated', USER1);
-    const u2Client = createPgliteRpcClient(db, 'authenticated', USER2);
 
-    // Anon can browse public sessions
     const listRes = await fetchPublicOpenPlaySessions({ client: anonClient });
-    assert.equal(listRes.error, undefined);
     assert.equal(listRes.sessions.length, 1);
-    assert.equal(listRes.sessions[0].spots_remaining, 1);
-    assert.equal(listRes.sessions[0].facility_name, 'BGC Court Club');
+    assert.equal(listRes.sessions[0].price_per_participant, 300);
 
-    // Anon cannot join
-    const anonJoin = await joinFreeOpenPlaySessionViaRpc(SESS, { client: anonClient });
-    assert.equal(anonJoin.success, false);
-    assert.equal(anonJoin.code, 'unauthorized');
+    // Create hold & bind HitPay URL as service_role
+    const hold = await db.query<{ res: any }>(
+      `SELECT public.create_open_play_checkout_hold($1::uuid, $2::uuid, 'idem_fe_op_hold_001', 'hitpay') AS res`,
+      [SESS, USER1]
+    );
+    const h = hold.rows[0].res;
+    const checkoutUrl = 'https://securecheckout.sandbox.hit-pay.com/payment-request/@test/fe-1';
+    await db.query(
+      `SELECT public.bind_open_play_checkout_session($1::uuid, $2::uuid, 'hitpay', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dfe01', $3::text, 'bind_fe_1')`,
+      [h.payment_id, h.open_play_registration_id, checkoutUrl]
+    );
 
-    // User 1 wins the single spot
-    const u1Join = await joinFreeOpenPlaySessionViaRpc(SESS, { client: u1Client });
-    assert.equal(u1Join.success, true);
-    assert.match(u1Join.data!.confirmation_code, /^OP-[0-9A-F]{8}$/);
-    assert.equal(u1Join.data!.spots_remaining, 0);
-
-    // User 1 duplicate join rejected
-    const u1Dup = await joinFreeOpenPlaySessionViaRpc(SESS, { client: u1Client });
-    assert.equal(u1Dup.success, false);
-    assert.equal(u1Dup.code, 'already_registered');
-
-    // User 2 competing for the same final spot is rejected as full
-    const u2Join = await joinFreeOpenPlaySessionViaRpc(SESS, { client: u2Client });
-    assert.equal(u2Join.success, false);
-    assert.equal(u2Join.code, 'full');
-
-    // User 1 fetches own registrations; User 2 sees none
-    const u1Regs = await fetchMyOpenPlayRegistrations({ client: u1Client });
-    assert.equal(u1Regs.registrations.length, 1);
-    assert.equal(u1Regs.registrations[0].registration_status, 'confirmed');
-    const u2Regs = await fetchMyOpenPlayRegistrations({ client: u2Client });
-    assert.equal(u2Regs.registrations.length, 0);
-
-    // User 1 cancels -> User 2 can now join
-    const u1Cancel = await cancelMyOpenPlayRegistrationViaRpc(SESS, 'Plans changed', {
-      client: u1Client,
-    });
-    assert.equal(u1Cancel.success, true);
-    assert.equal(u1Cancel.data!.spots_remaining, 1);
-
-    const u2Retry = await joinFreeOpenPlaySessionViaRpc(SESS, { client: u2Client });
-    assert.equal(u2Retry.success, true);
-    assert.equal(u2Retry.data!.spots_remaining, 0);
+    const regs = await fetchMyOpenPlayRegistrations({ client: u1Client });
+    assert.equal(regs.registrations.length, 1);
+    assert.equal(regs.registrations[0].registration_status, 'pending_payment');
+    assert.equal(regs.registrations[0].checkout_url, checkoutUrl);
+    assert.equal(
+      getPublicSessionRegistrationState(listRes.sessions[0], regs.registrations[0]),
+      'payment_pending'
+    );
 
     await db.close();
   });

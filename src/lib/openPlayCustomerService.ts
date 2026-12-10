@@ -1,4 +1,8 @@
-import { supabase } from './supabaseClient';
+import {
+  supabase,
+  supabasePublishableKey,
+  supabaseUrl,
+} from './supabaseClient';
 import type {
   CustomerOpenPlayRegistration,
   OpenPlayRegistrationStatus,
@@ -13,8 +17,11 @@ export interface OpenPlayCustomerClientLike {
 }
 
 export type PublicSessionAvailabilityCode =
-  | 'open_free'
-  | 'paid_coming_soon'
+  | 'open_paid'
+  | 'payment_pending'
+  | 'paid_confirmed'
+  | 'refund_review'
+  | 'free_unavailable'
   | 'full'
   | 'not_open_yet'
   | 'closed'
@@ -32,7 +39,10 @@ export interface CustomerOpenPlayMutationResult<T = unknown> {
     | 'not_open_yet'
     | 'cancelled'
     | 'already_registered'
+    | 'payment_pending'
+    | 'paid_only_required'
     | 'paid_not_supported'
+    | 'provider_unavailable'
     | 'unauthorized'
     | 'facility_disabled'
     | 'not_found'
@@ -48,6 +58,24 @@ export interface JoinOpenPlayResponse {
   joined_at: string;
   confirmed_participants_count: number;
   spots_remaining: number;
+}
+
+export interface PaidOpenPlayCheckoutResponse {
+  success: boolean;
+  reused?: boolean;
+  reused_existing_hold?: boolean;
+  open_play_registration_id: string;
+  session_id: string;
+  confirmation_code: string;
+  registration_status: OpenPlayRegistrationStatus;
+  hold_expires_at: string;
+  payment_id: string;
+  payment_status: string;
+  provider_name: 'hitpay';
+  checkout_session_id: string;
+  checkout_url: string;
+  expected_amount: number;
+  currency: 'PHP';
 }
 
 export interface CancelOpenPlayResponse {
@@ -72,7 +100,7 @@ export function isMigration010AMissingError(
     code === 'PGRST202' ||
     code === '42883' ||
     msg.includes('could not find the function') ||
-    msg.includes('open_play_registrations') && msg.includes('does not exist')
+    (msg.includes('open_play_registrations') && msg.includes('does not exist'))
   );
 }
 
@@ -91,13 +119,25 @@ export function classifyCustomerOpenPlayError(
   ) {
     return {
       code: 'unauthorized',
-      message: 'Please sign in to your account to join or manage Open Play registrations.',
+      message: 'Please sign in to your account to pay and join Open Play sessions.',
+    };
+  }
+  if (lower.includes('provider_not_configured') || lower.includes('hitpay sandbox')) {
+    return {
+      code: 'provider_unavailable',
+      message: 'Online payment checkout is temporarily unavailable. Please try again later.',
+    };
+  }
+  if (lower.includes('pending_payment') || lower.includes('payment pending')) {
+    return {
+      code: 'payment_pending',
+      message: 'You already have a pending payment for this session. Complete or resume your checkout.',
     };
   }
   if (lower.includes('already have an active spot')) {
     return {
       code: 'already_registered',
-      message: 'You already have a confirmed spot in this Open Play session.',
+      message: 'You already have an active spot in this Open Play session.',
     };
   }
   if (lower.includes('session is full') || lower.includes('no spots remaining')) {
@@ -129,10 +169,16 @@ export function classifyCustomerOpenPlayError(
       message: 'Registration is closed for this Open Play session.',
     };
   }
+  if (lower.includes('paid checkout is only available for paid open play')) {
+    return {
+      code: 'paid_only_required',
+      message: 'Only paid Open Play sessions are available for online checkout.',
+    };
+  }
   if (lower.includes('paid open play registration is not yet available')) {
     return {
       code: 'paid_not_supported',
-      message: 'Online payment for paid Open Play sessions is not available yet. Only free sessions can be joined right now.',
+      message: 'Online payment for paid Open Play sessions is not enabled on this environment yet.',
     };
   }
   if (lower.includes('currently disabled for this facility')) {
@@ -161,22 +207,39 @@ export function classifyCustomerOpenPlayError(
 
 /**
  * Derive UI availability state for a public Open Play session card.
- * The database RPC remains the authoritative enforcer of every rule.
+ * Paid joining only is exposed for the first public release.
  */
 export function getPublicSessionRegistrationState(
   session: PublicOpenPlaySession,
-  hasActiveRegistration: boolean,
+  registrationOrHasActive: CustomerOpenPlayRegistration | boolean | null | undefined,
   nowMs: number = Date.now()
 ): PublicSessionAvailabilityCode {
-  if (hasActiveRegistration) return 'joined';
+  if (registrationOrHasActive === true) {
+    return Number(session.price_per_participant) > 0 ? 'paid_confirmed' : 'joined';
+  }
+  if (registrationOrHasActive && typeof registrationOrHasActive === 'object') {
+    const reg = registrationOrHasActive;
+    if (reg.registration_status === 'confirmed') {
+      return Number(session.price_per_participant) > 0 || Number(reg.amount_due) > 0
+        ? 'paid_confirmed'
+        : 'joined';
+    }
+    if (reg.registration_status === 'pending_payment') {
+      return 'payment_pending';
+    }
+    if (reg.registration_status === 'expired' && reg.refund_review_status) {
+      return 'refund_review';
+    }
+  }
+
   if (session.status === 'cancelled') return 'cancelled';
   if (session.status === 'completed' || Date.parse(session.end_time) <= nowMs) return 'ended';
   if (session.status !== 'published') return 'closed';
   if (nowMs < Date.parse(session.registration_opens_at)) return 'not_open_yet';
   if (nowMs > Date.parse(session.registration_closes_at)) return 'closed';
   if (session.spots_remaining <= 0) return 'full';
-  if (Number(session.price_per_participant) > 0) return 'paid_coming_soon';
-  return 'open_free';
+  if (Number(session.price_per_participant) > 0) return 'open_paid';
+  return 'free_unavailable';
 }
 
 function getClient(override?: OpenPlayCustomerClientLike | null): OpenPlayCustomerClientLike | null {
@@ -248,6 +311,14 @@ function normalizeCustomerRegistration(row: Record<string, any>): CustomerOpenPl
     price_per_participant: Number(row.price_per_participant ?? 0),
     spots_remaining: Math.max(0, Number(row.spots_remaining ?? 0)),
     court_names: Array.isArray(row.court_names) ? row.court_names.map(String) : [],
+    hold_expires_at: row.hold_expires_at ? String(row.hold_expires_at) : null,
+    paid_at: row.paid_at ? String(row.paid_at) : null,
+    expired_at: row.expired_at ? String(row.expired_at) : null,
+    payment_id: row.payment_id ? String(row.payment_id) : null,
+    payment_status: row.payment_status ? String(row.payment_status) : null,
+    checkout_url: row.checkout_url ? String(row.checkout_url) : null,
+    refund_review_status: row.refund_review_status ? String(row.refund_review_status) : null,
+    refund_review_summary: row.refund_review_summary ? String(row.refund_review_summary) : null,
   };
 }
 
@@ -301,6 +372,91 @@ export async function fetchMyOpenPlayRegistrations(opts?: {
 
   const rows = Array.isArray(data) ? data : [];
   return { registrations: rows.map(normalizeCustomerRegistration) };
+}
+
+export async function createOpenPlayCheckoutViaEdge(opts: {
+  sessionId: string;
+  accessToken: string | null | undefined;
+  idempotencyKey?: string;
+  fetchFn?: typeof fetch;
+  supabaseUrlOverride?: string;
+  supabaseKeyOverride?: string;
+}): Promise<CustomerOpenPlayMutationResult<PaidOpenPlayCheckoutResponse>> {
+  const token = String(opts.accessToken || '').trim();
+  if (!token) {
+    return {
+      success: false,
+      code: 'unauthorized',
+      error: 'Please sign in to your LockaCourt account to pay and join an Open Play session.',
+    };
+  }
+
+  const baseUrl = (opts.supabaseUrlOverride ?? supabaseUrl).trim().replace(/\/+$/, '');
+  const anonKey = (opts.supabaseKeyOverride ?? supabasePublishableKey).trim();
+  if (!baseUrl || !anonKey) {
+    return {
+      success: false,
+      code: 'unknown',
+      error: 'Payment checkout service is not configured in this environment.',
+    };
+  }
+
+  const fetchImpl = opts.fetchFn ?? globalThis.fetch;
+  const randomSuffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  const idempotencyKey = (opts.idempotencyKey || `op_pay_${opts.sessionId}_${randomSuffix}`).trim();
+
+  try {
+    const res = await fetchImpl(`${baseUrl}/functions/v1/create-checkout-session`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        apikey: anonKey,
+        'idempotency-key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        target_type: 'open_play',
+        open_play_session_id: opts.sessionId,
+        idempotency_key: idempotencyKey,
+        provider_name: 'hitpay',
+      }),
+    });
+
+    const json = (await res.json().catch(() => null)) as Record<string, any> | null;
+    if (!res.ok || !json?.checkout_url) {
+      const errCode = String(json?.code || '').trim();
+      const errMsg = String(json?.error || `Checkout request failed (${res.status}).`).trim();
+      if (errCode === 'unauthorized' || res.status === 401) {
+        return {
+          success: false,
+          code: 'unauthorized',
+          error: 'Please sign in again to continue to checkout.',
+        };
+      }
+      const classified = classifyCustomerOpenPlayError(
+        { code: errCode, message: errMsg },
+        'Unable to start Open Play payment checkout.'
+      );
+      return { success: false, code: classified.code, error: classified.message };
+    }
+
+    return {
+      success: true,
+      data: json as PaidOpenPlayCheckoutResponse,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      code: 'unknown',
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Network error while connecting to checkout. Please try again.',
+    };
+  }
 }
 
 export async function joinFreeOpenPlaySessionViaRpc(
