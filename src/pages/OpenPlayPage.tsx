@@ -323,9 +323,6 @@ export const OpenPlayPage: React.FC<OpenPlayPageProps> = ({ onOpenAuthModal }) =
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sessions.filter((s) => {
-      if (Number(s.price_per_participant) <= 0) {
-        return false;
-      }
       if (selectedSport !== 'all' && s.sport_type.toLowerCase() !== selectedSport.toLowerCase()) {
         return false;
       }

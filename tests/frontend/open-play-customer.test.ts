@@ -229,6 +229,7 @@ async function main() {
       'OpenPlayPage must show free and paid sessions from the public feed'
     );
     assert.ok(pageSrc.includes('Join Free Session'));
+    assert.doesNotMatch(pageSrc, /Number\(s\.price_per_participant\)\s*<=\s*0/);
     assert.ok(pageSrc.includes('await joinFreeOpenPlaySessionViaRpc(opSession.id)'));
     assert.equal(pageSrc.includes('Paid · Coming Soon'), false);
     assert.equal(pageSrc.includes('window.open'), false);
