@@ -37,6 +37,12 @@ import {
   type OpenPlayMutationResult,
 } from '../../lib/openPlayService';
 
+import type {
+  ClubMembershipTier,
+  ClubRecord,
+  OpenPlayAccessScope,
+} from '../../types/ecosystem';
+
 const STANDARD_SPORTS = ['Pickleball', 'Badminton', 'Tennis', 'Basketball', 'Volleyball', 'Mixed'];
 
 interface OpenPlaySessionModalProps {
@@ -50,6 +56,8 @@ interface OpenPlaySessionModalProps {
   defaultRotationMode?: OpenPlayRotationMode;
   defaultWinnersStayLimit?: number;
   editingSession?: OpenPlaySessionWithCourts | null;
+  orgClubs?: ClubRecord[];
+  orgTiers?: ClubMembershipTier[];
   onClose: () => void;
   onSubmit: (input: OpenPlayDraftFormInput) => Promise<OpenPlayMutationResult<any>>;
 }
@@ -65,6 +73,8 @@ export const OpenPlaySessionModal: React.FC<OpenPlaySessionModalProps> = ({
   defaultRotationMode,
   defaultWinnersStayLimit,
   editingSession,
+  orgClubs = [],
+  orgTiers = [],
   onClose,
   onSubmit,
 }) => {
@@ -91,18 +101,32 @@ export const OpenPlaySessionModal: React.FC<OpenPlaySessionModalProps> = ({
     submitLockRef.current = false;
 
     if (mode === 'edit' && editingSession) {
-      setForm(sessionToDraftFormInput(editingSession));
+      setForm({
+        ...sessionToDraftFormInput(editingSession),
+        accessScope: editingSession.access_scope || 'public',
+        clubId: editingSession.club_id ?? null,
+        allowedTierIds: editingSession.allowed_tier_ids || [],
+        minSkillLevel: editingSession.min_skill_level ?? null,
+        maxSkillLevel: editingSession.max_skill_level ?? null,
+        autoMatchmakingEnabled: editingSession.auto_matchmaking_enabled ?? true,
+      });
     } else {
-      setForm(
-        buildDefaultDraftInput({
+      setForm({
+        ...buildDefaultDraftInput({
           courts,
           facilityId,
           defaultRotationMode,
           winnersStayLimit: defaultWinnersStayLimit,
           openHour,
           closeHour,
-        })
-      );
+        }),
+        accessScope: 'public',
+        clubId: null,
+        allowedTierIds: [],
+        minSkillLevel: null,
+        maxSkillLevel: null,
+        autoMatchmakingEnabled: true,
+      });
     }
   }, [
     isOpen,
@@ -724,6 +748,89 @@ export const OpenPlaySessionModal: React.FC<OpenPlaySessionModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Club & Skill Access Restrictions */}
+          {(orgClubs.length > 0 || form.accessScope !== 'public') && (
+            <div className="pt-4 border-t border-slate-100 space-y-3">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#051332] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#155DFB]" />
+                <span>Club Access &amp; Skill Eligibility</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-bold text-[#051332] mb-1">Access Scope</label>
+                  <select
+                    value={form.accessScope || 'public'}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        accessScope: e.target.value as OpenPlayAccessScope,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+                  >
+                    <option value="public">Public (Anyone can register)</option>
+                    <option value="members_only">Active Club Members Only</option>
+                    <option value="tier_restricted">Specific Club Membership Tiers</option>
+                  </select>
+                </div>
+
+                {form.accessScope !== 'public' && (
+                  <div>
+                    <label className="block font-bold text-[#051332] mb-1">Host Club *</label>
+                    <select
+                      value={form.clubId || ''}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          clubId: e.target.value || null,
+                          allowedTierIds: [],
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+                    >
+                      <option value="">Select Club...</option>
+                      {orgClubs.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {form.accessScope === 'tier_restricted' && form.clubId && (
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <p className="font-bold text-[#051332]">Allowed Membership Tiers</p>
+                    <div className="flex flex-wrap gap-2">
+                      {orgTiers
+                        .filter((t) => t.club_id === form.clubId)
+                        .map((t) => {
+                          const checked = (form.allowedTierIds || []).includes(t.id);
+                          return (
+                            <label key={t.id} className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setForm((p) => ({
+                                    ...p,
+                                    allowedTierIds: checked
+                                      ? (p.allowedTierIds || []).filter((x) => x !== t.id)
+                                      : [...(p.allowedTierIds || []), t.id],
+                                  }))
+                                }
+                              />
+                              <span>{t.name}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Same-Facility Eligible Court Selection */}
           <div className="pt-4 border-t border-slate-100 space-y-3">

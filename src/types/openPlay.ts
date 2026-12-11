@@ -5,7 +5,13 @@ export type OpenPlayRotationMode =
   | 'manual'
   | 'skill_matched'
   | 'king_of_the_court'
-  | 'round_robin';
+  | 'round_robin'
+  | 'smart_balanced'
+  | 'social'
+  | 'skill_based'
+  | 'random'
+  | 'fixed_partners'
+  | 'hybrid_smart_match';
 
 export type OpenPlaySkillLevel =
   | 'all_levels'
@@ -57,6 +63,12 @@ export interface OpenPlaySession {
   published_at?: string | null;
   created_at?: string;
   updated_at?: string;
+  club_id?: string | null;
+  access_scope?: 'public' | 'members_only' | 'tier_restricted';
+  allowed_tier_ids?: string[] | null;
+  min_skill_level?: OpenPlaySkillLevel | null;
+  max_skill_level?: OpenPlaySkillLevel | null;
+  auto_matchmaking_enabled?: boolean;
 }
 
 export interface OpenPlaySessionWithCourts extends OpenPlaySession {
@@ -96,6 +108,14 @@ export interface PublicOpenPlaySession {
   spots_remaining: number;
   court_names: string[];
   status: OpenPlaySessionStatus;
+  access_scope?: 'public' | 'members_only' | 'tier_restricted';
+  club_id?: string | null;
+  club_name?: string | null;
+  allowed_tier_ids?: string[] | null;
+  min_skill_level?: OpenPlaySkillLevel | null;
+  max_skill_level?: OpenPlaySkillLevel | null;
+  is_eligible_for_viewer?: boolean;
+  ineligibility_reason?: string | null;
 }
 
 /** Authenticated customer's own registration row returned by get_my_open_play_registrations. */
@@ -155,6 +175,12 @@ export interface OpenPlayDraftFormInput {
   /** Price per player in PHP (>= 0) */
   pricePerParticipant: number;
   courtIds: string[];
+  accessScope?: 'public' | 'members_only' | 'tier_restricted';
+  clubId?: string | null;
+  allowedTierIds?: string[];
+  minSkillLevel?: OpenPlaySkillLevel | null;
+  maxSkillLevel?: OpenPlaySkillLevel | null;
+  autoMatchmakingEnabled?: boolean;
 }
 
 export interface OpenPlayFacilitySnapshot {
@@ -198,6 +224,36 @@ export const OPEN_PLAY_ROTATION_OPTIONS: Array<{
     value: 'round_robin',
     label: 'Round Robin',
     description: 'Structured pairings across participating players.',
+  },
+  {
+    value: 'smart_balanced',
+    label: 'Smart Balanced (AI-Free Algorithm)',
+    description: 'Balances team skill, queue wait time, and partner/opponent variety.',
+  },
+  {
+    value: 'social',
+    label: 'Social Mixer',
+    description: 'Prioritizes rotating new partners and opponents across the session.',
+  },
+  {
+    value: 'skill_based',
+    label: 'Skill-Based Pods',
+    description: 'Groups closely rated players for competitive games.',
+  },
+  {
+    value: 'random',
+    label: 'Shuffled Draw',
+    description: 'Randomized fair queue selection among waiting players.',
+  },
+  {
+    value: 'fixed_partners',
+    label: 'Fixed Partners',
+    description: 'Keeps pre-paired doubles partners together against rotating opponents.',
+  },
+  {
+    value: 'hybrid_smart_match',
+    label: 'Hybrid Smart Match',
+    description: 'Blends skill-matched pods early with social variety and winners stay.',
   },
   {
     value: 'manual',

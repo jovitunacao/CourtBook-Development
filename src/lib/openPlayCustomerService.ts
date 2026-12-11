@@ -353,6 +353,66 @@ export async function fetchPublicOpenPlaySessions(opts?: {
   return { sessions: rows.map(normalizePublicSession) };
 }
 
+export interface EcosystemOpenPlaySession extends PublicOpenPlaySession {
+  access_scope?: 'public' | 'members_only' | 'tier_restricted';
+  club_id?: string | null;
+  club_name?: string | null;
+  allowed_tier_ids?: string[] | null;
+  min_skill_level?: OpenPlaySkillLevel | null;
+  max_skill_level?: OpenPlaySkillLevel | null;
+  is_eligible_for_viewer?: boolean;
+  ineligibility_reason?: string | null;
+}
+
+export async function fetchEcosystemOpenPlaySessions(opts?: {
+  sportType?: string | null;
+  facilityId?: string | null;
+  client?: OpenPlayCustomerClientLike | null;
+}): Promise<{ sessions: EcosystemOpenPlaySession[]; error?: string }> {
+  const client = getClient(opts?.client);
+  if (!client) {
+    return { sessions: [], error: 'Open Play listing requires a configured Supabase connection.' };
+  }
+
+  const { data, error } = await client.rpc('get_ecosystem_open_play_sessions', {
+    p_sport_type: opts?.sportType?.trim() || null,
+    p_facility_id: opts?.facilityId?.trim() || null,
+  });
+
+  if (error) {
+    return { sessions: [], error: error.message };
+  }
+
+  const rows = Array.isArray(data) ? data : [];
+  return {
+    sessions: rows.map((row: Record<string, any>) => ({
+      ...normalizePublicSession(row),
+      access_scope: row.access_scope || 'public',
+      club_id: row.club_id ? String(row.club_id) : null,
+      club_name: row.club_name ? String(row.club_name) : null,
+      allowed_tier_ids: Array.isArray(row.allowed_tier_ids) ? row.allowed_tier_ids.map(String) : null,
+      min_skill_level: (row.min_skill_level ? String(row.min_skill_level) : null) as OpenPlaySkillLevel | null,
+      max_skill_level: (row.max_skill_level ? String(row.max_skill_level) : null) as OpenPlaySkillLevel | null,
+      is_eligible_for_viewer:
+        row.is_eligible_for_viewer === undefined ? true : Boolean(row.is_eligible_for_viewer),
+      ineligibility_reason: row.ineligibility_reason ? String(row.ineligibility_reason) : null,
+    })),
+  };
+}
+
+export async function fetchMyOpenPlayAttendanceToken(
+  registrationId: string
+): Promise<string | null> {
+  if (!supabase || !registrationId) return null;
+  const { data, error } = await supabase
+    .from('open_play_attendance')
+    .select('qr_token')
+    .eq('registration_id', registrationId)
+    .maybeSingle();
+  if (error || !data?.qr_token) return null;
+  return String(data.qr_token);
+}
+
 export async function fetchMyOpenPlayRegistrations(opts?: {
   client?: OpenPlayCustomerClientLike | null;
 }): Promise<{ registrations: CustomerOpenPlayRegistration[]; error?: string }> {

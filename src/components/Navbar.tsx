@@ -1,9 +1,22 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Menu, X, LogOut, LayoutDashboard, ArrowRight } from 'lucide-react';
+import { Menu, X, LogOut, LayoutDashboard, ArrowRight, User } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
 import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
+import { isClubsEnabled, isPlayerAccountsEnabled } from '../lib/featureFlags';
+
+type NavbarTab =
+  | 'home'
+  | 'booking'
+  | 'open-play'
+  | 'clubs'
+  | 'find-booking'
+  | 'partners'
+  | 'register'
+  | 'player'
+  | 'admin'
+  | 'settings';
 
 interface NavbarProps {
   currentTab?: 'home' | 'booking' | 'open-play' | 'find-booking' | 'partners' | 'admin' | 'settings';
@@ -21,16 +34,25 @@ export const Navbar: React.FC<NavbarProps> = ({
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const { user, isDemoSession, demoProfile, staffData, onboardingState, signOut } = useSupabaseAuth();
+  const { user, isDemoSession, demoProfile, staffData, onboardingState, accountCapabilities, signOut } =
+    useSupabaseAuth();
 
   const showOpenPlay = isOpenPlayBuildFlagEnabled();
+  const showClubs = isClubsEnabled();
+  const showPlayerAccounts = isPlayerAccountsEnabled();
 
-  const currentTab =
+  const currentTab: NavbarTab =
     propCurrentTab ||
     (location.pathname.startsWith('/open-play')
       ? 'open-play'
+      : location.pathname.startsWith('/clubs')
+      ? 'clubs'
       : location.pathname.startsWith('/find-booking')
       ? 'find-booking'
+      : location.pathname.startsWith('/register')
+      ? 'register'
+      : location.pathname.startsWith('/player')
+      ? 'player'
       : location.pathname.startsWith('/book') || location.pathname === '/directory'
       ? 'booking'
       : location.pathname.startsWith('/partners')
@@ -43,17 +65,23 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const isAuthenticated = Boolean(user || isDemoSession);
   const isNeedsOnboarding = Boolean(user && onboardingState === 'needs_onboarding');
+  const hasOrgMembership = Boolean(
+    isDemoSession || accountCapabilities?.has_org_membership || staffData?.activeOrganization
+  );
+  const hasClubOfficer = Boolean(accountCapabilities?.is_club_officer);
+  const showPartnerButton = !showPlayerAccounts || hasOrgMembership || hasClubOfficer || !isNeedsOnboarding;
   const activeOrgName = isNeedsOnboarding
     ? 'Setup Portal'
     : staffData?.activeOrganization?.name || demoProfile?.orgName || user?.email;
 
   const isPartnerLanding = currentTab === 'partners';
 
-  const handleNav = (
-    tab: 'home' | 'booking' | 'open-play' | 'find-booking' | 'partners' | 'admin' | 'settings'
-  ) => {
+  const handleNav = (tab: NavbarTab) => {
     setMobileMenuOpen(false);
-    if (setCurrentTab && tab !== 'partners' && tab !== 'find-booking' && tab !== 'open-play') {
+    if (
+      setCurrentTab &&
+      (tab === 'home' || tab === 'booking' || tab === 'admin' || tab === 'settings')
+    ) {
       setCurrentTab(tab);
     }
 
@@ -66,8 +94,17 @@ export const Navbar: React.FC<NavbarProps> = ({
     } else if (tab === 'open-play') {
       navigate('/open-play');
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'clubs') {
+      navigate('/clubs');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'find-booking') {
       navigate('/find-booking');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'register') {
+      navigate('/register');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'player') {
+      navigate('/player');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'partners') {
       navigate('/partners');
@@ -165,6 +202,20 @@ export const Navbar: React.FC<NavbarProps> = ({
                 Open Play
               </button>
             )}
+            {showClubs && (
+              <button
+                type="button"
+                data-testid="navbar-clubs-link"
+                onClick={() => handleNav('clubs')}
+                className={`py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  currentTab === 'clubs'
+                    ? 'text-white border-[#38BDF8]'
+                    : 'text-slate-300 border-transparent hover:text-white hover:border-white/35'
+                }`}
+              >
+                Clubs
+              </button>
+            )}
             <button
               type="button"
               data-testid="navbar-find-booking-link"
@@ -189,32 +240,65 @@ export const Navbar: React.FC<NavbarProps> = ({
               For Business
             </button>
             {!isAuthenticated && (
-              <button
-                type="button"
-                onClick={() => onOpenAuthModal?.('signin')}
-                className="py-2 whitespace-nowrap shrink-0 text-slate-300 border-b-2 border-transparent hover:text-white hover:border-white/35 transition-colors cursor-pointer"
-              >
-                Sign In
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuthModal?.('signin')}
+                  className="py-2 whitespace-nowrap shrink-0 text-slate-300 border-b-2 border-transparent hover:text-white hover:border-white/35 transition-colors cursor-pointer"
+                >
+                  Sign In
+                </button>
+                {showPlayerAccounts && (
+                  <button
+                    type="button"
+                    data-testid="navbar-register-link"
+                    onClick={() => handleNav('register')}
+                    className={`py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                      currentTab === 'register'
+                        ? 'text-white border-[#38BDF8]'
+                        : 'text-slate-300 border-transparent hover:text-white hover:border-white/35'
+                    }`}
+                  >
+                    Register
+                  </button>
+                )}
+              </>
             )}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
+          {/* Zone 3: Single / Dual-Role Primary Action */}
           <div className="hidden lg:flex items-center gap-2.5 shrink-0">
             {isAuthenticated ? (
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleNav('admin')}
-                  className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    currentTab === 'admin' || currentTab === 'settings'
-                      ? 'bg-[#38BDF8] text-[#051332]'
-                      : 'bg-[#155DFB] hover:bg-[#2a6eff] text-white'
-                  }`}
-                >
-                  <LayoutDashboard className="w-3.5 h-3.5" />
-                  <span className="max-w-[150px] truncate">{activeOrgName || 'Management Portal'}</span>
-                </button>
+                {showPlayerAccounts && !isDemoSession && (
+                  <button
+                    type="button"
+                    data-testid="navbar-player-portal-btn"
+                    onClick={() => handleNav('player')}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      currentTab === 'player'
+                        ? 'bg-[#38BDF8] text-[#051332]'
+                        : 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
+                    }`}
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>Player Portal</span>
+                  </button>
+                )}
+                {showPartnerButton && (
+                  <button
+                    type="button"
+                    onClick={() => handleNav('admin')}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      currentTab === 'admin' || currentTab === 'settings'
+                        ? 'bg-[#38BDF8] text-[#051332]'
+                        : 'bg-[#155DFB] hover:bg-[#2a6eff] text-white'
+                    }`}
+                  >
+                    <LayoutDashboard className="w-3.5 h-3.5" />
+                    <span className="max-w-[150px] truncate">{activeOrgName || 'Management Portal'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => signOut()}
@@ -292,6 +376,20 @@ export const Navbar: React.FC<NavbarProps> = ({
               Open Play
             </button>
           )}
+          {showClubs && (
+            <button
+              type="button"
+              data-testid="mobile-clubs-link"
+              onClick={() => handleNav('clubs')}
+              className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center transition-colors ${
+                currentTab === 'clubs'
+                  ? 'bg-[#155DFB]/20 text-[#38BDF8] border border-[#38BDF8]/30'
+                  : 'text-slate-200 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Clubs
+            </button>
+          )}
           <button
             type="button"
             data-testid="mobile-find-booking-link"
@@ -319,14 +417,25 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="pt-2 border-t border-white/10 space-y-1.5">
             {isAuthenticated ? (
               <>
-                <button
-                  type="button"
-                  onClick={() => handleNav('admin')}
-                  className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm bg-[#155DFB] text-white flex items-center justify-between gap-2"
-                >
-                  <span>Management Portal</span>
-                  <span className="text-xs text-blue-100 truncate max-w-[130px]">{activeOrgName}</span>
-                </button>
+                {showPlayerAccounts && !isDemoSession && (
+                  <button
+                    type="button"
+                    onClick={() => handleNav('player')}
+                    className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm bg-white/10 text-white border border-white/15 flex items-center justify-between gap-2"
+                  >
+                    <span>Player Portal</span>
+                  </button>
+                )}
+                {showPartnerButton && (
+                  <button
+                    type="button"
+                    onClick={() => handleNav('admin')}
+                    className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm bg-[#155DFB] text-white flex items-center justify-between gap-2"
+                  >
+                    <span>Management Portal</span>
+                    <span className="text-xs text-blue-100 truncate max-w-[130px]">{activeOrgName}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleNav('settings')}
@@ -358,6 +467,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   Sign In
                 </button>
+                {showPlayerAccounts && (
+                  <button
+                    type="button"
+                    onClick={() => handleNav('register')}
+                    className="w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-xl font-semibold text-sm text-slate-200 hover:bg-white/10 flex items-center"
+                  >
+                    Register
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handlePrimaryHeaderCta}

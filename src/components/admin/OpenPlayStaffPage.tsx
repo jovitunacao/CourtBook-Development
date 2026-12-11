@@ -37,6 +37,11 @@ import {
   updateOpenPlayDraftViaRpc,
 } from '../../lib/openPlayService';
 import { OpenPlayPublishReviewModal, OpenPlaySessionModal } from './OpenPlayModals';
+import { OpenPlayLiveConsole } from './OpenPlayLiveConsole';
+import { configureOpenPlaySessionAccess } from '../../lib/openPlayLiveService';
+import { fetchOrgClubsSnapshot } from '../../lib/clubsService';
+import { isClubsEnabled } from '../../lib/featureFlags';
+import type { ClubMembershipTier, ClubRecord } from '../../types/ecosystem';
 
 interface OpenPlayStaffPageProps {
   settings: FacilitySettings;
@@ -75,6 +80,9 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
   const [draftModalMode, setDraftModalMode] = useState<'create' | 'edit'>('create');
   const [editingSession, setEditingSession] = useState<OpenPlaySessionWithCourts | null>(null);
   const [reviewingSession, setReviewingSession] = useState<OpenPlaySessionWithCourts | null>(null);
+  const [liveSessionId, setLiveSessionId] = useState<string | null>(null);
+  const [orgClubs, setOrgClubs] = useState<ClubRecord[]>([]);
+  const [orgTiers, setOrgTiers] = useState<ClubMembershipTier[]>([]);
 
   const showNotice = useCallback((type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
@@ -93,16 +101,24 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
     try {
       const next = await fetchFacilityOpenPlaySnapshot(facilityId);
       setSnapshot(next);
+      if (isClubsEnabled() && staffData?.activeOrganization?.id) {
+        const clubsRes = await fetchOrgClubsSnapshot(staffData.activeOrganization.id);
+        if (clubsRes.snapshot) {
+          setOrgClubs(clubsRes.snapshot.clubs);
+          setOrgTiers(clubsRes.snapshot.tiers);
+        }
+      }
     } finally {
       setIsLoading(false);
     }
-  }, [isLiveAuthenticated, facilityId]);
+  }, [isLiveAuthenticated, facilityId, staffData?.activeOrganization?.id]);
 
   // Reload and reset any open modal when switching active facility
   useEffect(() => {
     setDraftModalOpen(false);
     setEditingSession(null);
     setReviewingSession(null);
+    setLiveSessionId(null);
     setFeedback(null);
     void loadSnapshot();
   }, [facilityId, loadSnapshot]);
@@ -172,6 +188,17 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
     if (draftModalMode === 'edit' && editingSession) {
       const res = await updateOpenPlayDraftViaRpc(editingSession.id, input);
       if (res.success) {
+        if (input.accessScope && input.accessScope !== 'public') {
+          await configureOpenPlaySessionAccess({
+            sessionId: editingSession.id,
+            accessScope: input.accessScope,
+            clubId: input.clubId ?? null,
+            allowedTierIds: input.allowedTierIds ?? [],
+            minSkillLevel: input.minSkillLevel ?? null,
+            maxSkillLevel: input.maxSkillLevel ?? null,
+            autoMatchmakingEnabled: input.autoMatchmakingEnabled ?? true,
+          });
+        }
         showNotice('success', `Draft "${input.title.trim()}" updated.`);
         await loadSnapshot();
       }
@@ -181,7 +208,18 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
     const res = await createOpenPlayDraftViaRpc(facilityId, input, {
       isDemo: isFacilityDemo,
     });
-    if (res.success) {
+    if (res.success && res.data?.session_id) {
+      if (input.accessScope && input.accessScope !== 'public') {
+        await configureOpenPlaySessionAccess({
+          sessionId: res.data.session_id,
+          accessScope: input.accessScope,
+          clubId: input.clubId ?? null,
+          allowedTierIds: input.allowedTierIds ?? [],
+          minSkillLevel: input.minSkillLevel ?? null,
+          maxSkillLevel: input.maxSkillLevel ?? null,
+          autoMatchmakingEnabled: input.autoMatchmakingEnabled ?? true,
+        });
+      }
       showNotice(
         'success',
         `Draft "${input.title.trim()}" created. Review and publish when ready to allocate courts.`
@@ -211,6 +249,19 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
     }
     return res;
   };
+
+  if (liveSessionId && isLiveAuthenticated) {
+    return (
+      <OpenPlayLiveConsole
+        sessionId={liveSessionId}
+        facilityId={facilityId}
+        onBack={() => {
+          setLiveSessionId(null);
+          void loadSnapshot();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6" data-testid="open-play-staff-page">
@@ -569,7 +620,7 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
                       </div>
                     </div>
 
-                    {isDraft && canManageOpenPlay && (
+                    {isDraft && canManageOpenPlay ? (
                       <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
                         <button
                           type="button"
@@ -590,6 +641,21 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
                           <span>Review &amp; Publish</span>
                         </button>
                       </div>
+                    ) : (
+                      (session.status === 'published' || session.status === 'in_progress') &&
+                      isLiveAuthenticated && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
+                          <button
+                            type="button"
+                            data-testid={`open-play-live-console-${session.id}`}
+                            onClick={() => setLiveSessionId(session.id)}
+                            className="min-h-[38px] px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Trophy className="w-3.5 h-3.5" />
+                            <span>Live Queue &amp; Matchmaking</span>
+                          </button>
+                        </div>
+                      )
                     )}
                   </article>
                 );
@@ -611,6 +677,8 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
         defaultRotationMode={snapshot.settings?.default_rotation_mode}
         defaultWinnersStayLimit={snapshot.settings?.winners_stay_consecutive_limit}
         editingSession={editingSession}
+        orgClubs={orgClubs}
+        orgTiers={orgTiers}
         onClose={() => setDraftModalOpen(false)}
         onSubmit={handleSaveDraft}
       />

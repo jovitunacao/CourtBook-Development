@@ -28,6 +28,7 @@ import {
   ChevronDown,
   QrCode,
   Trophy,
+  Award,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
@@ -37,6 +38,7 @@ import {
 } from '../lib/dashboardAnalytics';
 import { DEFAULT_FACILITY_SETTINGS } from '../types/booking';
 import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
+import { isClubsEnabled } from '../lib/featureFlags';
 
 export type PortalModuleId =
   | 'overview'
@@ -44,6 +46,7 @@ export type PortalModuleId =
   | 'scan'
   | 'schedule'
   | 'open-play'
+  | 'clubs'
   | 'notifications'
   | 'facilities'
   | 'equipment'
@@ -59,13 +62,15 @@ export const NOTIF_READ_EVENT = 'lockacourt:notif-read-updated';
 
 export function resolvePortalModuleFromPath(
   pathname: string,
-  openPlayEnabled: boolean = isOpenPlayBuildFlagEnabled()
+  openPlayEnabled: boolean = isOpenPlayBuildFlagEnabled(),
+  clubsEnabled: boolean = isClubsEnabled()
 ): PortalModuleId {
   if (pathname === '/settings' || pathname.startsWith('/admin/settings')) return 'settings';
   if (pathname.startsWith('/admin/reservations')) return 'reservations';
   if (pathname.startsWith('/admin/scan')) return 'scan';
   if (pathname.startsWith('/admin/schedule')) return 'schedule';
   if (pathname.startsWith('/admin/open-play')) return openPlayEnabled ? 'open-play' : 'overview';
+  if (pathname.startsWith('/admin/clubs')) return clubsEnabled ? 'clubs' : 'overview';
   if (pathname.startsWith('/admin/notifications')) return 'notifications';
   if (pathname.startsWith('/admin/facilities')) return 'facilities';
   if (pathname.startsWith('/admin/equipment')) return 'equipment';
@@ -318,6 +323,9 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
         { id: 'schedule', label: 'Court Schedule', path: '/admin/schedule', icon: Calendar },
         ...(isOpenPlayBuildFlagEnabled()
           ? [{ id: 'open-play' as const, label: 'Open Play', path: '/admin/open-play', icon: Trophy }]
+          : []),
+        ...(isClubsEnabled()
+          ? [{ id: 'clubs' as const, label: 'Clubs', path: '/admin/clubs', icon: Award }]
           : []),
         {
           id: 'notifications',

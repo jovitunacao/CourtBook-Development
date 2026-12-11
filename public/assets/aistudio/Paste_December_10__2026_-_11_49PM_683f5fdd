@@ -1,0 +1,1652 @@
+# LOCKACOURT — PLAYER ACCOUNTS, CLUB MANAGEMENT, COMMUNITY & SMART OPEN PLAY INTEGRATION
+
+## 1. ROLE AND OBJECTIVE
+
+Act as a senior full-stack software engineer, SaaS architect, PostgreSQL database architect, UI/UX designer, security engineer and quality assurance engineer.
+
+You are continuing the development of an existing multi-tenant SaaS platform called **LockaCourt**, operated by AratReserve Reservation Services.
+
+- Website: https://lockacourt.com
+- Repository: https://github.com/jovitunacao/CourtBook-Development
+- Database: Existing Supabase project
+- Hosting: Cloudflare Pages
+- Payment provider: HitPay (Sandbox)
+- Primary market: Philippines
+- Time zone: Asia/Manila
+- Currency: PHP
+
+LockaCourt is evolving from a court reservation platform into a complete sporting ecosystem connecting players, clubs and sports facilities.
+
+Your objective is to implement a comprehensive, production-quality foundation for:
+
+1. Player authentication and profiles.
+2. Player dashboards.
+3. Facility-managed clubs.
+4. Membership management.
+5. Customizable membership tiers and benefits.
+6. Player community and discovery.
+7. Smart Open Play integration.
+8. Automated matchmaking.
+9. Player statistics and match history.
+10. Future booking transfer and resale integration.
+
+Implement these features efficiently as a coordinated upgrade. Do not treat each feature as an isolated application.
+
+---
+
+## 2. MANDATORY PRE-IMPLEMENTATION AUDIT
+
+Before modifying any code, inspect the entire existing repository and relevant database architecture.
+
+Review:
+
+- Existing authentication flow.
+- Owner registration and onboarding.
+- Staff accounts and permissions.
+- Organization and facility relationships.
+- Existing user profile tables.
+- Reservation architecture.
+- Equipment rental architecture.
+- Open Play architecture.
+- Payment processing.
+- Financial ledger and commission calculations.
+- HitPay Edge Functions.
+- QR ticket and check-in functionality.
+- Existing SQL migrations, including migrations 007A, 007B, 009B, 010A and 010B where present.
+- Existing RLS policies.
+- Existing database functions and triggers.
+- Existing routes and navigation.
+- Existing feature flags.
+- Existing automated tests.
+- Existing notification system.
+- Cloudflare build configuration.
+
+Identify which functionality already exists and reuse it wherever possible.
+
+Do not create duplicate tables, functions, components, services or authentication systems.
+
+Verify actual migration history and schema compatibility instead of assuming all migrations have been applied.
+
+Consult current official Supabase documentation for any new authentication, RLS, Storage or database functionality.
+
+Produce a concise internal implementation plan, then proceed with implementation without unnecessarily stopping to request approval for routine coding decisions.
+
+Stop and report only when a genuine blocker, destructive operation, security concern or unresolved financial decision requires approval.
+
+---
+
+## 3. NON-NEGOTIABLE DEVELOPMENT RULES
+
+### Preserve existing functionality
+
+Do not break:
+
+- Existing owner accounts.
+- Owner registration.
+- Staff authentication.
+- Facility management.
+- Court management.
+- Existing reservations.
+- Guest bookings.
+- Equipment rentals.
+- Existing Open Play sessions.
+- Payment checkout.
+- HitPay webhook processing.
+- Payment reconciliation.
+- Refund processing.
+- Financial ledger.
+- QR booking verification.
+- Existing reports.
+- Organization-level tenant isolation.
+
+### Financial protection
+
+- Keep HitPay in sandbox mode.
+- Do not enable live payments.
+- Do not change existing commission percentages.
+- Do not modify existing financial ledger entries.
+- Do not weaken payment verification.
+- Do not remove ledger immutability safeguards.
+- Do not change refund safeguards.
+- Do not change payout calculations.
+- Do not introduce unapproved financial transactions.
+- Do not allow frontend calculations to determine authoritative payment amounts.
+- Do not automatically migrate the existing commission model to the proposed 2.5% model.
+
+Future hybrid subscription pricing must remain a separate development milestone.
+
+### Infrastructure protection
+
+- Use the existing Supabase project.
+- Use the existing Supabase authentication system.
+- Use the existing frontend application.
+- Use the existing Cloudflare deployment architecture.
+- Do not create a separate database for players or clubs.
+- Avoid unnecessary third-party services.
+- Avoid introducing recurring infrastructure expenses.
+- Do not expose credentials or service-role keys.
+- Do not automatically apply migrations to the hosted database.
+- Do not automatically deploy Edge Functions or production frontend changes.
+
+Prepare all deployment instructions for manual approval.
+
+---
+
+## 4. UNIFIED ACCOUNT AND ROLE ARCHITECTURE
+
+Implement a unified account architecture using the existing Supabase Auth system.
+
+A single authenticated user must be capable of having multiple capabilities.
+
+Supported account capabilities:
+
+- Player.
+- Organization owner.
+- Organization administrator.
+- Facility staff.
+- Club administrator.
+- Club officer.
+- Platform administrator, where already supported.
+
+A player must not automatically receive organization or facility privileges.
+
+An existing owner must be able to activate a player profile without creating another authentication account.
+
+A player who later becomes a court owner must be able to register a facility using the same account.
+
+Do not implement a mutually exclusive global user-role column that prevents users from having multiple roles.
+
+Use existing organization memberships for organization-level authorization and separate scoped relationships for player and club capabilities.
+
+Never trust user-editable authentication metadata for authorization.
+
+### Registration experience
+
+Create a modern registration landing page presenting:
+
+**I'm a Player**
+
+- Book courts.
+- Join Open Play.
+- Discover clubs.
+- Connect with other players.
+- Track match statistics.
+- Enjoy membership benefits.
+
+**I'm a Court Owner**
+
+- Manage facilities.
+- Accept reservations.
+- Manage clubs.
+- Organize Open Play.
+- Manage revenue.
+
+Preserve the existing owner registration flow.
+
+Player registration must be free.
+
+Support:
+
+- Email and password registration.
+- Email verification using existing authentication configuration.
+- Password reset.
+- Login.
+- Logout.
+- Session persistence.
+- Account recovery.
+- Appropriate post-login redirects.
+- Account switching between available player and owner dashboards.
+
+Do not disable email verification or modify hosted authentication settings without approval.
+
+---
+
+## 5. PLAYER PROFILE SYSTEM
+
+Implement a dedicated player profile system.
+
+Each authenticated player should have one platform-wide player identity.
+
+### Player profile information
+
+Support:
+
+- Unique LockaCourt player ID.
+- Display name.
+- Profile photograph.
+- Optional biography.
+- City.
+- Province.
+- Preferred sports.
+- Skill level per sport.
+- Preferred playing hand.
+- Playing preferences.
+- Availability preferences.
+- Account creation date.
+- Profile visibility.
+- Player activity status.
+
+Private account information must be stored or accessed separately from public profile information.
+
+Do not expose:
+
+- Email addresses.
+- Phone numbers.
+- Exact residential addresses.
+- Authentication identifiers unnecessarily.
+- Private booking details.
+- Payment information.
+
+### Supported sports
+
+Use the existing sports catalog where available.
+
+Support multiple sports per player, including:
+
+- Pickleball.
+- Badminton.
+- Tennis.
+- Basketball.
+- Volleyball.
+- Futsal.
+- Other sports supported by LockaCourt.
+
+Skill levels must be sport-specific.
+
+Suggested initial skill levels:
+
+- Beginner.
+- Novice.
+- Intermediate.
+- Advanced.
+- Competitive.
+
+Allow future integration with numerical rating systems without requiring a database redesign.
+
+Clearly distinguish self-assessed skill levels from verified competitive ratings.
+
+### Profile privacy
+
+Provide configurable visibility:
+
+- Public.
+- Members or approved connections only, where supported.
+- Private.
+
+Implement privacy restrictions at the database/API level, not only through frontend visibility.
+
+### Profile photographs
+
+Use Supabase Storage or the existing image storage architecture.
+
+Implement:
+
+- File size limits.
+- Supported image formats.
+- Secure upload permissions.
+- Image compression where practical.
+- Default avatars.
+- Safe image replacement and deletion.
+- Storage policies respecting profile visibility.
+
+---
+
+## 6. PLAYER DASHBOARD
+
+Create a complete responsive player dashboard using the existing LockaCourt branding.
+
+Do not simply reuse the court owner dashboard with different labels.
+
+Provide dedicated player navigation.
+
+Suggested navigation:
+
+- Overview.
+- Book a Court.
+- My Bookings.
+- Open Play.
+- Discover Clubs.
+- My Clubs.
+- Community.
+- Match History.
+- Statistics.
+- Notifications.
+- My Profile.
+- Settings.
+
+The dashboard must display:
+
+- Upcoming reservations.
+- Upcoming Open Play sessions.
+- Active memberships.
+- Available membership benefits.
+- Recent match results.
+- Player statistics.
+- Notifications.
+- Recommended clubs and facilities based on selected city and sports.
+- Quick booking actions.
+- Membership requests and their status.
+
+Provide useful empty states for new players.
+
+Do not display fabricated statistics, fake members, fake bookings or hardcoded production data.
+
+Use pagination and efficient queries.
+
+### Booking integration
+
+Authenticated players must be able to:
+
+- Make reservations.
+- View their own reservations.
+- Retrieve their booking references.
+- View their booking status.
+- View authorized QR tickets.
+- Access booking history.
+- View equipment included in their reservations.
+- View applicable membership benefits.
+
+Guest bookings must continue to work.
+
+Do not automatically associate existing guest bookings with player accounts merely because email addresses or names match.
+
+If implementing guest booking claims, require secure proof of ownership through an existing verified mechanism. Otherwise, defer historical booking claims.
+
+Do not alter historical payment ownership.
+
+---
+
+## 7. FACILITY-MANAGED CLUBS
+
+Allow authorized facility owners to create and manage their own sporting clubs.
+
+Clubs must belong to an organization and be associated with one or more authorized facilities within that organization.
+
+Do not permit clubs to access facilities belonging to another organization.
+
+An organization may create multiple clubs.
+
+A player may belong to multiple clubs, including clubs from different organizations.
+
+### Club configuration
+
+Support:
+
+- Club name.
+- Unique public slug.
+- Club logo.
+- Cover photograph.
+- Club description.
+- Associated facilities.
+- Supported sports.
+- Location.
+- Contact information intended for public display.
+- Club rules.
+- Membership eligibility.
+- Membership visibility.
+- Club status.
+- Club creation date.
+
+### Club visibility
+
+Support:
+
+- Public clubs.
+- Private clubs.
+- Invitation-only clubs.
+
+Public clubs should appear in the club discovery directory.
+
+Private club information and member lists must not be exposed to unauthorized users.
+
+### Public club page
+
+Create a professional public-facing club page containing:
+
+- Club branding.
+- Description.
+- Associated facilities.
+- Supported sports.
+- Public membership benefits.
+- Available membership tiers.
+- Upcoming public activities.
+- Public announcements.
+- Membership application button.
+
+Use a stable public URL, such as `/clubs/:slug`, following existing routing conventions.
+
+---
+
+## 8. CLUB MANAGEMENT DASHBOARD
+
+Add a Clubs module to the existing owner dashboard.
+
+Maintain the existing sidebar architecture.
+
+Provide the following sections:
+
+### Overview
+
+- Total active members.
+- Pending membership requests.
+- Membership distribution.
+- Upcoming expirations.
+- Recent club activity.
+- Upcoming events.
+- Benefit usage summaries.
+
+### Members
+
+Allow authorized club managers to:
+
+- Search members.
+- Filter members.
+- Invite registered players.
+- Approve membership requests.
+- Reject membership requests.
+- Assign membership tiers.
+- Change membership tiers.
+- Set membership validity.
+- Renew memberships manually.
+- Suspend memberships.
+- Remove members.
+- View membership history.
+
+Do not allow an owner to create authentication accounts on behalf of players or assign passwords to them.
+
+For unregistered players, use a secure invitation workflow if supported by the existing notification infrastructure.
+
+### Club officers
+
+Allow authorized owners to assign scoped club roles, such as:
+
+- Club administrator.
+- Membership officer.
+- Event organizer.
+- Club moderator.
+
+Club officers must not automatically gain access to facility financial reports, organization settings or other clubs.
+
+All sensitive club management actions must be authorized server-side and audited.
+
+---
+
+## 9. MEMBERSHIP REQUEST WORKFLOW
+
+Implement a complete membership application lifecycle.
+
+Suggested states:
+
+- Pending.
+- Approved.
+- Rejected.
+- Withdrawn.
+- Expired, where applicable.
+
+A player should be able to:
+
+1. Discover a club.
+2. Review membership rules and benefits.
+3. Select an available membership tier.
+4. Submit a membership request.
+5. Receive confirmation.
+6. View application status.
+7. Receive an approval or rejection notification.
+8. Access club benefits after membership activation.
+
+Prevent duplicate active requests for the same club.
+
+Approval must atomically create or activate the appropriate membership.
+
+Separate membership request status from actual membership status.
+
+Membership status should support:
+
+- Active.
+- Pending activation, if needed.
+- Suspended.
+- Expired.
+- Cancelled.
+
+Prevent duplicate active memberships for the same player and club.
+
+Membership validity must be enforced server-side using actual timestamps.
+
+Maintain an immutable or append-only audit history of membership changes where practical.
+
+---
+
+## 10. CUSTOMIZABLE MEMBERSHIP TIERS
+
+Do not hardcode membership packages.
+
+Allow each club owner to create their own tiers.
+
+Examples only:
+
+- Regular.
+- Bronze.
+- Silver.
+- Gold.
+- VIP.
+- Student.
+- Founding Member.
+- Lifetime Member.
+
+Each membership tier should support:
+
+- Custom name.
+- Description.
+- Display order.
+- Membership price.
+- Currency.
+- Validity duration.
+- Membership period.
+- Maximum members, if configured.
+- Public or hidden availability.
+- Active or inactive status.
+- Configurable benefits.
+- Membership eligibility requirements.
+
+Support the configuration of:
+
+- Free memberships.
+- Fixed-duration memberships.
+- Monthly memberships.
+- Annual memberships.
+- Lifetime memberships.
+
+For this development phase, implement free memberships and manually approved or manually activated memberships.
+
+Paid membership configuration may be stored and displayed, but do not activate online membership payments, recurring billing or automated renewals until their financial architecture has been separately approved.
+
+Do not pretend that an online membership payment succeeded.
+
+---
+
+## 11. MEMBERSHIP BENEFITS AND PERKS ENGINE
+
+Implement a configurable membership benefit architecture.
+
+Court owners must be able to define their own perks without requesting code changes.
+
+Support the following benefit types at the architecture level:
+
+### Discounts
+
+- Percentage-based court booking discounts.
+- Fixed-amount court booking discounts.
+- Open Play discounts.
+- Equipment rental discounts.
+- Merchandise discounts.
+
+### Usage-based benefits
+
+- Free court hours.
+- Free Open Play registrations.
+- Free equipment rentals.
+- Guest passes.
+- Monthly or annual usage allowances.
+
+### Access benefits
+
+- Priority booking.
+- Priority Open Play registration.
+- Members-only sessions.
+- Exclusive club events.
+- Members-only court availability.
+
+### Physical and custom perks
+
+- Free club shirts.
+- Jerseys.
+- Merchandise entitlements.
+- Complimentary equipment.
+- Owner-defined custom benefits.
+
+Each benefit must support appropriate configuration, including:
+
+- Name.
+- Description.
+- Benefit type.
+- Applicable membership tier.
+- Applicable facility or facilities.
+- Applicable sport or service.
+- Discount amount or percentage.
+- Usage limits.
+- Validity dates.
+- Renewal period.
+- Active status.
+- Redemption instructions.
+- Eligibility restrictions.
+
+Implement simple court reservation discounts and non-financial custom perks as the initial functional release.
+
+Implement a basic merchandise entitlement and redemption tracker without building a full e-commerce system.
+
+For advanced benefit types that require additional financial or inventory architecture, prepare extensible data structures and explicitly mark them unavailable until implemented.
+
+Do not expose non-functional benefits as redeemable features.
+
+### Benefit validation
+
+All financially relevant benefits must be validated server-side.
+
+Verify:
+
+- Player identity.
+- Active membership.
+- Membership validity.
+- Correct club.
+- Correct organization.
+- Correct facility.
+- Applicable membership tier.
+- Benefit eligibility.
+- Usage limits.
+- Benefit expiration.
+- Applicable booking conditions.
+
+Prevent unauthorized benefit redemption.
+
+Prevent double redemption and concurrent usage-limit bypasses.
+
+Default to non-stackable discounts. Where multiple eligible discounts exist, use the single highest eligible discount unless an explicitly supported owner configuration specifies otherwise.
+
+Never allow discounts to produce a negative payable amount.
+
+---
+
+## 12. BOOKING AND CHECKOUT INTEGRATION
+
+Integrate eligible membership benefits into the existing reservation experience.
+
+During booking:
+
+1. Identify the authenticated player.
+2. Determine applicable active memberships.
+3. Determine eligible benefits.
+4. Display the regular booking price.
+5. Display the eligible membership discount.
+6. Display the final authoritative booking amount.
+7. Create the reservation using existing secure backend mechanisms.
+8. Preserve the applied pricing and benefit information for auditing.
+
+Example:
+
+Regular court price: PHP 700  
+Membership discount: PHP 70  
+Discounted court price: PHP 630
+
+Payment gateway fees and existing platform commission calculations must continue to follow the approved existing financial architecture.
+
+Do not silently redefine the commission base or ledger treatment.
+
+Before enabling real financial discount integration, audit the existing reservation pricing, commission snapshot, payment amount validation, reconciliation and refund architecture.
+
+If integrating discounts would require an unapproved modification to financial safeguards, implement the benefit management and preview functionality, keep financial discount activation disabled, and report the exact required financial changes for approval.
+
+Historical reservations must remain unchanged when membership tiers or benefits are modified.
+
+Financially relevant benefit redemption must be atomic and idempotent, with explicit handling for payment failure, expiration, cancellation and refunds.
+
+---
+
+## 13. SMART OPEN PLAY INTEGRATION
+
+Inspect and extend the existing Open Play implementation.
+
+Do not replace existing Open Play tables or payment infrastructure.
+
+Integrate authenticated player profiles with:
+
+- Open Play discovery.
+- Session registration.
+- Paid registration.
+- Attendance.
+- QR check-in.
+- Matchmaking.
+- Match results.
+- Player statistics.
+- Membership eligibility.
+- Club-exclusive sessions.
+
+Maintain existing guest Open Play functionality if currently supported.
+
+Do not force historical guest registrations into player accounts.
+
+A player must not be registered twice for the same session.
+
+Preserve the existing capacity controls and court allocation safeguards.
+
+### Club Open Play sessions
+
+Allow authorized organizers to configure:
+
+- Public Open Play.
+- Members-only Open Play.
+- Specific membership tier sessions.
+- Club-exclusive events.
+- Skill-restricted sessions.
+
+Membership and skill eligibility must be enforced server-side.
+
+### Attendance management
+
+Support:
+
+- Registered.
+- Checked in.
+- Waiting.
+- Playing.
+- Resting.
+- Withdrawn.
+- No-show.
+- Completed.
+
+Only eligible checked-in players should enter automated matchmaking.
+
+---
+
+## 14. SMART MATCHMAKING ENGINE
+
+Implement or extend the existing automated matchmaking engine.
+
+The primary objective is to allow facility owners to operate Open Play with minimal manual intervention.
+
+Support doubles-based matchmaking for pickleball and badminton initially, while maintaining an extensible architecture for other sports.
+
+### Matchmaking modes
+
+Support existing modes where already implemented.
+
+Target modes:
+
+- Smart Balanced.
+- Four In, Four Out.
+- Social Rotation.
+- Random Rotation.
+- Skill-Based Rotation.
+- Winners Stay.
+- King of the Court.
+- Fixed Partners.
+- Hybrid Smart Match.
+
+Do not duplicate or break existing rotation modes.
+
+### Hard constraints
+
+The engine must never:
+
+- Assign a player to two simultaneous matches.
+- Assign two matches to the same court simultaneously.
+- Assign a player who has not checked in.
+- Assign a withdrawn or suspended player.
+- Assign a player during a required rest period.
+- Exceed the available court capacity.
+- Ignore existing court allocation conflicts.
+- Generate duplicate active matches.
+
+### Smart Balanced algorithm
+
+Use configurable fairness considerations.
+
+Suggested initial weighting:
+
+- Fair playing time: 35%.
+- Waiting duration: 30%.
+- Skill balance: 20%.
+- Partner variety: 10%.
+- Opponent variety: 5%.
+
+Treat these as initial tunable defaults, not permanent requirements.
+
+Prevent player starvation through explicit fairness constraints.
+
+Track:
+
+- Matches played.
+- Total playing time.
+- Waiting duration.
+- Consecutive matches.
+- Previous partners.
+- Previous opponents.
+- Wins.
+- Losses.
+- Rest periods.
+
+Use deterministic, testable matchmaking logic with documented tie-breaking behavior.
+
+Avoid using an external AI service for routine match generation.
+
+Implement concurrency protection so simultaneous organizer actions cannot create conflicting assignments.
+
+### Automatic match lifecycle
+
+Support:
+
+1. Player check-in.
+2. Waiting queue.
+3. Automatic match generation.
+4. Court assignment.
+5. Player notification.
+6. Match start.
+7. Score submission.
+8. Score confirmation.
+9. Match completion.
+10. Statistics update.
+11. Automatic next-match generation.
+
+Provide an organizer-controlled automatic matchmaking toggle.
+
+Allow authorized manual overrides with appropriate audit records.
+
+---
+
+## 15. LIVE OPEN PLAY INTERFACE
+
+Create a modern live session management interface.
+
+### Organizer view
+
+Display:
+
+- Available courts.
+- Active matches.
+- Waiting players.
+- Resting players.
+- Upcoming match assignments.
+- Match duration.
+- Player participation statistics.
+- Score management.
+- Manual override controls.
+- Session progress.
+
+### Player view
+
+Display:
+
+- Current player status.
+- Assigned court.
+- Assigned partner.
+- Assigned opponents.
+- Waiting position or estimated turn, where reliable.
+- Current match score.
+- Next match notification.
+- Session history.
+
+### TV display mode
+
+Provide a full-screen display suitable for a television inside a sports facility.
+
+Display:
+
+- Facility or club branding.
+- Active courts.
+- Player assignments.
+- Match scores.
+- Next players.
+- Waiting queue.
+- Session announcements.
+
+Do not display private contact information.
+
+Use a secure scoped display session or an appropriately sanitized public read model.
+
+Use Supabase Realtime selectively for active session updates.
+
+Avoid excessive polling, unnecessary subscriptions and platform-wide realtime listeners.
+
+---
+
+## 16. PLAYER STATISTICS AND MATCH HISTORY
+
+Implement player statistics based on actual recorded match results.
+
+Support:
+
+- Total completed matches.
+- Wins.
+- Losses.
+- Win percentage.
+- Total Open Play sessions attended.
+- Total playing time.
+- Match history.
+- Previous partners.
+- Previous opponents.
+- Sport-specific statistics.
+
+Match results must be linked to verified session and match records.
+
+Prevent duplicate statistics updates when a result is retried.
+
+Handle score corrections through authorized and auditable operations.
+
+Do not allow players to directly modify their authoritative statistics.
+
+Prepare the architecture for a future LockaCourt Player Rating system.
+
+Do not introduce an official competitive rating algorithm until its rules, validation and sufficient match data are available.
+
+---
+
+## 17. COMMUNITY AND PLAYER DISCOVERY
+
+Implement a lightweight, functional community foundation.
+
+### Player discovery
+
+Allow players to discover other opted-in players using:
+
+- City.
+- Province.
+- Preferred sport.
+- Skill level.
+- Public display name.
+
+Respect profile privacy settings.
+
+Do not expose precise locations or private contact details.
+
+### Club discovery
+
+Allow players to search and filter clubs using:
+
+- Location.
+- Sport.
+- Club name.
+- Membership availability.
+- Public membership benefits.
+
+### Player connections
+
+Implement a basic connection request system if it can be safely completed within this development milestone.
+
+Support:
+
+- Send request.
+- Accept request.
+- Decline request.
+- Remove connection.
+- Block player.
+
+Prevent blocked users from interacting through supported community features.
+
+### Looking for Players
+
+Implement a simple activity listing foundation allowing players to indicate:
+
+- Sport.
+- Preferred facility or city.
+- Proposed schedule.
+- Required number of players.
+- Preferred skill level.
+- Activity description.
+- Listing expiration.
+
+Include basic reporting, moderation and visibility controls.
+
+Do not build a full social media platform, unrestricted messaging system or complex recommendation engine during this milestone.
+
+Defer these features if they threaten the stability of the core release.
+
+---
+
+## 18. CLUB ANNOUNCEMENTS AND EVENTS
+
+Allow authorized club managers to create:
+
+- Announcements.
+- Upcoming activities.
+- Club meetings.
+- Social games.
+- Training sessions.
+- Open Play events.
+- Merchandise announcements.
+- Membership promotions.
+
+Support:
+
+- Title.
+- Description.
+- Publication status.
+- Publication date.
+- Expiration date.
+- Audience visibility.
+- Associated club.
+- Optional event schedule.
+
+Announcements may be:
+
+- Public.
+- Members-only.
+- Restricted to selected membership tiers.
+
+Reuse the existing notification infrastructure wherever possible.
+
+Do not introduce an unnecessary second notification service.
+
+---
+
+## 19. QR CODE ARCHITECTURE
+
+Extend existing QR functionality safely.
+
+Distinguish between:
+
+- Booking QR ticket.
+- Open Play registration QR.
+- Player identity QR.
+- Club membership verification QR.
+
+A player identity QR must not automatically grant access to a paid booking.
+
+A membership QR must not automatically grant access to a court reservation.
+
+Use scoped, revocable or appropriately expiring verification mechanisms.
+
+Do not encode sensitive personal information directly into QR codes.
+
+Validate QR access server-side.
+
+Authorized staff must be able to verify:
+
+- Relevant player identity.
+- Membership validity.
+- Booking validity.
+- Open Play registration status.
+- Check-in eligibility.
+
+Prevent duplicate attendance check-ins and unauthorized QR reuse.
+
+---
+
+## 20. FUTURE LOCKACOURT REBOOK COMPATIBILITY
+
+Prepare the player and booking architecture for a future booking transfer and resale module.
+
+The agreed business model is:
+
+- Players may transfer eligible bookings.
+- Players may list eligible bookings for resale.
+- Buyers and sellers arrange payment privately outside LockaCourt.
+- The seller confirms receipt of the agreed payment and authorizes transfer.
+- LockaCourt transfers booking usage rights.
+- Original QR access is invalidated.
+- New QR access is issued.
+- The original payment ledger remains unchanged.
+
+LockaCourt will not collect, hold, verify or guarantee private resale payments.
+
+Do not implement escrow, wallet balances or payment custody.
+
+Do not implement the complete resale marketplace during this milestone unless separately authorized.
+
+Ensure the new player identity architecture can support future booking entitlement transfers without modifying original payment ownership.
+
+---
+
+## 21. DATABASE ARCHITECTURE
+
+Audit existing tables before creating new ones.
+
+Potential entities include:
+
+- player_profiles
+- player_sports
+- player_preferences
+- clubs
+- club_facilities
+- club_officers
+- club_memberships
+- club_membership_requests
+- club_membership_tiers
+- club_membership_benefits
+- club_benefit_redemptions
+- club_invitations
+- club_announcements
+- club_events
+- club_audit_events
+- player_connections
+- player_blocks
+- player_activity_listings
+
+These are proposed names only.
+
+Reuse existing tables and naming conventions where appropriate.
+
+Avoid redundant tables for data that can be efficiently derived from existing records.
+
+### Database requirements
+
+- Proper foreign keys.
+- Unique constraints.
+- Check constraints.
+- Appropriate indexes.
+- Consistent timestamps.
+- UUIDs or existing identifier conventions.
+- Referential integrity.
+- Appropriate deletion behavior.
+- Historical record preservation.
+- Transactional operations.
+- Concurrency protection.
+- Idempotent critical operations.
+- Audit records.
+- Efficient pagination.
+
+Use normalized relational data for authorization, memberships and financial entitlements.
+
+Avoid storing critical membership permissions exclusively in JSON fields.
+
+Do not use cascading deletes where they would destroy historical financial or audit records.
+
+Prepare additive, backward-compatible migrations following the repository's established migration conventions.
+
+Never rewrite previously applied migration files.
+
+---
+
+## 22. ROW LEVEL SECURITY AND AUTHORIZATION
+
+This is a mandatory security requirement.
+
+Enable appropriate RLS on every newly exposed table.
+
+Use least-privilege grants.
+
+Explicitly verify Data API access configuration.
+
+### Players
+
+Players may:
+
+- Manage their own permitted profile information.
+- View their own private data.
+- View their own memberships.
+- Submit their own membership requests.
+- View their own bookings.
+- View their own match history.
+- Access other public information according to privacy rules.
+
+Players may not:
+
+- Approve their own membership requests.
+- Assign their own membership tier.
+- Grant themselves discounts.
+- Modify authoritative statistics.
+- Modify another player's private profile.
+- Access facility financial information.
+- Grant themselves owner or staff privileges.
+
+### Court owners and club administrators
+
+Authorized users may manage only clubs and facilities within their assigned scope.
+
+A club administrator must not gain organization-wide privileges unless separately authorized.
+
+Club owners must not access a player's private data from unrelated clubs or facilities.
+
+### Database functions
+
+Prefer SECURITY INVOKER where possible.
+
+Where SECURITY DEFINER is genuinely necessary:
+
+- Document the reason.
+- Explicitly validate the authenticated actor.
+- Validate tenant and resource ownership.
+- Use a secure search path.
+- Schema-qualify database references.
+- Revoke unnecessary execution permissions.
+- Grant execution only to intended roles.
+- Prevent privilege escalation.
+- Avoid exposing unrestricted privileged functions.
+
+Do not solve permission errors by disabling RLS or broadly granting access.
+
+Test direct API calls, not just frontend route protection.
+
+---
+
+## 23. FEATURE FLAGS AND SAFE RELEASE
+
+Preserve existing feature flag conventions.
+
+Maintain the existing Open Play flag:
+
+`VITE_OPEN_PLAY_ENABLED`
+
+Introduce separate feature flags for new modules where appropriate, such as:
+
+- Player accounts.
+- Clubs.
+- Community.
+- Membership benefits.
+- Advanced matchmaking.
+
+Use existing naming conventions after inspecting the repository.
+
+Features must be capable of being introduced gradually.
+
+Frontend flags are visibility controls only and must not be treated as security controls.
+
+Backend authorization and eligibility checks must remain active regardless of frontend flags.
+
+Existing users must continue to access their existing functionality when new modules are disabled.
+
+---
+
+## 24. UI/UX REQUIREMENTS
+
+Use the current LockaCourt brand identity.
+
+Create a modern, professional and consistent sports SaaS interface.
+
+Requirements:
+
+- Mobile-first responsive design.
+- Desktop-friendly dashboards.
+- Consistent navigation.
+- Clear visual hierarchy.
+- Accessible controls.
+- Appropriate loading states.
+- Useful empty states.
+- Clear error messages.
+- Confirmation dialogs for destructive actions.
+- Search and filtering.
+- Pagination.
+- Accessible forms.
+- Appropriate notification feedback.
+- Consistent typography and spacing.
+
+Preserve the existing owner sidebar behavior.
+
+Do not unnecessarily redesign unrelated pages.
+
+Avoid placeholder buttons that do nothing.
+
+Avoid mock data in production components.
+
+Every visible feature must either work correctly or be clearly marked unavailable and hidden behind an appropriate feature flag.
+
+---
+
+## 25. PERFORMANCE AND COST OPTIMIZATION
+
+Design for nationwide deployment while remaining efficient on the existing infrastructure.
+
+Initial planning target:
+
+- 100 facility owners.
+- Thousands of registered players.
+- Multiple clubs per organization.
+- Concurrent Open Play sessions.
+- Increasing booking and membership activity.
+
+This is a planning target, not a verified capacity guarantee.
+
+Optimize:
+
+- Database queries.
+- Index usage.
+- Pagination.
+- Image sizes.
+- Frontend bundle size.
+- Realtime subscriptions.
+- Data fetching.
+- Component rendering.
+- Cache invalidation.
+- Matchmaking complexity.
+
+Avoid:
+
+- N+1 queries.
+- Unbounded database reads.
+- Loading every player into the browser.
+- Loading every membership into the browser.
+- Continuous background polling.
+- Duplicate realtime subscriptions.
+- Unnecessary Edge Function invocations.
+- External AI API calls for matchmaking.
+- Unnecessary dependencies.
+- Unnecessary paid infrastructure.
+
+Use lazy loading for major dashboard modules where practical.
+
+Provide a brief performance assessment and identify when a Supabase Pro upgrade may become necessary based on measurable usage rather than assumptions.
+
+---
+
+## 26. IMPLEMENTATION ORDER
+
+Execute this project in internally verified stages.
+
+### Stage A — Foundation
+
+- Audit repository.
+- Verify existing schema compatibility.
+- Implement unified account capabilities.
+- Implement player registration.
+- Implement player profiles.
+- Implement player dashboard.
+- Verify existing owner and staff authentication.
+
+### Stage B — Clubs
+
+- Implement club creation.
+- Implement public club pages.
+- Implement club discovery.
+- Implement membership requests.
+- Implement membership approvals.
+- Implement club officers.
+- Implement membership tiers.
+- Implement owner club dashboard.
+
+### Stage C — Benefits
+
+- Implement configurable benefit management.
+- Implement membership eligibility validation.
+- Implement basic custom perks.
+- Implement merchandise entitlement tracking.
+- Implement secure discount previews.
+- Integrate booking discounts only if compatible with approved financial safeguards.
+
+### Stage D — Open Play
+
+- Integrate player profiles.
+- Verify existing paid registration.
+- Implement membership eligibility.
+- Implement attendance.
+- Implement automated matchmaking.
+- Implement player and organizer live interfaces.
+- Implement TV display.
+- Implement match results and statistics.
+
+### Stage E — Community
+
+- Implement player discovery.
+- Implement basic player connections.
+- Implement club announcements.
+- Implement club activity discovery.
+- Implement basic Looking for Players functionality where feasible.
+
+### Stage F — Quality Assurance
+
+- Security audit.
+- RLS testing.
+- Tenant isolation testing.
+- Authentication regression testing.
+- Booking regression testing.
+- Open Play concurrency testing.
+- Financial regression testing.
+- Mobile responsiveness testing.
+- Build verification.
+- Deployment preparation.
+
+Complete and test each stage before proceeding to the next.
+
+Use small, logically organized commits.
+
+Do not stop after producing a plan. Implement the core features in the development workspace.
+
+If time or execution limits prevent completion, prioritize Stages A, B and core Open Play integration. Leave the application in a buildable, secure and backward-compatible state.
+
+Clearly document unfinished functionality.
+
+---
+
+## 27. REQUIRED AUTOMATED TESTS
+
+Create or extend automated tests for the following scenarios.
+
+### Authentication
+
+- New player registration.
+- Existing owner login.
+- Existing staff login.
+- Owner activates player profile.
+- Player later becomes an owner.
+- Unauthorized role escalation.
+- Session expiration.
+- Private profile access restrictions.
+
+### Clubs
+
+- Owner creates a club.
+- Unauthorized user attempts club creation.
+- Player requests membership.
+- Owner approves membership.
+- Duplicate membership request prevention.
+- Duplicate active membership prevention.
+- Membership rejection.
+- Membership suspension.
+- Membership expiration.
+- Cross-tenant club access prevention.
+- Club officer permission restrictions.
+
+### Benefits
+
+- Eligible member receives the correct benefit.
+- Non-member cannot redeem benefits.
+- Expired member cannot redeem benefits.
+- Suspended member cannot redeem benefits.
+- Benefit from another facility is rejected.
+- Duplicate redemption is prevented.
+- Concurrent redemption cannot exceed usage limits.
+- Discount cannot produce a negative total.
+- Historical pricing remains unchanged.
+- Existing payment and refund safeguards remain intact.
+
+### Open Play
+
+- Player registration.
+- Duplicate registration prevention.
+- Capacity enforcement.
+- Members-only eligibility.
+- Check-in validation.
+- Automatic match generation.
+- Duplicate player assignment prevention.
+- Duplicate court assignment prevention.
+- Waiting queue fairness.
+- Rest period enforcement.
+- Score confirmation.
+- Idempotent match completion.
+- Accurate statistics.
+- Concurrent organizer actions.
+- Existing reservation allocation conflict prevention.
+
+### Regression testing
+
+- Existing guest bookings.
+- Existing owner reservations.
+- Existing equipment rentals.
+- Existing payment checkout.
+- Existing webhook verification.
+- Existing payment reconciliation.
+- Existing financial ledger safeguards.
+- Existing refund handling.
+- Existing QR verification.
+
+Run the existing test suite in addition to new tests.
+
+Run the production build, type checking and linting.
+
+Do not claim tests passed unless they were actually executed.
+
+---
+
+## 28. RELEASE AND MIGRATION DELIVERABLES
+
+At the end of implementation, provide one consolidated deployment package and report.
+
+Include:
+
+### Implementation summary
+
+- Features completed.
+- Features partially completed.
+- Features deferred.
+- Existing features reused.
+- Architecture decisions.
+- Known limitations.
+- Remaining risks.
+
+### Repository changes
+
+- Files created.
+- Files modified.
+- New routes.
+- New components.
+- New services.
+- New database functions.
+- New Edge Functions, if required.
+- New dependencies, if any.
+
+### Database migration package
+
+- Exact migration filenames.
+- Complete SQL migration files.
+- Required migration execution order.
+- Migration prerequisites.
+- Read-only preflight SQL.
+- Post-migration verification SQL.
+- Backup recommendations.
+- Safe rollback or forward-recovery instructions.
+
+Do not provide incomplete SQL snippets as substitutes for required migrations.
+
+Do not automatically execute hosted database migrations.
+
+### Deployment instructions
+
+Provide a precise, numbered deployment sequence covering:
+
+1. Database verification.
+2. Database backup.
+3. SQL migration execution.
+4. Database verification after migration.
+5. Required Edge Function deployments.
+6. Required environment variables.
+7. Cloudflare feature flags.
+8. Frontend redeployment.
+9. Sandbox testing.
+10. Test facility activation.
+11. Controlled rollout.
+
+Identify which actions require my manual approval.
+
+### Test report
+
+Provide:
+
+- Tests executed.
+- Passed tests.
+- Failed tests.
+- Skipped tests.
+- Build status.
+- Type-check status.
+- Lint status.
+- Security findings.
+- Known deployment blockers.
+
+### Final verification
+
+Provide a checklist confirming whether:
+
+- Existing owners can still log in.
+- Existing staff can still log in.
+- New players can register.
+- Players can create profiles.
+- Owners can create clubs.
+- Players can request membership.
+- Owners can approve membership.
+- Owners can create custom membership tiers.
+- Owners can configure benefits.
+- Players can access their eligible benefits.
+- Players can register for Open Play.
+- Automated matchmaking works.
+- Live match management works.
+- Player statistics work.
+- Guest bookings still work.
+- Financial safeguards remain intact.
+- HitPay remains in sandbox mode.
+
+---
+
+## 29. RELEASE PRIORITIES AND TARGET
+
+Our target commercial launch is January 7, 2027.
+
+Prioritize a stable and secure minimum viable release over unnecessary complexity.
+
+### P0 — Essential
+
+- Unified player authentication.
+- Player profiles.
+- Player dashboard.
+- Club creation.
+- Membership requests.
+- Membership approvals.
+- Membership management.
+- Custom membership tiers.
+- Basic configurable perks.
+- Open Play player integration.
+- Core automated matchmaking.
+- Security and tenant isolation.
+- Existing booking and payment stability.
+
+### P1 — High priority
+
+- Secure membership discounts.
+- Club announcements.
+- Player discovery.
+- Player statistics.
+- Live Open Play display.
+- Membership QR verification.
+- Basic merchandise entitlement tracking.
+
+### P2 — Implement only after core stability
+
+- Advanced community connections.
+- Looking for Players.
+- Advanced benefit allowances.
+- Priority reservation mechanisms.
+- Advanced matchmaking modes.
+- Enhanced club analytics.
+
+### Future development
+
+- Online paid membership subscriptions.
+- Automated recurring membership payments.
+- Full merchandise e-commerce.
+- Competitive player rating system.
+- Community social feed.
+- Private messaging.
+- Tournament management.
+- LockaCourt Rebook marketplace.
+- Branded facility websites.
+- Hybrid SaaS subscription pricing.
+- Smart facility automation.
+
+Do not sacrifice payment reliability or security to meet the launch date.
+
+---
+
+## 30. FINAL INSTRUCTION
+
+Proceed as a senior engineering team responsible for a real commercial SaaS product.
+
+Make sensible technical decisions independently when they do not affect approved financial policies, production security or existing customer data.
+
+Do not unnecessarily ask me to choose database table names, component structures, routine implementation patterns or internal technical details.
+
+Do not implement duplicate systems.
+
+Do not introduce speculative features outside the approved scope.
+
+Do not leave the application in a broken state.
+
+Deliver working, tested, maintainable code with clear migration and deployment instructions.
+
+Our objective is to make LockaCourt a nationwide sporting ecosystem where players, clubs and sports facilities can connect, organize activities, manage memberships, enjoy benefits and participate in intelligently managed sporting sessions.
+
+Begin with the repository and architecture audit, then proceed with implementation.

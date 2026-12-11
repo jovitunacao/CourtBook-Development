@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useState, useEffect } from 'react';
 import {
   BrowserRouter,
   Routes,
@@ -34,6 +34,10 @@ import { usePageSeo } from './lib/seo';
 import { Reservation, FacilitySettings, DEFAULT_FACILITY_SETTINGS } from './types/booking';
 import { isOpenPlayBuildFlagEnabled } from './types/openPlay';
 import {
+  isClubsEnabled,
+  isPlayerAccountsEnabled,
+} from './lib/featureFlags';
+import {
   getStoredReservations,
   saveStoredReservations,
   resetToSampleReservations,
@@ -54,6 +58,38 @@ import { GuestDetailsPage } from './pages/book/GuestDetailsPage';
 import { PaymentReviewPage } from './pages/book/PaymentReviewPage';
 import { ConfirmationPage } from './pages/book/ConfirmationPage';
 
+// Lazy-loaded Player, Clubs & TV Display modules (zero bundle impact when flags are off)
+const RegisterRoleSelectionPage = React.lazy(() =>
+  import('./pages/RegisterRoleSelectionPage').then((m) => ({
+    default: m.RegisterRoleSelectionPage,
+  }))
+);
+const PlayerDashboardLayout = React.lazy(() =>
+  import('./pages/player/PlayerDashboardLayout').then((m) => ({
+    default: m.PlayerDashboardLayout,
+  }))
+);
+const PlayerDashboardPage = React.lazy(() =>
+  import('./pages/player/PlayerDashboardPage').then((m) => ({
+    default: m.PlayerDashboardPage,
+  }))
+);
+const ClubsDirectoryPage = React.lazy(() =>
+  import('./pages/ClubsDirectoryPage').then((m) => ({
+    default: m.ClubsDirectoryPage,
+  }))
+);
+const PublicClubPage = React.lazy(() =>
+  import('./pages/PublicClubPage').then((m) => ({
+    default: m.PublicClubPage,
+  }))
+);
+const OpenPlayTvDisplayPage = React.lazy(() =>
+  import('./pages/OpenPlayTvDisplayPage').then((m) => ({
+    default: m.OpenPlayTvDisplayPage,
+  }))
+);
+
 function LockaCourtMainContent() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -64,6 +100,7 @@ function LockaCourtMainContent() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin');
+  const [authModalAccountType, setAuthModalAccountType] = useState<'partner' | 'player'>('partner');
 
   const {
     isConfigured,
@@ -95,10 +132,14 @@ function LockaCourtMainContent() {
   const isAuthorizedForManagement = isConfigured ? Boolean(user) : Boolean(user || isDemoSession);
   const isPortalRoute =
     location.pathname.startsWith('/admin') || location.pathname.startsWith('/settings');
+  const isPlayerShellRoute =
+    isPlayerAccountsEnabled() && location.pathname.startsWith('/player');
+  const isTvDisplayRoute = location.pathname.startsWith('/open-play/display');
   const isActivePortalShell =
     isPortalRoute &&
     isAuthorizedForManagement &&
     ((!user && isDemoSession) || onboardingState === 'ready');
+  const hideChromeForShell = isActivePortalShell || isPlayerShellRoute || isTvDisplayRoute;
 
   // Initialize from localStorage
   useEffect(() => {
@@ -128,8 +169,12 @@ function LockaCourtMainContent() {
     }, 3500);
   };
 
-  const openAuthModal = (mode: AuthModalMode = 'signin') => {
+  const openAuthModal = (
+    mode: AuthModalMode = 'signin',
+    accountType: 'partner' | 'player' = 'partner'
+  ) => {
     setAuthModalMode(mode);
+    setAuthModalAccountType(accountType);
     setIsAuthModalOpen(true);
   };
 
@@ -139,7 +184,7 @@ function LockaCourtMainContent() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    openAuthModal('register');
+    openAuthModal('register', 'partner');
   };
 
   const handleCancelReservation = (id: string) => {
@@ -218,6 +263,7 @@ function LockaCourtMainContent() {
       scan: 'Scan Booking QR',
       schedule: 'Court Schedule',
       'open-play': 'Open Play',
+      clubs: 'Clubs & Memberships',
       notifications: 'Portal Notifications',
       facilities: 'Facilities & Courts',
       equipment: 'Equipment & Rentals',
@@ -431,16 +477,26 @@ function LockaCourtMainContent() {
         </div>
       )}
 
-      {/* Staff & Owner Sign-In / Partner Registration Modal */}
+      {/* Staff, Owner & Player Sign-In / Registration Modal */}
       <AuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         initialMode={authModalMode}
+        accountType={authModalAccountType}
         onAuthSuccess={() => {
+          if (authModalAccountType === 'player' && isPlayerAccountsEnabled()) {
+            if (location.pathname === '/' || location.pathname === '/register') {
+              navigate('/player');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            return;
+          }
           if (
             !location.pathname.startsWith('/admin') &&
             !location.pathname.startsWith('/settings') &&
-            !location.pathname.startsWith('/open-play')
+            !location.pathname.startsWith('/open-play') &&
+            !location.pathname.startsWith('/player') &&
+            !location.pathname.startsWith('/clubs')
           ) {
             navigate('/admin');
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -448,11 +504,11 @@ function LockaCourtMainContent() {
         }}
       />
 
-      {/* Public Primary Navigation (strictly decoupled from active Partner Portal routes) */}
-      {!isActivePortalShell && (
+      {/* Public Primary Navigation (strictly decoupled from active Partner/Player Portal & TV routes) */}
+      {!hideChromeForShell && (
         <Navbar
           activeReservationsCount={activeReservationsCount}
-          onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)}
+          onOpenAuthModal={(mode = 'signin') => openAuthModal(mode, 'partner')}
         />
       )}
 
@@ -473,6 +529,66 @@ function LockaCourtMainContent() {
             }
           />
 
+          {/* Role-Selection Onboarding Entry */}
+          <Route
+            path="/register"
+            element={
+              isPlayerAccountsEnabled() ? (
+                <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading...</div>}>
+                  <RegisterRoleSelectionPage
+                    onSelectPlayerSignup={() => openAuthModal('register', 'player')}
+                    onSelectPartnerSignup={handlePartnerOnboarding}
+                    onOpenSignIn={() => openAuthModal('signin', 'player')}
+                  />
+                </Suspense>
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+
+          {/* Player Portal Routes */}
+          <Route
+            path="/player/*"
+            element={
+              isPlayerAccountsEnabled() ? (
+                <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading Player Portal...</div>}>
+                  <PlayerDashboardLayout onOpenAuthModal={(mode = 'signin', type = 'player') => openAuthModal(mode, type)}>
+                    <PlayerDashboardPage />
+                  </PlayerDashboardLayout>
+                </Suspense>
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+
+          {/* Public Clubs Directory & Club Showcase Pages */}
+          <Route
+            path="/clubs"
+            element={
+              isClubsEnabled() ? (
+                <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading Clubs...</div>}>
+                  <ClubsDirectoryPage />
+                </Suspense>
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+          <Route
+            path="/clubs/:slug"
+            element={
+              isClubsEnabled() ? (
+                <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading Club...</div>}>
+                  <PublicClubPage onOpenAuthModal={(mode = 'signin', type = 'player') => openAuthModal(mode, type)} />
+                </Suspense>
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+
           {/* Partner / Business Landing Page */}
           <Route
             path="/partners"
@@ -486,12 +602,26 @@ function LockaCourtMainContent() {
           {/* Customer Booking Recovery & Digital Pass Lookup */}
           <Route path="/find-booking" element={<FindBookingPage />} />
 
-          {/* Customer Open Play Browsing & Free Registration (Feature Flagged) */}
+          {/* Customer Open Play Browsing & Registration (Feature Flagged) */}
           <Route
             path="/open-play"
             element={
               isOpenPlayBuildFlagEnabled() ? (
-                <OpenPlayPage onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)} />
+                <OpenPlayPage onOpenAuthModal={(mode = 'signin') => openAuthModal(mode, 'player')} />
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+
+          {/* Sanitized Venue Open Play TV Display */}
+          <Route
+            path="/open-play/display/:sessionId"
+            element={
+              isOpenPlayBuildFlagEnabled() ? (
+                <Suspense fallback={<div className="min-h-screen bg-[#051332] text-white flex items-center justify-center text-sm">Loading TV Display...</div>}>
+                  <OpenPlayTvDisplayPage />
+                </Suspense>
               ) : (
                 <Navigate to="/" replace />
               )
@@ -560,6 +690,16 @@ function LockaCourtMainContent() {
               )
             }
           />
+          <Route
+            path="/admin/clubs"
+            element={
+              isClubsEnabled() ? (
+                renderProtectedAdministrativeScreen('clubs')
+              ) : (
+                <Navigate to="/admin" replace />
+              )
+            }
+          />
           <Route path="/admin/notifications" element={renderProtectedAdministrativeScreen('notifications')} />
           <Route path="/admin/facilities" element={renderProtectedAdministrativeScreen('facilities')} />
           <Route path="/admin/equipment" element={renderProtectedAdministrativeScreen('equipment')} />
@@ -577,8 +717,8 @@ function LockaCourtMainContent() {
         </Routes>
       </main>
 
-      {/* Public Footer (strictly decoupled from active Partner Portal routes) */}
-      {!isActivePortalShell && <Footer />}
+      {/* Public Footer (strictly decoupled from active Partner/Player Portal & TV routes) */}
+      {!hideChromeForShell && <Footer />}
     </div>
   );
 }

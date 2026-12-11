@@ -40,6 +40,9 @@ import {
   updateFacilityEquipmentItemViaRpc,
 } from '../lib/equipmentService';
 import { getAuthEmailRedirectUrl } from '../lib/appUrl';
+import type { AccountCapabilities, PlayerProfile } from '../types/ecosystem';
+import { fetchMyAccountCapabilities, fetchMyPlayerProfile } from '../lib/playerService';
+import { isPlayerAccountsEnabled, isClubsEnabled } from '../lib/featureFlags';
 
 export type OnboardingState = 'loading' | 'needs_onboarding' | 'ready' | 'error';
 
@@ -110,13 +113,17 @@ interface SupabaseAuthContextType {
     acceptanceMetadata?: {
       commissionAcceptedAt: string;
       commissionAgreementVersion: string;
-    }
+    },
+    accountIntent?: 'partner' | 'player'
   ) => Promise<{
     success: boolean;
     sessionCreated: boolean;
     needsEmailVerification?: boolean;
     error?: string;
   }>;
+  accountCapabilities: AccountCapabilities | null;
+  playerProfile: PlayerProfile | null;
+  refreshPlayerProfile: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   updatePassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
   clearPasswordRecovery: () => void;
@@ -232,6 +239,8 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [demoEquipmentAudit, setDemoEquipmentAudit] = useState<EquipmentInventoryAuditEvent[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
+  const [accountCapabilities, setAccountCapabilities] = useState<AccountCapabilities | null>(null);
+  const [playerProfile, setPlayerProfile] = useState<PlayerProfile | null>(null);
 
   // Public facilities for customers (never auto-selects first facility)
   const PUBLIC_FACILITY_STORAGE_KEY = 'courtbook_selected_public_facility_id';
@@ -345,6 +354,21 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, []);
 
+  const refreshPlayerProfile = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    if (!isPlayerAccountsEnabled() && !isClubsEnabled()) return;
+    try {
+      const [caps, profile] = await Promise.all([
+        fetchMyAccountCapabilities(),
+        isPlayerAccountsEnabled() ? fetchMyPlayerProfile() : Promise.resolve(null),
+      ]);
+      setAccountCapabilities(caps);
+      setPlayerProfile(profile);
+    } catch {
+      // Gracefully ignore when 011/012 migrations are not yet applied
+    }
+  }, []);
+
   // Load real Supabase staff data for an authenticated user
   // Strictly complies with Requirement 7:
   // Determine needs_onboarding ONLY after successful authenticated membership lookup confirms the user has no organization membership (0 rows).
@@ -353,6 +377,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     async (userId: string, preferredOrgId?: string, preferredFacilityId?: string) => {
       setOnboardingState('loading');
       setMembershipLookupError(null);
+      void refreshPlayerProfile();
       try {
         const lookup = await fetchStaffMembershipLookup(userId, preferredOrgId, preferredFacilityId);
 
@@ -505,6 +530,8 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
             await loadStaffDataForUser(newSession.user.id);
           } else {
             setStaffData(null);
+            setAccountCapabilities(null);
+            setPlayerProfile(null);
             setSupabaseReservations([]);
             setFinancialSnapshot(null);
             setEquipmentSnapshot({
@@ -602,14 +629,15 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
-  // Real Supabase sign up for prospective court owners
+  // Real Supabase sign up for prospective court owners or players
   const signUp = async (
     email: string,
     password: string,
     acceptanceMetadata?: {
       commissionAcceptedAt: string;
       commissionAgreementVersion: string;
-    }
+    },
+    accountIntent: 'partner' | 'player' = 'partner'
   ): Promise<{
     success: boolean;
     sessionCreated: boolean;
@@ -638,17 +666,18 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     setIsLoading(true);
     try {
+      const userDataMeta: Record<string, string> = { account_intent: accountIntent };
+      if (acceptanceMetadata) {
+        userDataMeta.commission_agreement_version = acceptanceMetadata.commissionAgreementVersion;
+        userDataMeta.commission_agreement_accepted_at = acceptanceMetadata.commissionAcceptedAt;
+      }
+
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
-          emailRedirectTo: getAuthEmailRedirectUrl('/admin'),
-          data: acceptanceMetadata
-            ? {
-                commission_agreement_version: acceptanceMetadata.commissionAgreementVersion,
-                commission_agreement_accepted_at: acceptanceMetadata.commissionAcceptedAt,
-              }
-            : undefined,
+          emailRedirectTo: getAuthEmailRedirectUrl(accountIntent === 'player' ? '/player' : '/admin'),
+          data: userDataMeta,
         },
       });
 
@@ -806,6 +835,8 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setUser(null);
       setSession(null);
       setStaffData(null);
+      setAccountCapabilities(null);
+      setPlayerProfile(null);
       setIsDemoSession(false);
       setDemoProfile(null);
       setDemoRolePreviewState('owner');
@@ -1835,6 +1866,9 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         publicCourtsLoading,
         activePublicFacility,
         setActivePublicFacilityId: handleSelectPublicFacility,
+        accountCapabilities,
+        playerProfile,
+        refreshPlayerProfile,
       }}
     >
       {children}

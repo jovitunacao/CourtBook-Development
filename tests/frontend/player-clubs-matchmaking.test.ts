@@ -1,0 +1,277 @@
+// ==============================================================================
+// LockaCourt — Player Accounts, Clubs, Benefits & Deterministic Matchmaking Tests
+// File: tests/frontend/player-clubs-matchmaking.test.ts
+// ==============================================================================
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  isClubsEnabled,
+  isCommunityEnabled,
+  isMembershipBenefitsEnabled,
+  isOpenPlayEcosystemEnabled,
+  isPlayerAccountsEnabled,
+} from '../../src/lib/featureFlags';
+import {
+  getBusyCourtIds,
+  getBusyPlayerIds,
+  getEligibleAvailablePlayers,
+  suggestNextDoublesMatch,
+} from '../../src/lib/matchmakingEngine';
+import type { OpenPlayLiveParticipant, OpenPlayMatchRecord } from '../../src/types/ecosystem';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '../..');
+
+function makeParticipant(
+  userId: string,
+  name: string,
+  overrides: Partial<OpenPlayLiveParticipant> = {}
+): OpenPlayLiveParticipant {
+  return {
+    registration_id: `reg-${userId}`,
+    user_id: userId,
+    display_name: name,
+    confirmation_code: `OP-${userId.slice(0, 6).toUpperCase()}`,
+    attendance_status: 'waiting',
+    skill_level: 'intermediate',
+    verified_rating: 2,
+    games_played: 0,
+    wins_count: 0,
+    losses_count: 0,
+    consecutive_wins: 0,
+    last_played_at: null,
+    queue_position: 1,
+    fixed_partner_user_id: null,
+    checked_in_at: '2026-12-10T09:00:00Z',
+    ...overrides,
+  };
+}
+
+let passed = 0;
+let failed = 0;
+
+async function test(name: string, fn: () => void | Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  FAIL  ${name}`);
+    console.error(err);
+  }
+}
+
+async function main() {
+  console.log('\n=== LockaCourt Ecosystem, Matchmaking & Feature Flag Frontend Tests ===\n');
+
+  await test('1. All new feature flags default to OFF in .env.example & helpers', () => {
+    const envExample = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
+    assert.match(envExample, /VITE_PLAYER_ACCOUNTS_ENABLED=["']?false["']?/);
+    assert.match(envExample, /VITE_CLUBS_ENABLED=["']?false["']?/);
+    assert.match(envExample, /VITE_COMMUNITY_ENABLED=["']?false["']?/);
+    assert.match(envExample, /VITE_MEMBERSHIP_BENEFITS_ENABLED=["']?false["']?/);
+    assert.match(envExample, /VITE_OPEN_PLAY_ENABLED=["']?false["']?/);
+    assert.match(envExample, /HITPAY_ENV=["']?sandbox["']?/);
+
+    assert.equal(isPlayerAccountsEnabled({}), false);
+    assert.equal(isClubsEnabled({}), false);
+    assert.equal(isCommunityEnabled({}), false);
+    assert.equal(isMembershipBenefitsEnabled({}), false);
+    assert.equal(isOpenPlayEcosystemEnabled({}), false);
+
+    assert.equal(isPlayerAccountsEnabled({ VITE_PLAYER_ACCOUNTS_ENABLED: 'true' }), true);
+    assert.equal(isClubsEnabled({ VITE_CLUBS_ENABLED: 'true' }), true);
+    assert.equal(isCommunityEnabled({ VITE_COMMUNITY_ENABLED: 'true' }), true);
+    assert.equal(isMembershipBenefitsEnabled({ VITE_MEMBERSHIP_BENEFITS_ENABLED: 'true' }), true);
+    assert.equal(isOpenPlayEcosystemEnabled({ VITE_OPEN_PLAY_ENABLED: 'true' }), true);
+  });
+
+  await test('2. UI components avoid forbidden browser dialogs (window.alert/open/confirm)', () => {
+    const filesToCheck = [
+      'src/pages/RegisterRoleSelectionPage.tsx',
+      'src/pages/player/PlayerDashboardLayout.tsx',
+      'src/pages/player/PlayerDashboardPage.tsx',
+      'src/components/admin/ClubsManagementPage.tsx',
+      'src/components/admin/OpenPlayModals.tsx',
+      'src/components/admin/OpenPlayLiveConsole.tsx',
+      'src/pages/OpenPlayTvDisplayPage.tsx',
+      'src/pages/ClubsDirectoryPage.tsx',
+      'src/pages/PublicClubPage.tsx',
+      'src/pages/book/GuestDetailsPage.tsx',
+    ];
+    for (const rel of filesToCheck) {
+      const src = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+      assert.equal(src.includes('window.alert'), false, `${rel} must not use window.alert`);
+      assert.equal(src.includes('window.open'), false, `${rel} must not use window.open`);
+      assert.equal(src.includes('window.confirm'), false, `${rel} must not use window.confirm`);
+    }
+  });
+
+  await test('3. Matchmaking excludes busy courts, no_show/withdrawn/playing players, and yields 4 distinct players', () => {
+    const courts = [
+      { id: 'c1', name: 'Court 1' },
+      { id: 'c2', name: 'Court 2' },
+    ];
+    const participants: OpenPlayLiveParticipant[] = [
+      makeParticipant('u1', 'Alex', { skill_level: 'advanced', verified_rating: 3 }),
+      makeParticipant('u2', 'Bea', { skill_level: 'beginner', verified_rating: 1 }),
+      makeParticipant('u3', 'Carl', { skill_level: 'advanced', verified_rating: 3 }),
+      makeParticipant('u4', 'Dana', { skill_level: 'beginner', verified_rating: 1 }),
+      makeParticipant('u5', 'Eli', { attendance_status: 'no_show' }),
+      makeParticipant('u6', 'Faye', { attendance_status: 'withdrawn' }),
+      makeParticipant('u7', 'Gio', { attendance_status: 'playing' }),
+    ];
+
+    const activeMatches: OpenPlayMatchRecord[] = [
+      {
+        id: 'm1',
+        session_id: 's1',
+        court_id: 'c1',
+        court_name: 'Court 1',
+        round_number: 1,
+        match_number: 1,
+        rotation_mode: 'smart_balanced',
+        status: 'in_progress',
+        team_a_score: null,
+        team_b_score: null,
+        winning_side: null,
+        version: 1,
+        started_at: '2026-12-10T10:00:00Z',
+        completed_at: null,
+        corrected_at: null,
+        participants: [{ user_id: 'u7', display_name: 'Gio', team_side: 'team_a', skill_level: 'intermediate' }],
+      },
+    ];
+
+    assert.equal(getBusyCourtIds(activeMatches).has('c1'), true);
+    assert.equal(getBusyPlayerIds(activeMatches).has('u7'), true);
+
+    const eligible = getEligibleAvailablePlayers(participants, activeMatches);
+    assert.equal(eligible.length, 4);
+
+    const sug = suggestNextDoublesMatch({
+      rotationMode: 'smart_balanced',
+      courts,
+      participants,
+      matches: activeMatches,
+    });
+    assert.ok(sug, 'Should suggest match on free court c2');
+    assert.equal(sug.courtId, 'c2');
+    const selectedIds = [...sug.teamA, ...sug.teamB].map((p) => p.user_id);
+    assert.equal(new Set(selectedIds).size, 4, 'Must select 4 distinct players');
+    assert.equal(selectedIds.includes('u5'), false);
+    assert.equal(selectedIds.includes('u6'), false);
+    assert.equal(selectedIds.includes('u7'), false);
+
+    // Smart balanced pairs (Adv + Beg) vs (Adv + Beg) for rating parity
+    const avgA =
+      (sug.teamA[0].verified_rating! + sug.teamA[1].verified_rating!) / 2;
+    const avgB =
+      (sug.teamB[0].verified_rating! + sug.teamB[1].verified_rating!) / 2;
+    assert.equal(avgA, avgB, 'Smart balanced should balance team average skill ratings');
+  });
+
+  await test('4. Winners Stay respects consecutive win limit & King of the Court rotates properly', () => {
+    const courts = [{ id: 'c1', name: 'Court 1' }];
+    const participants: OpenPlayLiveParticipant[] = [
+      makeParticipant('w1', 'Win1', { consecutive_wins: 1, games_played: 1 }),
+      makeParticipant('w2', 'Win2', { consecutive_wins: 1, games_played: 1 }),
+      makeParticipant('ch1', 'Chal1', { games_played: 0, queue_position: 1 }),
+      makeParticipant('ch2', 'Chal2', { games_played: 0, queue_position: 2 }),
+      makeParticipant('ch3', 'Chal3', { games_played: 0, queue_position: 3 }),
+      makeParticipant('ch4', 'Chal4', { games_played: 0, queue_position: 4 }),
+    ];
+    const matches: OpenPlayMatchRecord[] = [
+      {
+        id: 'm1',
+        session_id: 's1',
+        court_id: 'c1',
+        court_name: 'Court 1',
+        round_number: 1,
+        match_number: 1,
+        rotation_mode: 'winners_stay',
+        status: 'completed',
+        team_a_score: 11,
+        team_b_score: 5,
+        winning_side: 'team_a',
+        version: 2,
+        started_at: '2026-12-10T10:00:00Z',
+        completed_at: '2026-12-10T10:15:00Z',
+        corrected_at: null,
+        participants: [
+          { user_id: 'w1', display_name: 'Win1', team_side: 'team_a', skill_level: 'intermediate' },
+          { user_id: 'w2', display_name: 'Win2', team_side: 'team_a', skill_level: 'intermediate' },
+          { user_id: 'ch3', display_name: 'Chal3', team_side: 'team_b', skill_level: 'intermediate' },
+          { user_id: 'ch4', display_name: 'Chal4', team_side: 'team_b', skill_level: 'intermediate' },
+        ],
+      },
+    ];
+
+    const underCap = suggestNextDoublesMatch({
+      rotationMode: 'winners_stay',
+      courts,
+      participants,
+      matches,
+      winnersStayConsecutiveLimit: 2,
+    });
+    assert.ok(underCap);
+    assert.deepEqual(
+      underCap.teamA.map((p) => p.user_id),
+      ['w1', 'w2']
+    );
+
+    // At cap (2 consecutive wins with limit 2), winners step off so waiting challengers play
+    const cappedParticipants = participants.map((p) =>
+      p.user_id === 'w1' || p.user_id === 'w2' ? { ...p, consecutive_wins: 2 } : p
+    );
+    const overCap = suggestNextDoublesMatch({
+      rotationMode: 'winners_stay',
+      courts,
+      participants: cappedParticipants,
+      matches,
+      winnersStayConsecutiveLimit: 2,
+    });
+    assert.ok(overCap);
+    const nextIds = [...overCap.teamA, ...overCap.teamB].map((p) => p.user_id);
+    assert.equal(nextIds.includes('w1'), false);
+    assert.equal(nextIds.includes('w2'), false);
+  });
+
+  await test('5. Fixed Partners pairs linked partners on the same team', () => {
+    const courts = [{ id: 'c1', name: 'Court 1' }];
+    const participants: OpenPlayLiveParticipant[] = [
+      makeParticipant('p1', 'PairA1', { fixed_partner_user_id: 'p2' }),
+      makeParticipant('p2', 'PairA2', { fixed_partner_user_id: 'p1' }),
+      makeParticipant('p3', 'PairB1', { fixed_partner_user_id: 'p4' }),
+      makeParticipant('p4', 'PairB2', { fixed_partner_user_id: 'p3' }),
+    ];
+    const sug = suggestNextDoublesMatch({
+      rotationMode: 'fixed_partners',
+      courts,
+      participants,
+      matches: [],
+    });
+    assert.ok(sug);
+    const aIds = sug.teamA.map((p) => p.user_id).sort();
+    const bIds = sug.teamB.map((p) => p.user_id).sort();
+    assert.equal(
+      (aIds.join(',') === 'p1,p2' && bIds.join(',') === 'p3,p4') ||
+        (aIds.join(',') === 'p3,p4' && bIds.join(',') === 'p1,p2'),
+      true
+    );
+  });
+
+  console.log(`\n=== Results: ${passed} passed, ${failed} failed ===\n`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -23,6 +23,11 @@ import { VenueQrScannerPage } from './admin/VenueQrScannerPage';
 import { EquipmentCatalogPage } from './admin/EquipmentCatalogPage';
 import { OpenPlayStaffPage } from './admin/OpenPlayStaffPage';
 import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
+import { isClubsEnabled } from '../lib/featureFlags';
+
+const ClubsManagementPage = React.lazy(() =>
+  import('./admin/ClubsManagementPage').then((m) => ({ default: m.ClubsManagementPage }))
+);
 import {
   CustomersPageView,
   HelpSupportPageView,
@@ -451,6 +456,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
       {section === 'open-play' && isOpenPlayBuildFlagEnabled() && (
         <OpenPlayStaffPage settings={settings} />
+      )}
+
+      {section === 'clubs' && isClubsEnabled() && (
+        <React.Suspense
+          fallback={
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-xs text-slate-500">
+              Loading Clubs workspace...
+            </div>
+          }
+        >
+          <ClubsManagementPage />
+        </React.Suspense>
       )}
 
       {section === 'notifications' && (

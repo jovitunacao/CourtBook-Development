@@ -4,13 +4,17 @@
 // Route: /book/details
 // ==============================================================================
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { UserCheck, AlertCircle, ArrowLeft } from 'lucide-react';
+import { UserCheck, AlertCircle, ArrowLeft, Gift } from 'lucide-react';
 import { BookingPageLayout } from '../../components/booking/BookingPageLayout';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
+import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
 import { GuestEquipmentSelector, rentalLinePrice, type GuestRental } from '../../components/booking/GuestEquipmentSelector';
 import { GuestCheckoutForm } from '../../components/booking/GuestCheckoutForm';
+import { isMembershipBenefitsEnabled } from '../../lib/featureFlags';
+import { previewBookingMembershipBenefit } from '../../lib/clubsService';
+import type { BookingBenefitPreviewResult } from '../../types/ecosystem';
 
 export const GuestDetailsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -29,11 +33,38 @@ export const GuestDetailsPage: React.FC = () => {
     setGuestDetails,
   } = useCustomerBooking();
 
+  const { user, isDemoSession } = useSupabaseAuth();
   const [catalog, setCatalog] = React.useState<GuestRental[]>([]);
   const [isCatalogLoading, setIsCatalogLoading] = React.useState<boolean>(false);
+  const [benefitPreview, setBenefitPreview] = useState<BookingBenefitPreviewResult | null>(null);
+
   const showRentals =
     String(import.meta.env.VITE_GUEST_RENTALS_ENABLED ?? '').trim().toLowerCase() === 'true' &&
     inventorySource === 'live';
+
+  const benefitsPreviewEnabled =
+    isMembershipBenefitsEnabled() && Boolean(user && !isDemoSession) && inventorySource === 'live';
+
+  const hourlyCourtRate = activeCourt?.hourly_rate ?? 0;
+  const baseCourtAmount = Math.round(hourlyCourtRate * (durationMinutes / 60) * 100) / 100;
+
+  useEffect(() => {
+    if (!benefitsPreviewEnabled || !activeFacility?.id || !activeCourt?.id || baseCourtAmount <= 0) {
+      setBenefitPreview(null);
+      return;
+    }
+    let active = true;
+    void previewBookingMembershipBenefit(
+      activeFacility.id,
+      activeCourt.id,
+      baseCourtAmount
+    ).then((res) => {
+      if (active) setBenefitPreview(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [benefitsPreviewEnabled, activeFacility?.id, activeCourt?.id, baseCourtAmount]);
 
   // If missing previous required scheduling state, redirect back to schedule
   if (!activeFacility || !activeCourt || !selectedStartTimeIso) {
@@ -85,7 +116,35 @@ export const GuestDetailsPage: React.FC = () => {
       subtitle="Pure guest checkout with zero mandatory password or account registration"
       backUrl="/book/schedule"
     >
-      <div className="bg-white rounded-3xl border border-slate-200/90 p-5 sm:p-8 shadow-xs">
+      <div className="bg-white rounded-3xl border border-slate-200/90 p-5 sm:p-8 shadow-xs space-y-6">
+        {benefitPreview?.eligible && (
+          <div
+            data-testid="membership-benefit-preview-card"
+            className="rounded-2xl border border-blue-200 bg-blue-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <Gift className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-extrabold text-[#051332]">
+                  Club Member Benefit Preview · {benefitPreview.club_name}
+                  {benefitPreview.tier_name ? ` (${benefitPreview.tier_name})` : ''}
+                </p>
+                <p className="text-slate-600">
+                  Best eligible single benefit: <strong>{benefitPreview.benefit_title}</strong> (−₱
+                  {Number(benefitPreview.discount_amount).toFixed(2)} non-stackable preview). Standard venue checkout total remains active until live benefit settlement is enabled.
+                </p>
+              </div>
+            </div>
+            <div className="text-right shrink-0 tabular-nums">
+              <p className="text-[11px] text-slate-500 line-through">
+                ₱{Number(benefitPreview.base_amount).toFixed(2)}
+              </p>
+              <p className="text-sm font-black text-[#155DFB]">
+                Preview ₱{Number(benefitPreview.preview_final_amount).toFixed(2)}
+              </p>
+            </div>
+          </div>
+        )}
         <GuestCheckoutForm
           rentalSubtotal={showRentals ? catalog.reduce((sum, item) =>
             sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0}

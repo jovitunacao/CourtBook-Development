@@ -15,12 +15,19 @@ import {
   Package,
   Loader2,
   RotateCcw,
+  Award,
+  Trophy,
 } from 'lucide-react';
 import {
   verifyVenueCheckinPass,
   confirmVenueCheckin,
   type VerifyVenueCheckinResult,
 } from '../../lib/supabaseClient';
+import { checkinOpenPlayParticipant } from '../../lib/openPlayLiveService';
+import {
+  verifyEcosystemQrPass,
+  type EcosystemQrVerificationResult,
+} from '../../lib/clubsService';
 
 interface VenueQrScannerPageProps {
   facilityId: string;
@@ -78,6 +85,14 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
 
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyVenueCheckinResult | null>(null);
+  const [ecosystemResult, setEcosystemResult] = useState<EcosystemQrVerificationResult | null>(null);
+  const [openPlayResult, setOpenPlayResult] = useState<{
+    success: boolean;
+    codeLabel: string;
+    attendance_status?: string;
+    checked_in_at?: string;
+    error?: string;
+  } | null>(null);
 
   useEffect(() => {
     const dialog = scanSummaryRef.current;
@@ -121,9 +136,71 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
       setVerifying(true);
       setCheckinMessage(null);
       setVerifyResult(null);
+      setEcosystemResult(null);
+      setOpenPlayResult(null);
       setActiveCredential(credential);
 
       try {
+        const raw = (credential.qr_token || credential.reference_code || '').trim();
+
+        // 1. Unified Player Identity (LCPID_) or Club Membership (LCMEM_) verification
+        if (raw.startsWith('LCPID_') || raw.startsWith('LCMEM_')) {
+          const ecoRes = await verifyEcosystemQrPass(facilityId, raw);
+          setEcosystemResult(ecoRes);
+          setRecentScans((prev) => [
+            {
+              id: `${Date.now()}-eco`,
+              referenceCode: ecoRes.membership_code || (raw.startsWith('LCPID_') ? 'Player ID' : 'Club Pass'),
+              customerName: ecoRes.display_name || ecoRes.member_name || 'Member',
+              outcome: ecoRes.valid ? 'verified' : 'rejected',
+              label: ecoRes.valid
+                ? ecoRes.qr_type === 'club_membership'
+                  ? `Club: ${ecoRes.club_name}`
+                  : 'Verified Player ID'
+                : ecoRes.error || 'Invalid Pass',
+              timestamp: new Date().toLocaleTimeString('en-PH', {
+                hour: 'numeric',
+                minute: '2-digit',
+              }),
+            },
+            ...prev.slice(0, 9),
+          ]);
+          return;
+        }
+
+        // 2. Open Play Attendance Check-In (LCOP_ or OP-XXXXXX)
+        if (raw.startsWith('LCOP_') || raw.startsWith('OP-')) {
+          const isToken = raw.startsWith('LCOP_');
+          const opRes = await checkinOpenPlayParticipant({
+            facilityId,
+            qrToken: isToken ? raw : null,
+            confirmationCode: !isToken ? raw : null,
+          });
+          setOpenPlayResult({
+            success: opRes.success,
+            codeLabel: isToken ? 'Open Play QR Pass' : raw,
+            attendance_status: opRes.attendance_status,
+            checked_in_at: opRes.checked_in_at,
+            error: opRes.error,
+          });
+          setRecentScans((prev) => [
+            {
+              id: `${Date.now()}-op`,
+              referenceCode: isToken ? 'LCOP QR' : raw,
+              customerName: 'Open Play Player',
+              outcome: opRes.success ? 'checked_in' : 'rejected',
+              label: opRes.success ? 'Open Play Waiting' : opRes.error || 'Not found',
+              timestamp: new Date().toLocaleTimeString('en-PH', {
+                hour: 'numeric',
+                minute: '2-digit',
+              }),
+            },
+            ...prev.slice(0, 9),
+          ]);
+          return;
+        }
+
+        // 3. Private Court Reservation Check-In (LCQ1_ or CB-XXXXX)
         const res = await verifyVenueCheckinPass({
           facility_id: facilityId,
           qr_token: credential.qr_token,
@@ -179,7 +256,12 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
       // Pause camera once a code is captured so staff can inspect & confirm
       stopCamera();
 
-      if (trimmed.startsWith('LCQ1_')) {
+      if (
+        trimmed.startsWith('LCQ1_') ||
+        trimmed.startsWith('LCOP_') ||
+        trimmed.startsWith('LCPID_') ||
+        trimmed.startsWith('LCMEM_')
+      ) {
         void runVerification({ qr_token: trimmed });
       } else {
         void runVerification({ reference_code: trimmed.toUpperCase() });
@@ -309,7 +391,12 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
     e.preventDefault();
     const cleaned = manualRef.trim();
     if (!cleaned) return;
-    if (cleaned.startsWith('LCQ1_')) {
+    if (
+      cleaned.startsWith('LCQ1_') ||
+      cleaned.startsWith('LCOP_') ||
+      cleaned.startsWith('LCPID_') ||
+      cleaned.startsWith('LCMEM_')
+    ) {
       void runVerification({ qr_token: cleaned });
     } else {
       void runVerification({ reference_code: cleaned.toUpperCase() });
@@ -393,6 +480,8 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
 
   const handleResetScan = () => {
     setVerifyResult(null);
+    setEcosystemResult(null);
+    setOpenPlayResult(null);
     setActiveCredential(null);
     setCheckinMessage(null);
     setManualRef('');
@@ -436,7 +525,7 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
             Scan a customer&apos;s digital pass or enter a booking reference to verify payment and confirm check-in at {facilityName}.
           </p>
         </div>
-        {verifyResult && (
+        {(verifyResult || ecosystemResult || openPlayResult) && (
           <button
             type="button"
             onClick={handleResetScan}
@@ -573,13 +662,104 @@ export const VenueQrScannerPage: React.FC<VenueQrScannerPageProps> = ({
             </div>
           )}
 
-          {!verifying && !verifyResult && (
+          {!verifying && !verifyResult && !ecosystemResult && !openPlayResult && (
             <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-2">
               <ShieldCheck className="w-9 h-9 text-slate-300 mx-auto" />
               <p className="text-sm font-bold text-slate-700">Ready for next guest</p>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                Scan a QR pass or enter a booking reference on the left. Booking details will appear here for staff confirmation before check-in is recorded.
+                Scan a Booking QR (`LCQ1_`), Open Play Pass (`LCOP_` / `OP-`), Club Membership (`LCMEM_`), or Player ID (`LCPID_`).
               </p>
+            </div>
+          )}
+
+          {!verifying && ecosystemResult && (
+            <div
+              className={`bg-white rounded-2xl border p-6 shadow-xs space-y-4 ${
+                ecosystemResult.valid ? 'border-emerald-200' : 'border-red-200'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    ecosystemResult.valid
+                      ? 'bg-emerald-50 text-emerald-600'
+                      : 'bg-red-50 text-red-600'
+                  }`}
+                >
+                  {ecosystemResult.valid ? (
+                    <Award className="w-5 h-5" />
+                  ) : (
+                    <XCircle className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="space-y-1 text-xs">
+                  <h3 className="text-base font-extrabold text-[#051332]">
+                    {ecosystemResult.valid
+                      ? ecosystemResult.qr_type === 'club_membership'
+                        ? 'Verified Club Membership'
+                        : 'Verified LockACourt Player ID'
+                      : 'Pass Verification Failed'}
+                  </h3>
+                  {ecosystemResult.valid ? (
+                    <div className="space-y-1 text-slate-700">
+                      <p className="font-bold text-sm text-[#051332]">
+                        {ecosystemResult.display_name || ecosystemResult.member_name}
+                        {ecosystemResult.username ? ` (@${ecosystemResult.username})` : ''}
+                      </p>
+                      {ecosystemResult.club_name && (
+                        <p>
+                          Club: <strong>{ecosystemResult.club_name}</strong>
+                          {ecosystemResult.tier_name ? ` · ${ecosystemResult.tier_name}` : ''}
+                        </p>
+                      )}
+                      {ecosystemResult.membership_code && (
+                        <p className="font-mono text-[11px] text-slate-500">
+                          {ecosystemResult.membership_code} · Status: {ecosystemResult.status}
+                        </p>
+                      )}
+                      {ecosystemResult.city && <p>City: {ecosystemResult.city}</p>}
+                    </div>
+                  ) : (
+                    <p className="text-red-700">{ecosystemResult.error}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!verifying && openPlayResult && (
+            <div
+              className={`bg-white rounded-2xl border p-6 shadow-xs space-y-3 ${
+                openPlayResult.success ? 'border-emerald-200' : 'border-red-200'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    openPlayResult.success
+                      ? 'bg-emerald-50 text-emerald-600'
+                      : 'bg-red-50 text-red-600'
+                  }`}
+                >
+                  {openPlayResult.success ? (
+                    <Trophy className="w-5 h-5" />
+                  ) : (
+                    <XCircle className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="space-y-1 text-xs">
+                  <h3 className="text-base font-extrabold text-[#051332]">
+                    {openPlayResult.success
+                      ? 'Open Play Check-In Recorded'
+                      : 'Open Play Check-In Rejected'}
+                  </h3>
+                  <p className="text-slate-600">
+                    {openPlayResult.success
+                      ? `${openPlayResult.codeLabel} checked in and added to active rotation queue (${openPlayResult.attendance_status}).`
+                      : openPlayResult.error || 'Open Play pass could not be verified.'}
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 

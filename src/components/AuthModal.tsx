@@ -25,6 +25,7 @@ interface AuthModalProps {
   onClose: () => void;
   defaultEmail?: string;
   initialMode?: AuthModalMode;
+  accountType?: 'partner' | 'player';
   onAuthSuccess?: () => void;
 }
 
@@ -33,6 +34,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   defaultEmail = '',
   initialMode = 'signin',
+  accountType = 'partner',
   onAuthSuccess,
 }) => {
   const {
@@ -145,11 +147,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
-      setLocalError('Please enter your business email address.');
+      setLocalError(
+        accountType === 'player'
+          ? 'Please enter your email address.'
+          : 'Please enter your business email address.'
+      );
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setLocalError('Please enter a valid business email address.');
+      setLocalError(
+        accountType === 'player'
+          ? 'Please enter a valid email address.'
+          : 'Please enter a valid business email address.'
+      );
       return;
     }
     if (!password) {
@@ -164,7 +174,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setLocalError('Passwords do not match. Please re-enter your password.');
       return;
     }
-    if (!commissionAccepted) {
+    if (accountType === 'partner' && !commissionAccepted) {
       setLocalError(
         "Please acknowledge LockACourt's 5% platform commission before creating your business account."
       );
@@ -172,10 +182,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setIsSubmitting(true);
-    const result = await signUp(cleanEmail, password, {
-      commissionAcceptedAt: new Date().toISOString(),
-      commissionAgreementVersion: COMMISSION_AGREEMENT_VERSION,
-    });
+    const result = await signUp(
+      cleanEmail,
+      password,
+      accountType === 'partner'
+        ? {
+            commissionAcceptedAt: new Date().toISOString(),
+            commissionAgreementVersion: COMMISSION_AGREEMENT_VERSION,
+          }
+        : undefined,
+      accountType
+    );
     setIsSubmitting(false);
 
     if (!result.success) {
@@ -187,7 +204,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (result.needsEmailVerification) {
       setVerificationNotice(
-        `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt partner account and start setting up your facility.`
+        accountType === 'player'
+          ? `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt player account.`
+          : `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt partner account and start setting up your facility.`
       );
       setPassword('');
       setConfirmPassword('');
@@ -196,7 +215,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     if (result.sessionCreated) {
-      setSuccessMsg('Your LockACourt business account is ready! Opening facility setup...');
+      setSuccessMsg(
+        accountType === 'player'
+          ? 'Your LockACourt player account is ready! Opening your Player Portal...'
+          : 'Your LockACourt business account is ready! Opening facility setup...'
+      );
       setTimeout(() => {
         onClose();
         onAuthSuccess?.();
@@ -284,7 +307,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     isEmailValid &&
     password.length >= 8 &&
     confirmPassword === password &&
-    commissionAccepted;
+    (accountType === 'player' || commissionAccepted);
 
   const isSubmitDisabled =
     busy ||
@@ -293,17 +316,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const modalTitle =
     authMode === 'register'
-      ? 'Become a LockACourt Partner'
+      ? accountType === 'player'
+        ? 'Create Your Player Account'
+        : 'Become a LockACourt Partner'
       : authMode === 'forgot'
       ? 'Reset Your Password'
       : 'Welcome Back';
 
   const modalSubtitle =
     authMode === 'register'
-      ? 'Start growing your sports facility today.'
+      ? accountType === 'player'
+        ? 'Track bookings, join clubs, and unlock Smart Open Play.'
+        : 'Start growing your sports facility today.'
       : authMode === 'forgot'
       ? "Enter your email address and we'll send reset instructions."
-      : 'Sign in to manage your sports facility.';
+      : 'Sign in to manage your sports facility or player account.';
 
   return (
     <div
@@ -452,7 +479,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 htmlFor="auth-email-input"
                 className="block text-xs font-bold text-slate-700 mb-1.5"
               >
-                {authMode === 'register' ? 'Business Email Address' : 'Email Address'}{' '}
+                {authMode === 'register'
+                  ? accountType === 'player'
+                    ? 'Email Address'
+                    : 'Business Email Address'
+                  : 'Email Address'}{' '}
                 <span className="text-red-500">*</span>
               </label>
               <div className="relative">
@@ -463,7 +494,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   required
                   autoComplete="email"
                   placeholder={
-                    authMode === 'register' || authMode === 'forgot'
+                    accountType === 'player'
+                      ? 'player@lockacourt.com'
+                      : authMode === 'register' || authMode === 'forgot'
                       ? 'owner@sportsclub.com'
                       : 'staff@lockacourt.com'
                   }
@@ -580,8 +613,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
-            {/* Partner Commission Disclosure & Mandatory Acknowledgment (Register Mode Only) */}
-            {authMode === 'register' && (
+            {/* Partner Commission Disclosure & Mandatory Acknowledgment (Partner Register Mode Only) */}
+            {authMode === 'register' && accountType === 'partner' && (
               <div
                 data-testid="partner-commission-disclosure"
                 className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-4 space-y-3"
@@ -677,7 +710,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               ) : (
                 <span>
                   {authMode === 'register'
-                    ? 'Create My Business Account'
+                    ? accountType === 'player'
+                      ? 'Create My Player Account'
+                      : 'Create My Business Account'
                     : authMode === 'forgot'
                     ? 'Send Reset Instructions'
                     : 'Sign In'}
@@ -687,7 +722,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </form>
 
           {/* Supporting Partner Copy */}
-          {authMode === 'register' && (
+          {authMode === 'register' && accountType === 'partner' && (
             <div className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200/80 text-xs text-slate-600 leading-relaxed flex items-start gap-2.5">
               <Building2 className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
               <p>
