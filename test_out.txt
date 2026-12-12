@@ -1,0 +1,30 @@
+
+=== LockaCourt Migration 015 Database Validation Gate (25 Mandatory Tests) ===
+
+  PASS  01. Preflight 015 readonly checks succeed prior to migration 015
+  PASS  02. Postflight 015 verify queries all return ok=true
+  PASS  03. Profile completeness gate rejects missing profile and generic "Player Account" name
+  PASS  04. Consent enforcement rejects unchecked consent and old 3-arg call signature
+  PASS  05. Application message exceeding 500 chars is rejected cleanly
+  PASS  06. Submitting consented application records immutable consent and generates scoped notifications
+  PASS  07. Dedupe index prevents duplicate notifications for same recipient and event
+  PASS  08. Marking notification read zeroes unread bell counter while pending club counter stays accurate
+  PASS  09. Consent ledger rows in club_membership_consents are strictly append-only and immutable
+  PASS  10. Admin snapshot exposes real applicant names and marks legacy requests without fabricating consent
+  PASS  11. Application review detail separates self-reported vs verified rating and leaks ZERO PII
+  PASS  12. Unauthorized roles (event_organizer, player, cross-org owner) cannot inspect applications
+  PASS  13. Player cannot submit duplicate pending application to the same club
+  PASS  14. Scoped membership officer approves application -> creates active membership & notifies player
+  PASS  15. Admin can decline application with reason -> player notified with reason and status saved
+  PASS  16. Player withdraws pending request -> player notified & reviewer cannot subsequently approve it
+  PASS  17. Open join policy with consent immediately activates membership and records consent
+  PASS  18. Public discovery exposes public active clubs and preserves private/invite-only privacy
+  PASS  19. Authenticated clients cannot write notifications/consents directly or read other users notifications
+  PASS  20. mark_all_notifications_read strictly clears unread alerts for targeted audience
+  PASS  21. player_profiles direct table RLS remains private between unrelated players
+  PASS  22. Migration 014 permanent slugs, unpublish/publish, archive/restore & benefit preview remain intact
+  PASS  23. Admin notifications view never leaks player audience alerts and vice versa
+  PASS  24. Anonymous role is blocked from executing all 015 notifications & membership RPCs
+  PASS  25. Private booking settlement, 5% commission, and financial reconciliation remain untouched after 015
+
+Validation Summary: 25 passed, 0 failed.

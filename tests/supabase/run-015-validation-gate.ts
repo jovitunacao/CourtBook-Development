@@ -986,7 +986,7 @@ async function main() {
             `SELECT public.submit_club_membership_request($1::uuid, NULL, NULL, TRUE, '2026-12-v1', '["display_name"]'::jsonb)`,
             [approvalClubId]
           ),
-        /not found or inactive/i
+        /archived|not found|inactive/i
       );
     });
 

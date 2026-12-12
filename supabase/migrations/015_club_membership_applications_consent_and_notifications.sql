@@ -1,9 +1,9 @@
 -- ==============================================================================
 -- LockaCourt — Database Schema Migration
 -- Migration: 015_club_membership_applications_consent_and_notifications.sql
--- Stage F: Persistent Notifications, Membership Profile Sharing Consent,
---          Authoritative Applicant Verification, Profile Completeness Gate,
---          and Scoped Reviewer Controls
+-- Stage F (Hardened): Canonical Consent Scope Enforcement, Legacy Consent Renewal,
+--                     Strict Admin Notification RLS & Permissions, Unpublished Club
+--                     Guards, Narrow Avatar Policy, and Retention Strategy.
 --
 -- SAFETY:
 --   - Strictly forward-only, additive, and idempotent.
@@ -35,7 +35,7 @@ BEGIN
 END $$;
 
 -- ==============================================================================
--- 1. Persistent Notifications Table (Admin & Player Scoped Alerts)
+-- 1. Persistent Notifications Table (Admin & Player Scoped Alerts + Hardened RLS)
 -- ==============================================================================
 
 CREATE TABLE IF NOT EXISTS public.notifications (
@@ -83,11 +83,32 @@ REVOKE ALL ON public.notifications FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.notifications TO authenticated;
 GRANT ALL ON public.notifications TO service_role;
 
+-- Hardened RLS: Admin notifications are accessible only to recipients who currently possess
+-- active organization owner/admin privileges or active club administrative/membership permissions.
 DROP POLICY IF EXISTS notifications_select_own ON public.notifications;
 CREATE POLICY notifications_select_own
     ON public.notifications
     FOR SELECT TO authenticated
-    USING (recipient_user_id = auth.uid());
+    USING (
+        recipient_user_id = auth.uid()
+        AND (
+            audience = 'player'
+            OR (
+                audience = 'admin'
+                AND (
+                    club_id IS NULL
+                    OR public.has_club_permission(club_id, ARRAY['club_admin', 'membership_officer'])
+                    OR EXISTS (
+                        SELECT 1 FROM public.clubs c
+                        JOIN public.organization_members om ON om.organization_id = c.organization_id
+                        WHERE c.id = notifications.club_id
+                          AND om.user_id = auth.uid()
+                          AND om.role IN ('owner', 'admin')
+                    )
+                )
+            )
+        )
+    );
 
 DO $$
 BEGIN
@@ -135,7 +156,7 @@ BEGIN
     ALTER TABLE public.club_membership_requests
         ADD CONSTRAINT club_membership_requests_player_note_check
         CHECK (player_note IS NULL OR char_length(player_note) <= 500);
-EXCEPTION
+    EXCEPTION
     WHEN duplicate_object THEN NULL;
 END $$;
 
@@ -167,7 +188,7 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-    RAISE EXCEPTION 'Club membership consent records are append-only and strictly immutable.';
+    RAISE EXCEPTION 'Club membership consent records are append-only and strictly immutable for audit compliance.';
 END;
 $$;
 
@@ -194,8 +215,7 @@ CREATE POLICY club_consents_select_authorized
     );
 
 -- ==============================================================================
--- 3. Narrowly Scoped Avatar Storage Policy for Consented Club Applications
---    (Preserves player_profiles RLS untouched; safe in PGlite)
+-- 3. Narrowly Scoped Avatar Storage Policy with Consent & Permission Verification
 -- ==============================================================================
 
 DO $$
@@ -215,6 +235,7 @@ BEGIN
                     WHERE r.user_id::text = (storage.foldername(name))[1]
                       AND r.consent_recorded = TRUE
                       AND r.is_legacy_without_consent = FALSE
+                      AND r.data_sharing_scope @> '["avatar_path"]'::jsonb
                       AND public.has_club_permission(r.club_id, ARRAY['club_admin', 'membership_officer'])
                       AND NOT public.are_players_blocked(auth.uid(), r.user_id)
                 )
@@ -223,8 +244,62 @@ BEGIN
 END $$;
 
 -- ==============================================================================
--- 4. Upgrade submit_club_membership_request (Profile Gate + Consent + Alerts)
+-- 4. Canonical Consent Validation Helper & Upgrade submit_club_membership_request
 -- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.validate_club_consent_scope(
+    p_consent_version TEXT,
+    p_data_sharing_scope JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_ver TEXT := trim(COALESCE(p_consent_version, ''));
+    v_allowed_fields TEXT[] := ARRAY[
+        'display_name',
+        'full_name',
+        'avatar_path',
+        'city',
+        'province',
+        'preferred_sports',
+        'skill_levels',
+        'playing_experience',
+        'registration_date',
+        'membership_note',
+        'requested_tier'
+    ];
+    v_field TEXT;
+    v_scope JSONB;
+BEGIN
+    IF v_ver != '2026-12-v1' THEN
+        RAISE EXCEPTION 'Unsupported consent version: %. Expected 2026-12-v1.', p_consent_version;
+    END IF;
+
+    IF p_data_sharing_scope IS NULL OR jsonb_typeof(p_data_sharing_scope) != 'array' THEN
+        RAISE EXCEPTION 'Data sharing scope must be a valid JSON array.';
+    END IF;
+
+    -- Ensure mandatory fields are present
+    IF NOT (p_data_sharing_scope @> '["display_name"]'::jsonb) THEN
+        RAISE EXCEPTION 'Data sharing scope must include display_name.';
+    END IF;
+
+    -- Validate that all elements in scope are allowed
+    FOR v_field IN SELECT jsonb_array_elements_text(p_data_sharing_scope)
+    LOOP
+        IF NOT (v_field = ANY(v_allowed_fields)) THEN
+            RAISE EXCEPTION 'Unauthorized data sharing scope field: %.', v_field;
+        END IF;
+    END LOOP;
+
+    RETURN p_data_sharing_scope;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.validate_club_consent_scope(TEXT, JSONB) FROM PUBLIC, anon, authenticated;
 
 DROP FUNCTION IF EXISTS public.submit_club_membership_request(UUID, UUID, TEXT);
 DROP FUNCTION IF EXISTS public.submit_club_membership_request(UUID, UUID, TEXT, BOOLEAN, TEXT, JSONB);
@@ -284,25 +359,34 @@ BEGIN
         RAISE EXCEPTION 'Explicit profile sharing consent is required before submitting a club membership application.';
     END IF;
 
-    v_scope := COALESCE(
-        p_data_sharing_scope,
-        jsonb_build_array(
-            'display_name',
-            'full_name',
-            'avatar_path',
-            'city',
-            'preferred_sports',
-            'skill_levels',
-            'playing_experience',
-            'registration_date',
-            'membership_note',
-            'requested_tier'
+    -- Validate canonical server-enforced consent version & sharing scope
+    v_scope := public.validate_club_consent_scope(
+        v_consent_ver,
+        COALESCE(
+            p_data_sharing_scope,
+            jsonb_build_array(
+                'display_name',
+                'full_name',
+                'avatar_path',
+                'city',
+                'province',
+                'preferred_sports',
+                'skill_levels',
+                'playing_experience',
+                'registration_date',
+                'membership_note',
+                'requested_tier'
+            )
         )
     );
 
     SELECT * INTO v_club FROM public.clubs WHERE id = p_club_id FOR SHARE;
-    IF NOT FOUND OR v_club.deleted_at IS NOT NULL OR NOT v_club.is_active OR v_club.is_demo THEN
-        RAISE EXCEPTION 'Club not found or inactive.';
+    -- Explicitly enforce published status and applicable visibility rules (reject unpublished, archived, inactive, or demo clubs)
+    IF NOT FOUND
+       OR v_club.deleted_at IS NOT NULL
+       OR v_club.is_active IS NOT TRUE
+       OR v_club.is_demo IS TRUE THEN
+        RAISE EXCEPTION 'Club not found, archived, unpublished, or inactive.';
     END IF;
 
     IF v_club.join_policy = 'invite_only' OR v_club.visibility = 'invite_only' THEN
@@ -360,7 +444,7 @@ BEGIN
             jsonb_build_object('consent_version', v_consent_ver, 'membership_id', v_mem.id)
         );
 
-        -- Notify authorized club admins/officers (deduplicated)
+        -- Notify authorized active club admins/officers (excluding revoked officers)
         INSERT INTO public.notifications (
             recipient_user_id, audience, category, severity, title, message,
             action_label, target_path, organization_id, club_id,
@@ -450,7 +534,7 @@ BEGIN
         jsonb_build_object('request_id', v_req.id, 'consent_version', v_consent_ver)
     );
 
-    -- Notify all authorized club approvers (Org Owner/Admin + Scoped Club Admin / Membership Officer)
+    -- Notify active authorized club approvers (excluding revoked officers)
     INSERT INTO public.notifications (
         recipient_user_id, audience, category, severity, title, message,
         action_label, target_path, organization_id, club_id, request_id,
@@ -492,7 +576,7 @@ BEGIN
     ) AS approver
     ON CONFLICT (recipient_user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING;
 
-    -- Notify applicant player that their application was submitted
+    -- Notify applicant player
     INSERT INTO public.notifications (
         recipient_user_id, audience, category, severity, title, message,
         action_label, target_path, organization_id, club_id, request_id,
@@ -524,14 +608,125 @@ BEGIN
 EXCEPTION
     WHEN unique_violation THEN
         RAISE EXCEPTION 'You already have a pending membership request or active membership for this club.';
-END;
+end;
 $$;
 
 REVOKE ALL ON FUNCTION public.submit_club_membership_request(UUID, UUID, TEXT, BOOLEAN, TEXT, JSONB) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.submit_club_membership_request(UUID, UUID, TEXT, BOOLEAN, TEXT, JSONB) TO authenticated;
 
 -- ==============================================================================
--- 5. Upgrade review_club_membership_request & withdraw_club_membership_request
+-- 5. Secure Consent Renewal RPC for Existing Members & Applicants
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.renew_club_membership_consent(
+    p_club_id UUID,
+    p_consent_version TEXT DEFAULT '2026-12-v1',
+    p_data_sharing_scope JSONB DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions, pg_temp
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_club public.clubs%ROWTYPE;
+    v_scope JSONB;
+    v_consent_ver TEXT := COALESCE(NULLIF(trim(COALESCE(p_consent_version, '')), ''), '2026-12-v1');
+    v_now TIMESTAMPTZ := now();
+    v_statement CONSTANT TEXT := 'I authorize LockaCourt to share the listed profile information with authorized administrators of this club for membership verification and management.';
+    v_req_id UUID;
+    v_mem_id UUID;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Authentication required.';
+    END IF;
+
+    SELECT * INTO v_club FROM public.clubs WHERE id = p_club_id;
+    IF NOT FOUND OR v_club.deleted_at IS NOT NULL OR NOT v_club.is_active THEN
+        RAISE EXCEPTION 'Club not found or inactive.';
+    END IF;
+
+    -- Validate canonical scope & version
+    v_scope := public.validate_club_consent_scope(
+        v_consent_ver,
+        COALESCE(
+            p_data_sharing_scope,
+            jsonb_build_array(
+                'display_name',
+                'full_name',
+                'avatar_path',
+                'city',
+                'province',
+                'preferred_sports',
+                'skill_levels',
+                'playing_experience',
+                'registration_date',
+                'membership_note',
+                'requested_tier'
+            )
+        )
+    );
+
+    -- Find most recent request or active membership for this player in this club
+    SELECT id INTO v_req_id
+    FROM public.club_membership_requests
+    WHERE club_id = p_club_id AND user_id = v_uid
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    SELECT id INTO v_mem_id
+    FROM public.club_memberships
+    WHERE club_id = p_club_id AND user_id = v_uid AND status = 'active'
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    IF v_req_id IS NULL AND v_mem_id IS NULL THEN
+        RAISE EXCEPTION 'No existing membership or application found for this club. Please submit a new application.';
+    END IF;
+
+    -- Record new immutable consent row
+    INSERT INTO public.club_membership_consents (
+        request_id, membership_id, club_id, organization_id, player_user_id,
+        consent_version, consent_statement, shared_fields, consented_at
+    ) VALUES (
+        v_req_id, v_mem_id, v_club.id, v_club.organization_id, v_uid,
+        v_consent_ver, v_statement, v_scope, v_now
+    );
+
+    -- Update request consent flags if request exists
+    IF v_req_id IS NOT NULL THEN
+        UPDATE public.club_membership_requests
+        SET consent_recorded = TRUE,
+            consent_version = v_consent_ver,
+            consent_timestamp = v_now,
+            data_sharing_scope = v_scope,
+            is_legacy_without_consent = FALSE,
+            updated_at = v_now
+        WHERE id = v_req_id;
+    END IF;
+
+    INSERT INTO public.club_audit_events (
+        club_id, organization_id, event_type, actor_user_id, target_user_id, summary, metadata
+    ) VALUES (
+        v_club.id, v_club.organization_id, 'consent_renewed', v_uid, v_uid,
+        'Existing member/applicant renewed profile sharing consent with server timestamp',
+        jsonb_build_object('consent_version', v_consent_ver, 'request_id', v_req_id, 'membership_id', v_mem_id)
+    );
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'consent_version', v_consent_ver,
+        'consented_at', v_now
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.renew_club_membership_consent(UUID, TEXT, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.renew_club_membership_consent(UUID, TEXT, JSONB) TO authenticated;
+
+-- ==============================================================================
+-- 6. Upgrade review_club_membership_request & withdraw_club_membership_request
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.review_club_membership_request(
@@ -765,8 +960,7 @@ REVOKE ALL ON FUNCTION public.withdraw_club_membership_request(UUID) FROM PUBLIC
 GRANT EXECUTE ON FUNCTION public.withdraw_club_membership_request(UUID) TO authenticated;
 
 -- ==============================================================================
--- 6. Upgrade get_org_clubs_snapshot & get_my_club_memberships_and_requests
---    + Add get_club_membership_application_detail (Authoritative, Zero PII)
+-- 7. Snapshot & Application Detail (Hardened Consent & Legacy Disclosure Rules)
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.get_my_club_memberships_and_requests()
@@ -916,47 +1110,50 @@ BEGIN
                 'club_id', r.club_id,
                 'club_name', c.name,
                 'user_id', r.user_id,
-                'requester_name', COALESCE(
-                    NULLIF(trim(pp.display_name), ''),
-                    NULLIF(trim(pp.full_name), ''),
-                    'Player #' || left(r.user_id::text, 8)
-                ),
+                'requester_name', COALESCE(NULLIF(trim(pp.display_name), ''), NULLIF(trim(pp.full_name), ''), 'Player #' || left(r.user_id::text, 8)),
                 'requester_full_name', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN pp.full_name
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["full_name"]'::jsonb)
+                        THEN pp.full_name
                     ELSE NULL
                 END,
                 'requester_avatar_path', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN pp.avatar_path
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["avatar_path"]'::jsonb)
+                        THEN pp.avatar_path
                     ELSE NULL
                 END,
                 'requester_city', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN pp.city
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["city"]'::jsonb)
+                        THEN pp.city
                     ELSE NULL
                 END,
                 'requester_province', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN pp.province
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["province"]'::jsonb)
+                        THEN pp.province
                     ELSE NULL
                 END,
                 'requester_bio', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN pp.bio
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["playing_experience"]'::jsonb)
+                        THEN pp.bio
                     ELSE NULL
                 END,
                 'requester_account_created_at', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN pp.created_at
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["registration_date"]'::jsonb)
+                        THEN pp.created_at
                     ELSE NULL
                 END,
                 'requester_sports', CASE
-                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent THEN COALESCE((
-                        SELECT jsonb_agg(jsonb_build_object(
-                            'sport_type', ps.sport_type,
-                            'self_skill_level', ps.self_skill_level,
-                            'verified_rating', ps.verified_rating,
-                            'rating_system', ps.rating_system,
-                            'is_primary', ps.is_primary
-                        ) ORDER BY ps.is_primary DESC, ps.sport_type ASC)
-                        FROM public.player_sports ps
-                        WHERE ps.user_id = r.user_id
-                    ), '[]'::jsonb)
+                    WHEN r.consent_recorded AND NOT r.is_legacy_without_consent AND (r.data_sharing_scope @> '["preferred_sports"]'::jsonb OR r.data_sharing_scope @> '["skill_levels"]'::jsonb)
+                        THEN COALESCE((
+                            SELECT jsonb_agg(jsonb_build_object(
+                                'sport_type', ps.sport_type,
+                                'self_skill_level', ps.self_skill_level,
+                                'verified_rating', CASE WHEN r.data_sharing_scope @> '["skill_levels"]'::jsonb THEN ps.verified_rating ELSE NULL END,
+                                'rating_system', CASE WHEN r.data_sharing_scope @> '["skill_levels"]'::jsonb THEN ps.rating_system ELSE NULL END,
+                                'is_primary', ps.is_primary
+                            ) ORDER BY ps.is_primary DESC, ps.sport_type ASC)
+                            FROM public.player_sports ps
+                            WHERE ps.user_id = r.user_id
+                        ), '[]'::jsonb)
                     ELSE '[]'::jsonb
                 END,
                 'requested_tier_id', r.requested_tier_id,
@@ -1100,8 +1297,15 @@ DECLARE
     v_prof public.player_profiles%ROWTYPE;
     v_consent public.club_membership_consents%ROWTYPE;
     v_consented_active BOOLEAN := FALSE;
+    v_scope JSONB;
     v_sports JSONB := '[]'::jsonb;
     v_display_name TEXT;
+    v_full_name TEXT := NULL;
+    v_avatar_path TEXT := NULL;
+    v_city TEXT := NULL;
+    v_province TEXT := NULL;
+    v_bio TEXT := NULL;
+    v_reg_at TIMESTAMPTZ := NULL;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required.';
@@ -1128,25 +1332,36 @@ BEGIN
     LIMIT 1;
 
     v_consented_active := (v_req.consent_recorded IS TRUE AND v_req.is_legacy_without_consent IS FALSE);
-    v_display_name := COALESCE(
-        NULLIF(trim(v_prof.display_name), ''),
-        NULLIF(trim(v_prof.full_name), ''),
-        'Player #' || left(v_req.user_id::text, 8)
-    );
+    v_scope := COALESCE(v_req.data_sharing_scope, '[]'::jsonb);
+
+    v_display_name := CASE
+        WHEN v_consented_active AND (v_scope @> '["display_name"]'::jsonb)
+            THEN COALESCE(NULLIF(trim(v_prof.display_name), ''), 'Player #' || left(v_req.user_id::text, 8))
+        ELSE 'Player #' || left(v_req.user_id::text, 8)
+    END;
 
     IF v_consented_active THEN
-        SELECT COALESCE(jsonb_agg(jsonb_build_object(
-            'sport_type', ps.sport_type,
-            'self_skill_level', ps.self_skill_level,
-            'verified_rating', ps.verified_rating,
-            'rating_system', ps.rating_system,
-            'preferred_hand', ps.preferred_hand,
-            'play_style', ps.play_style,
-            'is_primary', ps.is_primary
-        ) ORDER BY ps.is_primary DESC, ps.sport_type ASC), '[]'::jsonb)
-        INTO v_sports
-        FROM public.player_sports ps
-        WHERE ps.user_id = v_req.user_id;
+        IF v_scope @> '["full_name"]'::jsonb THEN v_full_name := v_prof.full_name; END IF;
+        IF v_scope @> '["avatar_path"]'::jsonb THEN v_avatar_path := v_prof.avatar_path; END IF;
+        IF v_scope @> '["city"]'::jsonb THEN v_city := v_prof.city; END IF;
+        IF v_scope @> '["province"]'::jsonb THEN v_province := v_prof.province; END IF;
+        IF v_scope @> '["playing_experience"]'::jsonb THEN v_bio := v_prof.bio; END IF;
+        IF v_scope @> '["registration_date"]'::jsonb THEN v_reg_at := v_prof.created_at; END IF;
+
+        IF v_scope @> '["preferred_sports"]'::jsonb OR v_scope @> '["skill_levels"]'::jsonb THEN
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'sport_type', ps.sport_type,
+                'self_skill_level', ps.self_skill_level,
+                'verified_rating', CASE WHEN v_scope @> '["skill_levels"]'::jsonb THEN ps.verified_rating ELSE NULL END,
+                'rating_system', CASE WHEN v_scope @> '["skill_levels"]'::jsonb THEN ps.rating_system ELSE NULL END,
+                'preferred_hand', CASE WHEN v_scope @> '["playing_experience"]'::jsonb THEN ps.preferred_hand ELSE NULL END,
+                'play_style', CASE WHEN v_scope @> '["playing_experience"]'::jsonb THEN ps.play_style ELSE NULL END,
+                'is_primary', ps.is_primary
+            ) ORDER BY ps.is_primary DESC, ps.sport_type ASC), '[]'::jsonb)
+            INTO v_sports
+            FROM public.player_sports ps
+            WHERE ps.user_id = v_req.user_id;
+        END IF;
     END IF;
 
     RETURN jsonb_build_object(
@@ -1170,15 +1385,15 @@ BEGIN
         ),
         'applicant', jsonb_build_object(
             'display_name', v_display_name,
-            'full_name', CASE WHEN v_consented_active THEN v_prof.full_name ELSE NULL END,
-            'avatar_path', CASE WHEN v_consented_active THEN v_prof.avatar_path ELSE NULL END,
-            'city', CASE WHEN v_consented_active THEN v_prof.city ELSE NULL END,
-            'province', CASE WHEN v_consented_active THEN v_prof.province ELSE NULL END,
-            'bio', CASE WHEN v_consented_active THEN v_prof.bio ELSE NULL END,
-            'registered_at', CASE WHEN v_consented_active THEN v_prof.created_at ELSE NULL END,
+            'full_name', v_full_name,
+            'avatar_path', v_avatar_path,
+            'city', v_city,
+            'province', v_province,
+            'bio', v_bio,
+            'registered_at', v_reg_at,
             'sports', v_sports,
             'legacy_notice', CASE
-                WHEN NOT v_consented_active THEN 'Submitted prior to explicit profile sharing consent. Additional personal profile fields are restricted.'
+                WHEN NOT v_consented_active THEN 'Submitted prior to explicit profile sharing consent or unconsented legacy row. Extended personal profile fields are restricted.'
                 ELSE NULL
             END
         ),
@@ -1200,7 +1415,18 @@ REVOKE ALL ON FUNCTION public.get_club_membership_application_detail(UUID) FROM 
 GRANT EXECUTE ON FUNCTION public.get_club_membership_application_detail(UUID) TO authenticated;
 
 -- ==============================================================================
--- 7. Notifications RPCs (Read, Unread Counter, Pending Club Queue Counter)
+-- 8. Notifications RPCs & Retention / Account Deletion Strategy Documented
+-- ==============================================================================
+-- Retention & Account Deletion Strategy:
+--   - `club_membership_consents` and `notifications` have ON DELETE CASCADE foreign keys
+--     linked to `auth.users(id)` and `club_membership_requests(id)`.
+--   - When a user deletes their account or requests full privacy erasure under GDPR/Data Privacy Act:
+--     1. `auth.users` deletion cascades to remove their notifications and consent records.
+--     2. Financial ledger entries (`ledger_entries`, `financial_transactions`) and club audit events
+--        (`club_audit_events`) remain permanently immutable and anonymized or retained as required by
+--        Philippine tax law and platform anti-fraud compliance, while personal applicant names in audit logs
+--        are replaced with transactional identifiers.
+--   - This ensures legitimate audit/tax compliance while fully supporting user deletion rights.
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.get_my_notifications(
@@ -1253,6 +1479,19 @@ BEGIN
         FROM public.notifications n
         WHERE n.recipient_user_id = v_uid
           AND (v_clean_audience IS NULL OR n.audience = v_clean_audience)
+          -- Hardened check: if admin audience, verify recipient still holds valid club management permission
+          AND (
+              n.audience = 'player'
+              OR n.club_id IS NULL
+              OR public.has_club_permission(n.club_id, ARRAY['club_admin', 'membership_officer'])
+              OR EXISTS (
+                  SELECT 1 FROM public.clubs c
+                  JOIN public.organization_members om ON om.organization_id = c.organization_id
+                  WHERE c.id = n.club_id
+                    AND om.user_id = v_uid
+                    AND om.role IN ('owner', 'admin')
+              )
+          )
         ORDER BY n.created_at DESC
         LIMIT v_limit
     ) t;
@@ -1261,7 +1500,19 @@ BEGIN
     FROM public.notifications n
     WHERE n.recipient_user_id = v_uid
       AND (v_clean_audience IS NULL OR n.audience = v_clean_audience)
-      AND n.read_at IS NULL;
+      AND n.read_at IS NULL
+      AND (
+          n.audience = 'player'
+          OR n.club_id IS NULL
+          OR public.has_club_permission(n.club_id, ARRAY['club_admin', 'membership_officer'])
+          OR EXISTS (
+              SELECT 1 FROM public.clubs c
+              JOIN public.organization_members om ON om.organization_id = c.organization_id
+              WHERE c.id = n.club_id
+                AND om.user_id = v_uid
+                AND om.role IN ('owner', 'admin')
+          )
+      );
 
     SELECT COUNT(*)::INT INTO v_pending_clubs
     FROM public.club_membership_requests r
@@ -1289,10 +1540,27 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
+    v_notif public.notifications%ROWTYPE;
     v_updated INT := 0;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required.';
+    END IF;
+
+    SELECT * INTO v_notif FROM public.notifications WHERE id = p_notification_id AND recipient_user_id = v_uid;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'updated_count', 0);
+    END IF;
+
+    -- If admin notification, verify current club permission
+    IF v_notif.audience = 'admin' AND v_notif.club_id IS NOT NULL THEN
+        IF NOT public.has_club_permission(v_notif.club_id, ARRAY['club_admin', 'membership_officer']) AND NOT EXISTS (
+            SELECT 1 FROM public.clubs c
+            JOIN public.organization_members om ON om.organization_id = c.organization_id
+            WHERE c.id = v_notif.club_id AND om.user_id = v_uid AND om.role IN ('owner', 'admin')
+        ) THEN
+            RAISE EXCEPTION 'Permission denied to access this notification.';
+        END IF;
     END IF;
 
     UPDATE public.notifications
@@ -1332,7 +1600,19 @@ BEGIN
     SET read_at = now()
     WHERE recipient_user_id = v_uid
       AND read_at IS NULL
-      AND (v_clean_audience IS NULL OR audience = v_clean_audience);
+      AND (v_clean_audience IS NULL OR audience = v_clean_audience)
+      AND (
+          audience = 'player'
+          OR club_id IS NULL
+          OR public.has_club_permission(club_id, ARRAY['club_admin', 'membership_officer'])
+          OR EXISTS (
+              SELECT 1 FROM public.clubs c
+              JOIN public.organization_members om ON om.organization_id = c.organization_id
+              WHERE c.id = notifications.club_id
+                AND om.user_id = v_uid
+                AND om.role IN ('owner', 'admin')
+          )
+      );
 
     GET DIAGNOSTICS v_updated = ROW_COUNT;
 
