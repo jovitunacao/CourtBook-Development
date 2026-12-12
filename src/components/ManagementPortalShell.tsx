@@ -170,6 +170,7 @@ interface SidebarNavItem {
   path: string;
   icon: React.ComponentType<{ className?: string }>;
   badgeCount?: number;
+  badgeTestId?: string;
 }
 
 interface SidebarNavGroup {
@@ -208,6 +209,8 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
     switchOrganization,
     switchFacility,
     signOut,
+    adminDbUnreadCount,
+    pendingClubRequestsCount,
   } = useSupabaseAuth();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
@@ -303,7 +306,8 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
       roleLabel,
       facilityName
     );
-    return items.filter((n) => !readMap[n.id]).length;
+    const localUnread = items.filter((n) => !readMap[n.id]).length;
+    return localUnread + (adminDbUnreadCount || 0);
   }, [
     readNotifVersion,
     notifStorageKey,
@@ -311,6 +315,7 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
     financialSnapshot,
     roleLabel,
     facilityName,
+    adminDbUnreadCount,
   ]);
 
   const navigationGroups: SidebarNavGroup[] = [
@@ -325,7 +330,16 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
           ? [{ id: 'open-play' as const, label: 'Open Play', path: '/admin/open-play', icon: Trophy }]
           : []),
         ...(isClubsEnabled()
-          ? [{ id: 'clubs' as const, label: 'Clubs', path: '/admin/clubs', icon: Award }]
+          ? [
+              {
+                id: 'clubs' as const,
+                label: 'Clubs',
+                path: '/admin/clubs',
+                icon: Award,
+                badgeCount: pendingClubRequestsCount,
+                badgeTestId: 'clubs-pending-badge',
+              },
+            ]
           : []),
         {
           id: 'notifications',
@@ -333,6 +347,7 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
           path: '/admin/notifications',
           icon: Bell,
           badgeCount: unreadNotificationCount,
+          badgeTestId: 'sidebar-notifications-badge',
         },
       ],
     },
@@ -537,7 +552,14 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
                           </span>
                         </span>
                         {!sidebarCollapsed && typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-white/15 text-[#38BDF8] font-mono text-[10px] leading-none shrink-0">
+                          <span
+                            data-testid={item.badgeTestId}
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] leading-none shrink-0 tabular-nums ${
+                              item.id === 'clubs'
+                                ? 'bg-amber-400/20 text-amber-300'
+                                : 'bg-white/15 text-[#38BDF8]'
+                            }`}
+                          >
                             {item.badgeCount}
                           </span>
                         )}

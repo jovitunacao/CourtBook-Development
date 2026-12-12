@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutGrid,
@@ -21,9 +21,12 @@ import {
   PanelLeftOpen,
   ArrowLeft,
   QrCode,
+  Bell,
+  CheckCheck,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
+import { formatManilaDateTime } from '../../lib/openPlayService';
 import {
   isClubsEnabled,
   isCommunityEnabled,
@@ -66,24 +69,53 @@ export const PlayerDashboardLayout: React.FC<PlayerDashboardLayoutProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, isDemoSession, accountCapabilities, playerProfile, signOut } = useSupabaseAuth();
+  const {
+    user,
+    isDemoSession,
+    accountCapabilities,
+    playerProfile,
+    playerDbNotifications,
+    playerDbUnreadCount,
+    markDbNotifRead,
+    markAllDbNotifsRead,
+    signOut,
+  } = useSupabaseAuth();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const activeSection = resolvePlayerSectionFromPath(location.pathname);
 
   useEffect(() => {
     setMobileOpen(false);
-  }, [location.pathname]);
+    setNotifOpen(false);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
-    if (!mobileOpen) return;
+    if (!mobileOpen && !notifOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileOpen(false);
+      if (e.key === 'Escape') {
+        setMobileOpen(false);
+        setNotifOpen(false);
+      }
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (
+        notifOpen &&
+        notifContainerRef.current &&
+        !notifContainerRef.current.contains(e.target as Node)
+      ) {
+        setNotifOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [mobileOpen]);
+    document.addEventListener('mousedown', onClickOutside);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onClickOutside);
+    };
+  }, [mobileOpen, notifOpen]);
 
   const showClubs = isClubsEnabled();
   const showOpenPlay = isOpenPlayEcosystemEnabled();
@@ -378,6 +410,110 @@ export const PlayerDashboardLayout: React.FC<PlayerDashboardLayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <div className="relative" ref={notifContainerRef}>
+              <button
+                type="button"
+                data-testid="player-notification-trigger"
+                aria-label="Player notifications"
+                aria-expanded={notifOpen}
+                onClick={() => setNotifOpen((prev) => !prev)}
+                className="relative min-w-[38px] min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[#051332] inline-flex items-center justify-center cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                {playerDbUnreadCount > 0 && (
+                  <span
+                    data-testid="player-notification-badge"
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums"
+                  >
+                    {playerDbUnreadCount > 99 ? '99+' : playerDbUnreadCount}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div
+                  data-testid="player-notifications-dropdown"
+                  className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden z-50"
+                >
+                  <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-[#F5F7FA]">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#051332]">Notifications</p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {playerDbUnreadCount} unread update{playerDbUnreadCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    {playerDbUnreadCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="player-mark-all-read-btn"
+                        onClick={() => void markAllDbNotifsRead('player')}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#155DFB] hover:bg-blue-50 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>Mark all read</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+                    {playerDbNotifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        No notifications yet. Membership updates and club responses will appear here.
+                      </div>
+                    ) : (
+                      playerDbNotifications.map((n) => {
+                        const isUnread = !n.read_at;
+                        const safeTarget =
+                          n.target_path && n.target_path.startsWith('/') && !n.target_path.startsWith('//')
+                            ? n.target_path
+                            : '/player/clubs';
+                        return (
+                          <div
+                            key={n.id}
+                            className={`p-3.5 text-xs space-y-1.5 transition-colors ${
+                              isUnread ? 'bg-blue-50/40' : 'bg-white'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isUnread) void markDbNotifRead(n.id);
+                                  setNotifOpen(false);
+                                  navigate(safeTarget);
+                                }}
+                                className="text-left space-y-1 flex-1 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isUnread && (
+                                    <span className="w-2 h-2 rounded-full bg-[#155DFB] shrink-0" />
+                                  )}
+                                  <p className="font-extrabold text-[#051332]">{n.title}</p>
+                                </div>
+                                <p className="text-slate-600 leading-relaxed">{n.message}</p>
+                                <p className="text-[10px] text-slate-400">
+                                  {formatManilaDateTime(n.created_at)}
+                                </p>
+                              </button>
+                              {isUnread && (
+                                <button
+                                  type="button"
+                                  onClick={() => void markDbNotifRead(n.id)}
+                                  className="text-[10px] font-bold text-[#155DFB] hover:underline shrink-0 cursor-pointer"
+                                >
+                                  Mark read
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {hasPartnerPortal && (
               <button
                 type="button"

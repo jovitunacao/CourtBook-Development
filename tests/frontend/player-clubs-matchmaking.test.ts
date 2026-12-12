@@ -22,11 +22,15 @@ import {
   suggestNextDoublesMatch,
 } from '../../src/lib/matchmakingEngine';
 import {
+  DEFAULT_SHARED_PROFILE_FIELDS,
+  MEMBERSHIP_CONSENT_STATEMENT,
+  MEMBERSHIP_CONSENT_VERSION,
   getClubPublicUrl,
+  isPlayerProfileCompleteForClubApplication,
   resolveClubMediaUrl,
   slugifyClubName,
 } from '../../src/lib/clubsService';
-import type { OpenPlayLiveParticipant, OpenPlayMatchRecord } from '../../src/types/ecosystem';
+import type { OpenPlayLiveParticipant, OpenPlayMatchRecord, PlayerProfile } from '../../src/types/ecosystem';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,6 +113,8 @@ async function main() {
       'src/pages/ClubsDirectoryPage.tsx',
       'src/pages/PublicClubPage.tsx',
       'src/pages/book/GuestDetailsPage.tsx',
+      'src/components/clubs/MembershipConsentModal.tsx',
+      'src/pages/PrivacyPolicyPage.tsx',
     ];
     for (const rel of filesToCheck) {
       const src = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
@@ -307,6 +313,90 @@ async function main() {
     const publicClubSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/PublicClubPage.tsx'), 'utf8');
     assert.equal(publicClubSrc.includes('Copy Club Link'), true);
     assert.equal(publicClubSrc.includes('referrerPolicy="no-referrer"'), true);
+  });
+
+  await test('8. Profile completeness validator rejects null, blank, or generic fallback names', () => {
+    const base: PlayerProfile = {
+      user_id: 'u1',
+      display_name: 'Marco Smash',
+      full_name: null,
+      username: null,
+      avatar_path: null,
+      city: 'Makati',
+      province: null,
+      bio: null,
+      profile_visibility: 'members_or_connections',
+      discoverable: true,
+      looking_for_games: false,
+      show_stats_publicly: true,
+      show_match_history_publicly: false,
+      identity_qr_token: null,
+      sports: [],
+    };
+    assert.equal(isPlayerProfileCompleteForClubApplication(null), false);
+    assert.equal(isPlayerProfileCompleteForClubApplication({ ...base, display_name: '' }), false);
+    assert.equal(isPlayerProfileCompleteForClubApplication({ ...base, display_name: 'Player Account' }), false);
+    assert.equal(isPlayerProfileCompleteForClubApplication({ ...base, display_name: 'user' }), false);
+    assert.equal(isPlayerProfileCompleteForClubApplication({ ...base, display_name: 'A' }), false);
+    assert.equal(isPlayerProfileCompleteForClubApplication(base), true);
+    assert.ok(MEMBERSHIP_CONSENT_VERSION.length > 0);
+    assert.ok(MEMBERSHIP_CONSENT_STATEMENT.includes('authorize LockaCourt'));
+    assert.equal((DEFAULT_SHARED_PROFILE_FIELDS as readonly string[]).includes('email'), false);
+    assert.equal((DEFAULT_SHARED_PROFILE_FIELDS as readonly string[]).includes('phone'), false);
+  });
+
+  await test('9. Privacy policy, Membership Consent Modal, Notifications & Review UI contracts hold', () => {
+    const modalSrc = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/components/clubs/MembershipConsentModal.tsx'),
+      'utf8'
+    );
+    assert.equal(modalSrc.includes('profile-incomplete-gate'), true);
+    assert.equal(modalSrc.includes('membership-consent-checkbox'), true);
+    assert.equal(modalSrc.includes('disabled={!consentChecked || submitting}'), true);
+    assert.equal(modalSrc.includes('/privacy'), true);
+
+    const privacySrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/PrivacyPolicyPage.tsx'), 'utf8');
+    assert.equal(privacySrc.includes('Club Profile Sharing'), true);
+    assert.equal(privacySrc.includes('Information Kept Strictly Private'), true);
+
+    const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/App.tsx'), 'utf8');
+    assert.equal(appSrc.includes('path="/privacy"'), true);
+
+    const directorySrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/ClubsDirectoryPage.tsx'), 'utf8');
+    assert.equal(directorySrc.includes('MembershipConsentModal'), true);
+    assert.equal(directorySrc.includes('applyClub'), true);
+
+    const publicClubSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/PublicClubPage.tsx'), 'utf8');
+    assert.equal(publicClubSrc.includes('MembershipConsentModal'), true);
+
+    const playerDashSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/player/PlayerDashboardPage.tsx'), 'utf8');
+    assert.equal(playerDashSrc.includes('MembershipConsentModal'), true);
+    assert.equal(playerDashSrc.includes('return-to-club-application-btn'), true);
+    assert.equal(playerDashSrc.includes('player-application-history'), true);
+
+    const playerLayoutSrc = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/pages/player/PlayerDashboardLayout.tsx'),
+      'utf8'
+    );
+    assert.equal(playerLayoutSrc.includes('player-notification-trigger'), true);
+    assert.equal(playerLayoutSrc.includes('player-notifications-dropdown'), true);
+
+    const shellSrc = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/components/ManagementPortalShell.tsx'),
+      'utf8'
+    );
+    assert.equal(shellSrc.includes('clubs-pending-badge'), true);
+    assert.equal(shellSrc.includes('notification-unread-badge'), true);
+
+    const clubsAdminSrc = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/components/admin/ClubsManagementPage.tsx'),
+      'utf8'
+    );
+    assert.equal(clubsAdminSrc.includes('application-review-modal'), true);
+    assert.equal(clubsAdminSrc.includes('application-decision-modal'), true);
+    assert.equal(clubsAdminSrc.includes('fetchClubMembershipApplicationDetail'), true);
+    assert.equal(clubsAdminSrc.includes('Self-Reported Skill'), true);
+    assert.equal(clubsAdminSrc.includes('Verified Rating'), true);
   });
 
   console.log(`\n=== Results: ${passed} passed, ${failed} failed ===\n`);

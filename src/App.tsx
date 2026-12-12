@@ -12,6 +12,7 @@ import {
   RefreshCw,
   LogOut,
   Loader2,
+  Bell,
 } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
@@ -94,6 +95,16 @@ const ClubsManagementPortalFallback = React.lazy(() =>
     default: m.ClubsManagementPage,
   }))
 );
+const PrivacyPolicyPage = React.lazy(() =>
+  import('./pages/PrivacyPolicyPage').then((m) => ({
+    default: m.PrivacyPolicyPage,
+  }))
+);
+const ScopedNotificationsFallback = React.lazy(() =>
+  import('./components/admin/BusinessDirectoryModules').then((m) => ({
+    default: m.NotificationsPageView,
+  }))
+);
 
 function LockaCourtMainContent() {
   const navigate = useNavigate();
@@ -123,6 +134,10 @@ function LockaCourtMainContent() {
     refreshPublicFacilities,
     directoryCourts,
     setActivePublicFacilityId,
+    adminDbNotifications,
+    adminDbUnreadCount,
+    markDbNotifRead,
+    markAllDbNotifsRead,
   } = useSupabaseAuth();
 
   const { setSelectedFacilityId } = useCustomerBooking();
@@ -393,13 +408,71 @@ function LockaCourtMainContent() {
     }
 
     if (onboardingState === 'needs_onboarding') {
-      if (moduleId === 'clubs' && isClubsEnabled() && accountCapabilities?.is_club_officer) {
+      if (
+        (moduleId === 'clubs' || moduleId === 'notifications') &&
+        isClubsEnabled() &&
+        accountCapabilities?.is_club_officer
+      ) {
+        const mappedOfficerNotifs = adminDbNotifications.map((n) => ({
+          id: n.id,
+          source: 'db' as const,
+          category: (n.category === 'club_membership_joined'
+            ? 'club_membership_joined'
+            : n.category === 'club_membership_request'
+              ? 'club_membership_request'
+              : 'system') as
+            | 'club_membership_request'
+            | 'club_membership_joined'
+            | 'system',
+          severity: (n.severity === 'high' ? 'high' : 'info') as 'high' | 'info',
+          title: n.title,
+          message: n.message,
+          timestamp: n.created_at,
+          actionLabel: n.action_label,
+          targetPath: n.target_path,
+          isRead: Boolean(n.read_at),
+        }));
+
         return (
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#155DFB]">
-                Scoped Club Officer Workspace
-              </p>
+              <div className="flex items-center gap-3">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#155DFB]">
+                  Scoped Club Officer Workspace
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin/clubs')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                    moduleId === 'clubs'
+                      ? 'bg-[#051332] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Clubs
+                </button>
+                <button
+                  type="button"
+                  data-testid="notification-center-trigger"
+                  onClick={() => navigate('/admin/notifications')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                    moduleId === 'notifications'
+                      ? 'bg-[#051332] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>Notifications</span>
+                  {adminDbUnreadCount > 0 && (
+                    <span
+                      data-testid="notification-unread-badge"
+                      className="px-1.5 py-0.5 rounded bg-[#155DFB] text-white font-mono text-[10px] leading-none"
+                    >
+                      {adminDbUnreadCount}
+                    </span>
+                  )}
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => navigate('/player')}
@@ -415,7 +488,17 @@ function LockaCourtMainContent() {
                 </div>
               }
             >
-              <ClubsManagementPortalFallback />
+              {moduleId === 'notifications' ? (
+                <ScopedNotificationsFallback
+                  notifications={mappedOfficerNotifs}
+                  readIds={{}}
+                  onMarkRead={(id) => void markDbNotifRead(id)}
+                  onMarkAllRead={() => void markAllDbNotifsRead('admin')}
+                  onNavigateModule={(path) => navigate(path)}
+                />
+              ) : (
+                <ClubsManagementPortalFallback />
+              )}
             </React.Suspense>
           </div>
         );
@@ -620,6 +703,16 @@ function LockaCourtMainContent() {
               ) : (
                 <Navigate to="/" replace />
               )
+            }
+          />
+
+          {/* Public Privacy Policy */}
+          <Route
+            path="/privacy"
+            element={
+              <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading Privacy Policy...</div>}>
+                <PrivacyPolicyPage />
+              </Suspense>
             }
           />
 

@@ -417,7 +417,7 @@ export const PortalOverviewPage: React.FC<PortalOverviewPageProps> = ({
           ) : (
             <div className="divide-y divide-slate-100">
               {recentNotifications.map((n) => {
-                const isRead = Boolean(readNotifIds[n.id]);
+                const isRead = Boolean(n.isRead || readNotifIds[n.id]);
                 return (
                   <div
                     key={n.id}
@@ -429,15 +429,29 @@ export const PortalOverviewPage: React.FC<PortalOverviewPageProps> = ({
                       <span className="font-bold text-[#051332] block truncate">{n.title}</span>
                       <p className="text-slate-600 line-clamp-1">{n.message}</p>
                     </div>
-                    {!isRead && (
-                      <button
-                        type="button"
-                        onClick={() => onMarkNotifRead(n.id)}
-                        className="text-[11px] font-semibold text-[#155DFB] hover:underline shrink-0 cursor-pointer"
-                      >
-                        Mark read
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {n.targetPath && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isRead) onMarkNotifRead(n.id);
+                            onNavigateModule(n.targetPath!);
+                          }}
+                          className="text-[11px] font-bold text-[#155DFB] hover:underline shrink-0 cursor-pointer"
+                        >
+                          {n.actionLabel || 'Review'}
+                        </button>
+                      )}
+                      {!isRead && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkNotifRead(n.id)}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-[#051332] shrink-0 cursor-pointer"
+                        >
+                          Mark read
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}

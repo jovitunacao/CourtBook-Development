@@ -15,6 +15,7 @@ import {
   HelpCircle,
   Info,
   Mail,
+  Award,
 } from 'lucide-react';
 import { FacilitySettings, Reservation } from '../../types/booking';
 import {
@@ -33,17 +34,19 @@ export const NotificationsPageView: React.FC<{
   onMarkAllRead: () => void;
   onNavigateModule: (path: string) => void;
 }> = ({ notifications, readIds, onMarkRead, onMarkAllRead, onNavigateModule }) => {
-  const unreadCount = notifications.filter((n) => !readIds[n.id]).length;
+  const unreadCount = notifications.filter((n) => !(n.isRead || readIds[n.id])).length;
 
-  const targetToRoute = (tab?: DashboardNotificationItem['targetTab']) => {
-    if (tab === 'calendar') return '/admin/schedule';
-    if (tab === 'analytics') return '/admin/analytics';
-    if (tab === 'financials') return '/admin/financials';
-    if (tab === 'reservations') return '/admin/reservations';
+  const targetToRoute = (item: DashboardNotificationItem) => {
+    if (item.targetPath) return item.targetPath;
+    if (item.targetTab === 'calendar') return '/admin/schedule';
+    if (item.targetTab === 'analytics') return '/admin/analytics';
+    if (item.targetTab === 'financials') return '/admin/financials';
+    if (item.targetTab === 'reservations') return '/admin/reservations';
     return '/admin';
   };
 
   const getIcon = (category: DashboardNotificationItem['category']) => {
+    if (category === 'club_membership_request' || category === 'club_membership_joined') return Award;
     if (category === 'action_required') return Clock;
     if (category === 'booking') return CheckCircle2;
     if (category === 'cancellation') return XCircle;
@@ -86,10 +89,12 @@ export const NotificationsPageView: React.FC<{
           <div className="divide-y divide-slate-100">
             {notifications.map((item) => {
               const Icon = getIcon(item.category);
-              const isRead = Boolean(readIds[item.id]);
+              const isRead = Boolean(item.isRead || readIds[item.id]);
+              const hasTarget = Boolean(item.targetPath || item.targetTab);
               return (
                 <div
                   key={item.id}
+                  data-testid={`admin-notification-${item.id}`}
                   className={`p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                     isRead ? 'bg-white' : 'bg-blue-50/30'
                   }`}
@@ -125,16 +130,16 @@ export const NotificationsPageView: React.FC<{
                         Mark read
                       </button>
                     )}
-                    {item.targetTab && (
+                    {hasTarget && (
                       <button
                         type="button"
                         onClick={() => {
                           onMarkRead(item.id);
-                          onNavigateModule(targetToRoute(item.targetTab));
+                          onNavigateModule(targetToRoute(item));
                         }}
                         className="px-3 py-1.5 rounded-lg bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <span>Open</span>
+                        <span>{item.actionLabel || 'Open'}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}

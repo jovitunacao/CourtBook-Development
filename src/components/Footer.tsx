@@ -118,6 +118,16 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
         <div className="mt-10 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-4">
           <p>© {new Date().getFullYear()} LockACourt · Operated by AratReserve.</p>
           <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                navigate('/privacy');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="text-slate-300 hover:text-white font-medium underline underline-offset-2 cursor-pointer"
+            >
+              Privacy Policy
+            </button>
             <span className="text-slate-300 font-medium">lockacourt.com</span>
           </div>
         </div>

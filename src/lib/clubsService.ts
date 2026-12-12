@@ -12,6 +12,7 @@ import type {
   ClubAuditEventRecord,
   ClubEventRecord,
   ClubJoinPolicy,
+  ClubMembershipApplicationDetail,
   ClubMembershipBenefit,
   ClubMembershipRecord,
   ClubMembershipRequestRecord,
@@ -20,7 +21,33 @@ import type {
   ClubOfficerRole,
   ClubRecord,
   ClubVisibility,
+  PlayerProfile,
 } from '../types/ecosystem';
+
+export const MEMBERSHIP_CONSENT_VERSION = '2026-12-v1';
+export const MEMBERSHIP_CONSENT_STATEMENT =
+  'I authorize LockaCourt to share the listed profile information with authorized administrators of this club for membership verification and management.';
+export const DEFAULT_SHARED_PROFILE_FIELDS = [
+  'display_name',
+  'full_name',
+  'avatar_path',
+  'city',
+  'preferred_sports',
+  'skill_levels',
+  'playing_experience',
+  'registration_date',
+  'membership_note',
+  'requested_tier',
+] as const;
+
+export function isPlayerProfileCompleteForClubApplication(
+  profile: PlayerProfile | null | undefined
+): boolean {
+  const cleanName = (profile?.display_name || '').trim();
+  if (cleanName.length < 2) return false;
+  const lowered = cleanName.toLowerCase();
+  return lowered !== 'player account' && lowered !== 'player' && lowered !== 'user';
+}
 
 const CLUB_MEDIA_BUCKET = 'club-media';
 const ALLOWED_CLUB_MEDIA_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -172,16 +199,33 @@ export async function fetchMyClubsFeed(): Promise<{
 export async function submitClubMembershipRequest(
   clubId: string,
   tierId?: string | null,
-  playerNote?: string | null
-): Promise<{ success: boolean; outcome?: string; error: string | null }> {
+  playerNote?: string | null,
+  consentAccepted: boolean = false,
+  consentVersion: string = MEMBERSHIP_CONSENT_VERSION,
+  dataSharingScope: string[] = [...DEFAULT_SHARED_PROFILE_FIELDS]
+): Promise<{ success: boolean; outcome?: string; requestId?: string; error: string | null }> {
   if (!supabase) return { success: false, error: 'Database client unavailable.' };
+  if (!consentAccepted) {
+    return {
+      success: false,
+      error: 'Explicit profile sharing consent is required before submitting a club membership application.',
+    };
+  }
   const { data, error } = await supabase.rpc('submit_club_membership_request', {
     p_club_id: clubId,
     p_tier_id: tierId ?? null,
     p_player_note: playerNote ?? null,
+    p_consent_accepted: true,
+    p_consent_version: consentVersion,
+    p_data_sharing_scope: dataSharingScope,
   });
   if (error) return { success: false, error: error.message };
-  return { success: true, outcome: data?.outcome, error: null };
+  return {
+    success: true,
+    outcome: data?.outcome,
+    requestId: data?.request_id,
+    error: null,
+  };
 }
 
 export async function withdrawClubMembershipRequest(
@@ -203,6 +247,17 @@ export async function fetchOrgClubsSnapshot(
   });
   if (error) return { snapshot: null, error: error.message };
   return { snapshot: data as OrgClubsSnapshot, error: null };
+}
+
+export async function fetchClubMembershipApplicationDetail(
+  requestId: string
+): Promise<{ detail: ClubMembershipApplicationDetail | null; error: string | null }> {
+  if (!supabase) return { detail: null, error: 'Database client unavailable.' };
+  const { data, error } = await supabase.rpc('get_club_membership_application_detail', {
+    p_request_id: requestId,
+  });
+  if (error) return { detail: null, error: error.message };
+  return { detail: (data as ClubMembershipApplicationDetail) || null, error: null };
 }
 
 export async function createClub(input: {

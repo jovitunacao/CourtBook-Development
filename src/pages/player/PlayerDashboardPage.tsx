@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import QRCode from 'qrcode';
 import {
@@ -18,15 +18,14 @@ import {
   RotateCcw,
   Plus,
   Trash2,
-  ShieldAlert,
+  ShieldCheck,
   UserPlus,
   Ban,
   Flag,
-  MapPin,
-  Clock,
   X,
   Megaphone,
   Calendar,
+  ArrowRight,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
@@ -53,12 +52,13 @@ import {
   fetchMyClubMembershipsAndRequests,
   fetchMyClubsFeed,
   fetchPublicClubsDirectory,
+  isPlayerProfileCompleteForClubApplication,
   resolveClubMediaUrl,
-  submitClubMembershipRequest,
   withdrawClubMembershipRequest,
 } from '../../lib/clubsService';
+import { MembershipConsentModal } from '../../components/clubs/MembershipConsentModal';
 import { fetchMyOpenPlayRegistrations } from '../../lib/openPlayCustomerService';
-import { formatManilaDate, formatManilaTime, formatPhpPrice } from '../../lib/openPlayService';
+import { formatManilaDate, formatManilaDateTime, formatPhpPrice } from '../../lib/openPlayService';
 import {
   isClubsEnabled,
   isCommunityEnabled,
@@ -96,7 +96,7 @@ export const PlayerDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const section = resolvePlayerSectionFromPath(location.pathname);
 
-  const { user, playerProfile, refreshPlayerProfile } = useSupabaseAuth();
+  const { user, playerProfile, refreshPlayerProfile, refreshDbNotifications } = useSupabaseAuth();
   const { setSelectedFacilityId, setSelectedCourtId } = useCustomerBooking();
 
   const clubsEnabled = isClubsEnabled();
@@ -156,11 +156,25 @@ export const PlayerDashboardPage: React.FC = () => {
   const [clubCityFilter, setClubCityFilter] = useState('all');
   const [clubsDiscoverError, setClubsDiscoverError] = useState<string | null>(null);
   const [clubsDiscoverLoading, setClubsDiscoverLoading] = useState(false);
+  const [consentModalClub, setConsentModalClub] = useState<ClubRecord | null>(null);
+  const [profileSavedForReturn, setProfileSavedForReturn] = useState(false);
+  const handledApplyClubRef = useRef<string | null>(null);
 
   // QR Pass modal
   const [qrModal, setQrModal] = useState<QrModalData | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const returnToParam = searchParams.get('returnTo');
+  const applyClubParam = searchParams.get('applyClub');
+  const highlightedRequestId = searchParams.get('request');
+  const safeReturnTo = useMemo(() => {
+    if (returnToParam && returnToParam.startsWith('/') && !returnToParam.startsWith('//')) {
+      return returnToParam;
+    }
+    return '/player/discover-clubs';
+  }, [returnToParam]);
 
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -284,6 +298,20 @@ export const PlayerDashboardPage: React.FC = () => {
     return () => window.removeEventListener('focus', onFocus);
   }, [section, clubsEnabled, refreshClubDiscovery]);
 
+  // Auto-open consent modal when returning from profile completion (?applyClub=<id>)
+  useEffect(() => {
+    if (section !== 'discover-clubs' || !applyClubParam || publicClubs.length === 0) return;
+    if (handledApplyClubRef.current === applyClubParam) return;
+    const target = publicClubs.find((c) => c.id === applyClubParam);
+    if (!target) return;
+    const alreadyMember = memberships.some((m) => m.club_id === target.id && m.status === 'active');
+    const alreadyPending = clubRequests.some((r) => r.club_id === target.id && r.status === 'pending');
+    handledApplyClubRef.current = applyClubParam;
+    if (!alreadyMember && !alreadyPending && target.join_policy !== 'invite_only') {
+      setConsentModalClub(target);
+    }
+  }, [section, applyClubParam, publicClubs, memberships, clubRequests]);
+
   useEffect(() => {
     if (!qrModal) {
       setQrDataUrl(null);
@@ -357,6 +385,9 @@ export const PlayerDashboardPage: React.FC = () => {
         showToast('error', res.error);
       } else {
         await refreshPlayerProfile();
+        if (applyClubParam) {
+          setProfileSavedForReturn(true);
+        }
         showToast('success', 'Player profile & privacy preferences saved.');
       }
     } finally {
@@ -424,17 +455,19 @@ export const PlayerDashboardPage: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleApplyClub = async (clubId: string) => {
-    const res = await submitClubMembershipRequest(clubId);
-    if (!res.success) {
-      showToast('error', res.error || 'Unable to submit membership request.');
-      return;
-    }
-    showToast(
-      'success',
-      res.outcome === 'joined_active' ? 'Welcome! Your club membership is active.' : 'Membership request submitted for review.'
-    );
-    await loadAll();
+  const handleOpenConsentForClub = (club: ClubRecord) => {
+    setConsentModalClub(club);
+  };
+
+  const handleReturnToClubApplication = () => {
+    if (!applyClubParam) return;
+    const base = safeReturnTo;
+    const hasQuery = base.includes('?');
+    const hasApply = base.includes('applyClub=');
+    const target = hasApply
+      ? base
+      : `${base}${hasQuery ? '&' : '?'}applyClub=${encodeURIComponent(applyClubParam)}`;
+    navigate(target);
   };
 
   const handleWithdrawRequest = async (requestId: string) => {
@@ -442,7 +475,7 @@ export const PlayerDashboardPage: React.FC = () => {
     if (!res.success) showToast('error', res.error || 'Could not withdraw request.');
     else {
       showToast('success', 'Membership request withdrawn.');
-      await loadAll();
+      await Promise.all([loadAll(), refreshDbNotifications()]);
     }
   };
 
@@ -654,7 +687,7 @@ export const PlayerDashboardPage: React.FC = () => {
                     </p>
                     <p className="text-xs font-extrabold text-[#051332]">{ev.title}</p>
                     <p className="text-xs text-slate-600">
-                      {formatManilaTime(ev.starts_at)} PHT
+                      {formatManilaDateTime(ev.starts_at)} PHT
                       {ev.location_label ? ` · ${ev.location_label}` : ''}
                     </p>
                   </div>
@@ -805,8 +838,7 @@ export const PlayerDashboardPage: React.FC = () => {
                     </div>
                     <h3 className="text-base font-extrabold text-[#051332]">{reg.session_title}</h3>
                     <p className="text-xs text-slate-600">
-                      {reg.facility_name} · {formatManilaDate(reg.start_time)} ·{' '}
-                      {formatManilaTime(reg.start_time)} – {formatManilaTime(reg.end_time)} PHT
+                      {reg.facility_name} · {formatManilaDateTime(reg.start_time)} PHT
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1043,7 +1075,7 @@ export const PlayerDashboardPage: React.FC = () => {
                       ) : club.join_policy !== 'invite_only' ? (
                         <button
                           type="button"
-                          onClick={() => void handleApplyClub(club.id)}
+                          onClick={() => handleOpenConsentForClub(club)}
                           className="ml-auto px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold cursor-pointer"
                         >
                           {club.join_policy === 'open' ? 'Join Club' : 'Request Membership'}
@@ -1146,19 +1178,41 @@ export const PlayerDashboardPage: React.FC = () => {
           {clubRequests.filter((r) => r.status === 'pending').length > 0 && (
             <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
               <h2 className="text-sm font-extrabold text-[#051332]">Pending Membership Applications</h2>
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {clubRequests
                   .filter((r) => r.status === 'pending')
                   .map((r) => (
                     <div
                       key={r.id}
-                      className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                      data-testid={`player-pending-req-${r.id}`}
+                      className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
+                        highlightedRequestId === r.id
+                          ? 'bg-blue-50/50 border-[#155DFB]'
+                          : 'bg-slate-50 border-slate-100'
+                      }`}
                     >
-                      <div>
-                        <p className="font-bold text-[#051332]">{r.club_name}</p>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-extrabold text-[#051332]">{r.club_name}</p>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold uppercase">
+                            Pending Review
+                          </span>
+                          {r.consent_recorded ? (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#155DFB] text-[10px] font-bold">
+                              Consent Recorded
+                            </span>
+                          ) : r.is_legacy_without_consent ? (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-bold">
+                              Legacy Application
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="text-slate-500">
-                          Tier: {r.requested_tier_name || 'Default'} · Submitted {formatManilaDate(r.created_at)}
+                          Tier: {r.requested_tier_name || 'Standard'} · Submitted {formatManilaDateTime(r.created_at)}
                         </p>
+                        {r.player_note && (
+                          <p className="text-slate-700">&ldquo;{r.player_note}&rdquo;</p>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -1169,6 +1223,73 @@ export const PlayerDashboardPage: React.FC = () => {
                       </button>
                     </div>
                   ))}
+              </div>
+            </div>
+          )}
+
+          {clubRequests.filter((r) => r.status !== 'pending').length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3" data-testid="player-application-history">
+              <h2 className="text-sm font-extrabold text-[#051332]">Application History</h2>
+              <div className="space-y-2.5">
+                {clubRequests
+                  .filter((r) => r.status !== 'pending')
+                  .map((r) => {
+                    const statusDisplay =
+                      r.status === 'rejected'
+                        ? 'Declined'
+                        : r.status.charAt(0).toUpperCase() + r.status.slice(1);
+                    const badgeClasses =
+                      r.status === 'approved'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : r.status === 'rejected'
+                          ? 'bg-red-50 text-red-800 border-red-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200';
+
+                    return (
+                      <div
+                        key={r.id}
+                        data-testid={`player-history-req-${r.id}`}
+                        className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                          highlightedRequestId === r.id
+                            ? 'bg-blue-50/50 border-[#155DFB]'
+                            : 'bg-slate-50 border-slate-100'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-extrabold text-[#051332]">{r.club_name}</p>
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase ${badgeClasses}`}
+                            >
+                              {statusDisplay}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-500">
+                            {r.reviewed_at
+                              ? `Updated ${formatManilaDateTime(r.reviewed_at)}`
+                              : `Submitted ${formatManilaDateTime(r.created_at)}`}
+                          </span>
+                        </div>
+                        <p className="text-slate-600">
+                          Tier: {r.requested_tier_name || 'Standard'}
+                        </p>
+                        {r.review_note && (
+                          <p
+                            className={`p-2 rounded-lg border text-[11px] ${
+                              r.status === 'rejected'
+                                ? 'bg-red-50 border-red-200 text-red-900'
+                                : 'bg-white border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            <strong>
+                              {r.status === 'rejected' ? 'Club Decision Reason:' : 'Club Note:'}
+                            </strong>{' '}
+                            {r.review_note}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </div>
           )}
@@ -1542,15 +1663,49 @@ export const PlayerDashboardPage: React.FC = () => {
 
       {/* PROFILE & SETTINGS */}
       {(section === 'profile' || section === 'settings') && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form
-            onSubmit={handleSaveProfile}
-            className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <h1 className="text-lg font-extrabold text-[#051332]">
-                {section === 'profile' ? 'Player Profile & Identity' : 'Privacy & Discovery Settings'}
-              </h1>
+        <div className="space-y-4">
+          {section === 'profile' && applyClubParam && (
+            <div
+              data-testid="profile-return-banner"
+              className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+                profileSavedForReturn || isPlayerProfileCompleteForClubApplication(playerProfile)
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-blue-50 border-blue-200 text-[#051332]'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-[#155DFB] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">
+                    {profileSavedForReturn || isPlayerProfileCompleteForClubApplication(playerProfile)
+                      ? 'Your Player Profile is ready for your club membership application.'
+                      : 'Complete your Display Name below and save your Player Profile to continue your club membership application.'}
+                  </p>
+                </div>
+              </div>
+              {(profileSavedForReturn || isPlayerProfileCompleteForClubApplication(playerProfile)) && (
+                <button
+                  type="button"
+                  data-testid="return-to-club-application-btn"
+                  onClick={handleReturnToClubApplication}
+                  className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>Return to Club Application</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={handleSaveProfile}
+              className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <h1 className="text-lg font-extrabold text-[#051332]">
+                  {section === 'profile' ? 'Player Profile & Identity' : 'Privacy & Discovery Settings'}
+                </h1>
               <button
                 type="button"
                 onClick={() => void handleOpenIdentityQr()}
@@ -1783,8 +1938,27 @@ export const PlayerDashboardPage: React.FC = () => {
               </button>
             </form>
           </div>
+          </div>
         </div>
       )}
+
+      <MembershipConsentModal
+        isOpen={Boolean(consentModalClub)}
+        club={consentModalClub}
+        playerProfile={playerProfile}
+        onClose={() => setConsentModalClub(null)}
+        onSuccess={(res) => {
+          setConsentModalClub(null);
+          showToast(
+            'success',
+            res.outcome === 'joined_active'
+              ? `Welcome! Your membership in ${res.clubName} is active.`
+              : `Membership application submitted to ${res.clubName} for review.`
+          );
+          void loadAll();
+          void refreshDbNotifications();
+        }}
+      />
 
       {/* Reusable QR Pass Modal */}
       {qrModal && (

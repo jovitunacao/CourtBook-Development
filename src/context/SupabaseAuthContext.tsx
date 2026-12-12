@@ -40,8 +40,20 @@ import {
   updateFacilityEquipmentItemViaRpc,
 } from '../lib/equipmentService';
 import { getAuthEmailRedirectUrl } from '../lib/appUrl';
-import type { AccountCapabilities, PlayerProfile } from '../types/ecosystem';
+import type {
+  AccountCapabilities,
+  DbNotificationRecord,
+  NotificationAudience,
+  PlayerProfile,
+} from '../types/ecosystem';
 import { fetchMyAccountCapabilities, fetchMyPlayerProfile } from '../lib/playerService';
+import {
+  NOTIFICATIONS_UPDATED_EVENT,
+  fetchMyNotifications,
+  markAllDbNotificationsRead,
+  markDbNotificationRead,
+  subscribeToUserNotifications,
+} from '../lib/notificationsService';
 import { isPlayerAccountsEnabled, isClubsEnabled } from '../lib/featureFlags';
 
 export type OnboardingState = 'loading' | 'needs_onboarding' | 'ready' | 'error';
@@ -124,6 +136,14 @@ interface SupabaseAuthContextType {
   accountCapabilities: AccountCapabilities | null;
   playerProfile: PlayerProfile | null;
   refreshPlayerProfile: () => Promise<void>;
+  adminDbNotifications: DbNotificationRecord[];
+  adminDbUnreadCount: number;
+  pendingClubRequestsCount: number;
+  playerDbNotifications: DbNotificationRecord[];
+  playerDbUnreadCount: number;
+  refreshDbNotifications: () => Promise<void>;
+  markDbNotifRead: (notificationId: string) => Promise<void>;
+  markAllDbNotifsRead: (audience: NotificationAudience) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   updatePassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
   clearPasswordRecovery: () => void;
@@ -241,6 +261,11 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [accountCapabilities, setAccountCapabilities] = useState<AccountCapabilities | null>(null);
   const [playerProfile, setPlayerProfile] = useState<PlayerProfile | null>(null);
+  const [adminDbNotifications, setAdminDbNotifications] = useState<DbNotificationRecord[]>([]);
+  const [adminDbUnreadCount, setAdminDbUnreadCount] = useState<number>(0);
+  const [pendingClubRequestsCount, setPendingClubRequestsCount] = useState<number>(0);
+  const [playerDbNotifications, setPlayerDbNotifications] = useState<DbNotificationRecord[]>([]);
+  const [playerDbUnreadCount, setPlayerDbUnreadCount] = useState<number>(0);
 
   // Public facilities for customers (never auto-selects first facility)
   const PUBLIC_FACILITY_STORAGE_KEY = 'courtbook_selected_public_facility_id';
@@ -353,6 +378,71 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
     }
   }, []);
+
+  const refreshDbNotifications = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase || !user || isDemoSession) {
+      setAdminDbNotifications([]);
+      setAdminDbUnreadCount(0);
+      setPendingClubRequestsCount(0);
+      setPlayerDbNotifications([]);
+      setPlayerDbUnreadCount(0);
+      return;
+    }
+    try {
+      const [adminRes, playerRes] = await Promise.all([
+        fetchMyNotifications('admin', 50),
+        fetchMyNotifications('player', 50),
+      ]);
+      if (!adminRes.error) {
+        setAdminDbNotifications(adminRes.notifications);
+        setAdminDbUnreadCount(adminRes.unreadCount);
+        setPendingClubRequestsCount(adminRes.pendingClubRequestsCount);
+      }
+      if (!playerRes.error) {
+        setPlayerDbNotifications(playerRes.notifications);
+        setPlayerDbUnreadCount(playerRes.unreadCount);
+      }
+    } catch {
+      // Ignore gracefully when migration 015 is not yet applied
+    }
+  }, [user, isDemoSession]);
+
+  const markDbNotifRead = useCallback(
+    async (notificationId: string) => {
+      const res = await markDbNotificationRead(notificationId);
+      if (res.success) {
+        await refreshDbNotifications();
+      }
+    },
+    [refreshDbNotifications]
+  );
+
+  const markAllDbNotifsRead = useCallback(
+    async (audience: NotificationAudience) => {
+      const res = await markAllDbNotificationsRead(audience);
+      if (res.success) {
+        await refreshDbNotifications();
+      }
+    },
+    [refreshDbNotifications]
+  );
+
+  useEffect(() => {
+    void refreshDbNotifications();
+    if (!isSupabaseConfigured || !user || isDemoSession) return;
+    const unsubscribe = subscribeToUserNotifications(user.id, () => {
+      void refreshDbNotifications();
+    });
+    const onFocus = () => void refreshDbNotifications();
+    const onUpdated = () => void refreshDbNotifications();
+    window.addEventListener('focus', onFocus);
+    window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated);
+    };
+  }, [user, isDemoSession, refreshDbNotifications]);
 
   const refreshPlayerProfile = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
@@ -1869,6 +1959,14 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         accountCapabilities,
         playerProfile,
         refreshPlayerProfile,
+        adminDbNotifications,
+        adminDbUnreadCount,
+        pendingClubRequestsCount,
+        playerDbNotifications,
+        playerDbUnreadCount,
+        refreshDbNotifications,
+        markDbNotifRead,
+        markAllDbNotifsRead,
       }}
     >
       {children}

@@ -89,13 +89,24 @@ export interface CourtOccupancyAnalytics {
 
 export interface DashboardNotificationItem {
   id: string;
-  category: 'action_required' | 'booking' | 'cancellation' | 'finance' | 'system';
+  source?: 'db' | 'local';
+  category:
+    | 'action_required'
+    | 'booking'
+    | 'cancellation'
+    | 'finance'
+    | 'system'
+    | 'club_membership_request'
+    | 'club_membership_joined';
   severity: 'high' | 'medium' | 'info';
   title: string;
   message: string;
   timestamp: string;
   reservationId?: string;
+  actionLabel?: string | null;
+  targetPath?: string | null;
   targetTab?: 'overview' | 'calendar' | 'analytics' | 'reservations' | 'financials';
+  isRead?: boolean;
 }
 
 function round2(n: number): number {

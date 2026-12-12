@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Award,
@@ -19,9 +19,9 @@ import {
   fetchPublicClubDetail,
   getClubPublicUrl,
   resolveClubMediaUrl,
-  submitClubMembershipRequest,
   type PublicClubDetail,
 } from '../lib/clubsService';
+import { MembershipConsentModal } from '../components/clubs/MembershipConsentModal';
 import { formatManilaDate, formatManilaTime } from '../lib/openPlayService';
 
 interface PublicClubPageProps {
@@ -31,14 +31,15 @@ interface PublicClubPageProps {
 export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal }) => {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { user, isDemoSession } = useSupabaseAuth();
+  const location = useLocation();
+  const { user, isDemoSession, playerProfile, refreshPlayerProfile } = useSupabaseAuth();
 
   const [detail, setDetail] = useState<PublicClubDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedTierId, setSelectedTierId] = useState<string>('');
   const [note, setNote] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [consentModalOpen, setConsentModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isActiveMember, setIsActiveMember] = useState(false);
   const [hasPendingReq, setHasPendingReq] = useState(false);
@@ -77,6 +78,17 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
     void loadDetail();
   }, [loadDetail]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const applyClubId = params.get('applyClub');
+    if (applyClubId && detail?.club && detail.club.id === applyClubId && user && !isDemoSession) {
+      setConsentModalOpen(true);
+      params.delete('applyClub');
+      const nextSearch = params.toString();
+      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
+    }
+  }, [location.pathname, location.search, detail?.club, user, isDemoSession, navigate]);
+
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!detail) return;
@@ -84,29 +96,9 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
       onOpenAuthModal('signin', 'player');
       return;
     }
-    setSubmitting(true);
     setFeedback(null);
-    try {
-      const res = await submitClubMembershipRequest(
-        detail.club.id,
-        selectedTierId || null,
-        note.trim() || null
-      );
-      if (!res.success) {
-        setFeedback({ type: 'error', text: res.error || 'Unable to submit request.' });
-      } else {
-        setFeedback({
-          type: 'success',
-          text:
-            res.outcome === 'joined_active'
-              ? 'Membership activated! Your member pass is now ready in your Player Portal.'
-              : 'Your membership application has been sent to the club organizers.',
-        });
-        await loadDetail();
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    void refreshPlayerProfile();
+    setConsentModalOpen(true);
   };
 
   if (loading) {
@@ -353,8 +345,9 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
                 <label className="block font-bold text-[#051332] mb-1">Note for Club Organizers (optional)</label>
                 <textarea
                   rows={2}
+                  maxLength={500}
                   value={note}
-                  onChange={(e) => setNote(e.target.value)}
+                  onChange={(e) => setNote(e.target.value.slice(0, 500))}
                   placeholder="Share your skill level or playing schedule..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-200"
                 />
@@ -362,8 +355,7 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
 
               <button
                 type="submit"
-                disabled={submitting}
-                className="w-full py-2.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="w-full py-2.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold cursor-pointer"
               >
                 {!user || isDemoSession
                   ? 'Sign In to Apply'
@@ -375,6 +367,28 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
           )}
         </div>
       </div>
+
+      <MembershipConsentModal
+        isOpen={consentModalOpen}
+        club={club}
+        playerProfile={playerProfile}
+        tiers={tiers}
+        initialTierId={selectedTierId || null}
+        initialNote={note}
+        onClose={() => setConsentModalOpen(false)}
+        onSuccess={({ outcome }) => {
+          setConsentModalOpen(false);
+          setNote('');
+          setFeedback({
+            type: 'success',
+            text:
+              outcome === 'joined_active'
+                ? 'Membership activated! Your member pass is now ready in your Player Portal.'
+                : 'Your membership application has been sent to the club organizers.',
+          });
+          void loadDetail();
+        }}
+      />
     </div>
   );
 };

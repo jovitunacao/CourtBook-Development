@@ -88,6 +88,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     cancelStaffReservation,
     approveStaffReservation,
     declineStaffReservation,
+    adminDbNotifications,
+    markDbNotifRead,
+    markAllDbNotifsRead,
   } = useSupabaseAuth();
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -212,16 +215,68 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     [reservations]
   );
 
-  const notifications = useMemo(
-    () =>
-      buildDashboardNotifications(
-        reservations,
-        financialMetrics,
-        activePortalRole,
-        staffData?.activeFacility?.name || settings.name
-      ),
-    [reservations, financialMetrics, activePortalRole, staffData?.activeFacility?.name, settings.name]
-  );
+  const notifications = useMemo(() => {
+    const dbMapped = (adminDbNotifications || []).map((n) => ({
+      id: n.id,
+      source: 'db' as const,
+      category: (n.category === 'club_membership_joined'
+        ? 'club_membership_joined'
+        : n.category === 'club_membership_request'
+          ? 'club_membership_request'
+          : 'system') as
+        | 'club_membership_request'
+        | 'club_membership_joined'
+        | 'system',
+      severity: (n.severity === 'high' ? 'high' : 'info') as 'high' | 'info',
+      title: n.title,
+      message: n.message,
+      timestamp: n.created_at,
+      actionLabel: n.action_label,
+      targetPath: n.target_path,
+      isRead: Boolean(n.read_at),
+    }));
+
+    const localItems = buildDashboardNotifications(
+      reservations,
+      financialMetrics,
+      activePortalRole,
+      staffData?.activeFacility?.name || settings.name
+    ).map((item) => ({
+      ...item,
+      source: 'local' as const,
+      isRead: Boolean(readNotifIds[item.id]),
+    }));
+
+    return [...dbMapped, ...localItems];
+  }, [
+    adminDbNotifications,
+    reservations,
+    financialMetrics,
+    activePortalRole,
+    staffData?.activeFacility?.name,
+    settings.name,
+    readNotifIds,
+  ]);
+
+  const handleMarkSingleNotifRead = (id: string) => {
+    const target = notifications.find((n) => n.id === id);
+    if (target?.source === 'db') {
+      void markDbNotifRead(id);
+      return;
+    }
+    persistReadNotifs({ ...readNotifIds, [id]: true });
+  };
+
+  const handleMarkAllNotifsRead = () => {
+    const allRead: Record<string, boolean> = { ...readNotifIds };
+    for (const n of notifications) {
+      if (n.source !== 'db') allRead[n.id] = true;
+    }
+    persistReadNotifs(allRead);
+    if (adminDbNotifications.some((n) => !n.read_at)) {
+      void markAllDbNotifsRead('admin');
+    }
+  };
 
   const showActionBanner = (msg: string) => {
     setActionFeedback(msg);
@@ -380,7 +435,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           notifications={notifications}
           readNotifIds={readNotifIds}
           isProcessingAction={isProcessingAction}
-          onMarkNotifRead={(id) => persistReadNotifs({ ...readNotifIds, [id]: true })}
+          onMarkNotifRead={handleMarkSingleNotifRead}
           onApproveReservation={(id) => handleApproveClick(id)}
           onDeclineReservation={(id) => handleDeclineClick(id)}
           onNavigateModule={navigateModule}
@@ -474,12 +529,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <NotificationsPageView
           notifications={notifications}
           readIds={readNotifIds}
-          onMarkRead={(id) => persistReadNotifs({ ...readNotifIds, [id]: true })}
-          onMarkAllRead={() => {
-            const allRead: Record<string, boolean> = { ...readNotifIds };
-            for (const n of notifications) allRead[n.id] = true;
-            persistReadNotifs(allRead);
-          }}
+          onMarkRead={handleMarkSingleNotifRead}
+          onMarkAllRead={handleMarkAllNotifsRead}
           onNavigateModule={navigateModule}
         />
       )}

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Award,
   Plus,
@@ -25,6 +25,9 @@ import {
   Trash2,
   ShieldCheck,
   X,
+  Eye,
+  MapPin,
+  Calendar,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
 import {
@@ -35,6 +38,7 @@ import {
   createClubBenefit,
   createClubEvent,
   createClubTier,
+  fetchClubMembershipApplicationDetail,
   fetchOrgClubsSnapshot,
   getClubPublicUrl,
   redeemClubBenefit,
@@ -48,10 +52,13 @@ import {
   uploadClubMedia,
   type OrgClubsSnapshot,
 } from '../../lib/clubsService';
+import { getSignedAvatarUrl } from '../../lib/playerService';
 import { formatManilaDate, formatManilaDateTime } from '../../lib/openPlayService';
 import type {
   BenefitType,
   ClubJoinPolicy,
+  ClubMembershipApplicationDetail,
+  ClubMembershipRequestRecord,
   ClubMembershipStatus,
   ClubOfficerRole,
   ClubRecord,
@@ -60,6 +67,7 @@ import type {
 
 type ClubsAdminTab = 'overview' | 'requests' | 'members' | 'tiers' | 'comms' | 'audit';
 type ClubStatusFilter = 'published' | 'unpublished' | 'archived' | 'all';
+type RequestStatusFilter = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'all';
 
 const SPORTS_LIST = ['Pickleball', 'Badminton', 'Tennis', 'Basketball', 'Volleyball', 'Padel'];
 
@@ -70,14 +78,33 @@ type ActiveModalState =
   | { type: 'archive'; club: ClubRecord }
   | { type: 'restore'; club: ClubRecord };
 
+type ReviewDecisionModalState =
+  | null
+  | { type: 'approve'; req: ClubMembershipRequestRecord }
+  | { type: 'decline'; req: ClubMembershipRequestRecord };
+
 function getClubLifecycleStatus(club: ClubRecord): 'published' | 'unpublished' | 'archived' {
   if (club.deleted_at) return 'archived';
   return club.is_active ? 'published' : 'unpublished';
 }
 
+function getApplicantInitials(name?: string | null): string {
+  const cleaned = (name || 'Player').trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
 export const ClubsManagementPage: React.FC = () => {
-  const { user, staffData, activePortalRole, accountCapabilities, isDemoSession } =
-    useSupabaseAuth();
+  const location = useLocation();
+  const {
+    user,
+    staffData,
+    activePortalRole,
+    accountCapabilities,
+    isDemoSession,
+    refreshDbNotifications,
+  } = useSupabaseAuth();
 
   const orgId = staffData?.activeOrganization?.id || '';
   const orgName = staffData?.activeOrganization?.name || 'Organization';
@@ -92,6 +119,7 @@ export const ClubsManagementPage: React.FC = () => {
 
   const [tab, setTab] = useState<ClubsAdminTab>('overview');
   const [statusFilter, setStatusFilter] = useState<ClubStatusFilter>('published');
+  const [requestStatusFilter, setRequestStatusFilter] = useState<RequestStatusFilter>('pending');
   const [clubSearch, setClubSearch] = useState('');
   const [snapshot, setSnapshot] = useState<OrgClubsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -100,6 +128,17 @@ export const ClubsManagementPage: React.FC = () => {
   const [copiedClubId, setCopiedClubId] = useState<string | null>(null);
   const [modal, setModal] = useState<ActiveModalState>(null);
   const [modalBusy, setModalBusy] = useState(false);
+
+  // Applicant review / consent inspection & decision confirmation modals
+  const [reviewRequest, setReviewRequest] = useState<ClubMembershipRequestRecord | null>(null);
+  const [reviewDetail, setReviewDetail] = useState<ClubMembershipApplicationDetail | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [decisionModal, setDecisionModal] = useState<ReviewDecisionModalState>(null);
+  const [decisionNote, setDecisionNote] = useState('');
+  const [decisionBusy, setDecisionBusy] = useState(false);
+  const [avatarUrlMap, setAvatarUrlMap] = useState<Record<string, string>>({});
+  const handledSearchRef = useRef<string>('');
 
   // Create Club Form
   const [clubName, setClubName] = useState('');
@@ -201,15 +240,103 @@ export const ClubsManagementPage: React.FC = () => {
     void loadSnapshot();
   }, [loadSnapshot]);
 
-  // Accessible Escape-key dismissal for open confirmation/edit modals
+  // Accessible Escape-key dismissal for open confirmation/edit/review modals
   useEffect(() => {
-    if (!modal) return;
+    if (!modal && !reviewRequest && !decisionModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !modalBusy) setModal(null);
+      if (e.key !== 'Escape') return;
+      if (decisionModal && !decisionBusy) {
+        setDecisionModal(null);
+      } else if (reviewRequest && !decisionBusy) {
+        setReviewRequest(null);
+        setReviewDetail(null);
+      } else if (modal && !modalBusy) {
+        setModal(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modal, modalBusy]);
+  }, [modal, modalBusy, reviewRequest, decisionModal, decisionBusy]);
+
+  const openApplicationReviewModal = useCallback(async (req: ClubMembershipRequestRecord) => {
+    setReviewRequest(req);
+    setReviewDetail(null);
+    setReviewError(null);
+    setReviewLoading(true);
+    try {
+      const res = await fetchClubMembershipApplicationDetail(req.id);
+      if (res.error || !res.detail) {
+        setReviewError(res.error || 'Could not load detailed applicant profile.');
+      } else {
+        setReviewDetail(res.detail);
+      }
+    } finally {
+      setReviewLoading(false);
+    }
+  }, []);
+
+  // Deep-link synchronization (?club=<id>&tab=requests&request=<id>) from notification bell
+  useEffect(() => {
+    if (!snapshot || !location.search) return;
+    if (handledSearchRef.current === location.search) return;
+    const params = new URLSearchParams(location.search);
+    const paramClub = params.get('club');
+    const paramTab = params.get('tab') as ClubsAdminTab | null;
+    const paramRequest = params.get('request');
+
+    if (paramClub && snapshot.clubs.some((c) => c.id === paramClub)) {
+      setSelectedClubId(paramClub);
+    }
+    if (
+      paramTab &&
+      (['overview', 'requests', 'members', 'tiers', 'comms', 'audit'] as const).includes(paramTab)
+    ) {
+      setTab(paramTab);
+    }
+    if (paramRequest) {
+      const matchedReq = snapshot.requests.find((r) => r.id === paramRequest);
+      if (matchedReq) {
+        setTab('requests');
+        if (matchedReq.status === 'pending') setRequestStatusFilter('pending');
+        else setRequestStatusFilter('all');
+        void openApplicationReviewModal(matchedReq);
+      }
+    }
+    handledSearchRef.current = location.search;
+  }, [snapshot, location.search, openApplicationReviewModal]);
+
+  // Resolve signed avatar URLs for visible requests & roster members
+  useEffect(() => {
+    if (!snapshot) return;
+    const paths = new Set<string>();
+    for (const r of snapshot.requests || []) {
+      if (r.requester_avatar_path && !avatarUrlMap[r.requester_avatar_path]) {
+        paths.add(r.requester_avatar_path);
+      }
+    }
+    for (const m of snapshot.memberships || []) {
+      if (m.member_avatar_path && !avatarUrlMap[m.member_avatar_path]) {
+        paths.add(m.member_avatar_path);
+      }
+    }
+    if (paths.size === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      Array.from(paths).map(async (p) => [p, await getSignedAvatarUrl(p)] as const)
+    ).then((pairs) => {
+      if (cancelled) return;
+      const next: Record<string, string> = {};
+      for (const [p, url] of pairs) {
+        if (url) next[p] = url;
+      }
+      if (Object.keys(next).length > 0) {
+        setAvatarUrlMap((prev) => ({ ...prev, ...next }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot, avatarUrlMap]);
 
   const allClubs = useMemo(() => snapshot?.clubs || [], [snapshot]);
 
@@ -272,6 +399,20 @@ export const ClubsManagementPage: React.FC = () => {
   const clubRequests = useMemo(
     () => (snapshot?.requests || []).filter((r) => !activeClub || r.club_id === activeClub.id),
     [snapshot, activeClub]
+  );
+  const requestCounts = useMemo(() => {
+    const pending = clubRequests.filter((r) => r.status === 'pending').length;
+    const approved = clubRequests.filter((r) => r.status === 'approved').length;
+    const rejected = clubRequests.filter((r) => r.status === 'rejected').length;
+    const withdrawn = clubRequests.filter((r) => r.status === 'withdrawn').length;
+    return { pending, approved, rejected, withdrawn, all: clubRequests.length };
+  }, [clubRequests]);
+  const filteredClubRequests = useMemo(
+    () =>
+      clubRequests.filter((r) =>
+        requestStatusFilter === 'all' ? true : r.status === requestStatusFilter
+      ),
+    [clubRequests, requestStatusFilter]
   );
   const clubMemberships = useMemo(
     () => (snapshot?.memberships || []).filter((m) => !activeClub || m.club_id === activeClub.id),
@@ -586,6 +727,37 @@ export const ClubsManagementPage: React.FC = () => {
       setRedeemNotes('');
       showMsg('success', 'Benefit redemption recorded atomically.');
       await loadSnapshot();
+    }
+  };
+
+  const handleConfirmApplicationDecision = async () => {
+    if (!decisionModal || decisionBusy) return;
+    setDecisionBusy(true);
+    try {
+      const isApprove = decisionModal.type === 'approve';
+      const res = await reviewClubMembershipRequest({
+        request_id: decisionModal.req.id,
+        decision: isApprove ? 'approved' : 'rejected',
+        review_note: decisionNote.trim() || undefined,
+        initial_status: 'active',
+      });
+      if (res.error) {
+        showMsg('error', res.error);
+        return;
+      }
+      setDecisionModal(null);
+      setReviewRequest(null);
+      setReviewDetail(null);
+      setDecisionNote('');
+      showMsg(
+        'success',
+        isApprove
+          ? `${decisionModal.req.requester_name || 'Member'} approved & activated.`
+          : `Application from ${decisionModal.req.requester_name || 'applicant'} declined.`
+      );
+      await Promise.all([loadSnapshot(), refreshDbNotifications()]);
+    } finally {
+      setDecisionBusy(false);
     }
   };
 
@@ -1170,75 +1342,196 @@ export const ClubsManagementPage: React.FC = () => {
 
       {/* MEMBERSHIP REQUESTS */}
       {tab === 'requests' && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
-          <h2 className="text-sm font-extrabold text-[#051332]">Membership Applications</h2>
+        <div
+          className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4"
+          data-testid="club-requests-panel"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-extrabold text-[#051332]">Membership Applications</h2>
+              <p className="text-xs text-slate-500">
+                Inspect applicant profile, sports &amp; skill ratings, and shared-data consent before approving or declining.
+              </p>
+            </div>
+            <div className="inline-flex flex-wrap rounded-xl border border-slate-200 p-0.5 bg-slate-50 text-[11px] font-bold">
+              {(
+                [
+                  { id: 'pending', label: `Pending (${requestCounts.pending})` },
+                  { id: 'approved', label: `Approved (${requestCounts.approved})` },
+                  { id: 'rejected', label: `Declined (${requestCounts.rejected})` },
+                  { id: 'withdrawn', label: `Withdrawn (${requestCounts.withdrawn})` },
+                  { id: 'all', label: `All (${requestCounts.all})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setRequestStatusFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                    requestStatusFilter === f.id
+                      ? 'bg-[#051332] text-white'
+                      : 'text-slate-600 hover:text-[#051332]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {!canManageMembers ? (
             <p className="text-xs text-slate-500">
               Your club role does not include membership review permissions.
             </p>
-          ) : clubRequests.length === 0 ? (
-            <p className="text-xs text-slate-500">No membership requests found for this club.</p>
+          ) : filteredClubRequests.length === 0 ? (
+            <div className="p-6 rounded-xl bg-slate-50 border border-slate-100 text-center text-xs text-slate-500">
+              No {requestStatusFilter === 'rejected' ? 'declined' : requestStatusFilter} membership requests for this club.
+            </div>
           ) : (
-            <div className="space-y-2.5">
-              {clubRequests.map((req) => (
-                <div
-                  key={req.id}
-                  className="p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs"
-                >
-                  <div className="space-y-0.5">
-                    <p className="font-extrabold text-[#051332]">
-                      {req.requester_name || req.user_id.slice(0, 8)} ·{' '}
-                      <span className="uppercase text-[#155DFB]">{req.status}</span>
-                    </p>
-                    <p className="text-slate-500">
-                      Tier: {req.requested_tier_name || 'Standard'} · {formatManilaDate(req.created_at)}
-                    </p>
-                    {req.player_note && <p className="text-slate-700">&ldquo;{req.player_note}&rdquo;</p>}
-                  </div>
-                  {req.status === 'pending' && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isActiveClubArchived || !activeClub?.is_active}
-                        onClick={() =>
-                          void reviewClubMembershipRequest({
-                            request_id: req.id,
-                            decision: 'approved',
-                            initial_status: 'active',
-                          }).then((r) => {
-                            if (r.error) showMsg('error', r.error);
-                            else {
-                              showMsg('success', 'Member approved & activated.');
-                              void loadSnapshot();
-                            }
-                          })
-                        }
-                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 disabled:opacity-50 text-white font-bold cursor-pointer"
-                      >
-                        Approve Active
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void reviewClubMembershipRequest({
-                            request_id: req.id,
-                            decision: 'rejected',
-                          }).then((r) => {
-                            if (r.error) showMsg('error', r.error);
-                            else {
-                              showMsg('success', 'Request declined.');
-                              void loadSnapshot();
-                            }
-                          })
-                        }
-                        className="px-3.5 py-1.5 rounded-lg border border-red-200 text-red-700 font-bold cursor-pointer"
-                      >
-                        Reject
-                      </button>
+            <div className="space-y-3">
+              {filteredClubRequests.map((req) => {
+                const avatarSrc = req.requester_avatar_path
+                  ? avatarUrlMap[req.requester_avatar_path]
+                  : null;
+                const displayName = req.requester_name?.trim() || 'Player Profile';
+                const fullName =
+                  req.requester_full_name &&
+                  req.requester_full_name.trim().toLowerCase() !== displayName.toLowerCase()
+                    ? req.requester_full_name.trim()
+                    : null;
+                const primarySport = req.requester_sports?.[0];
+                const statusLabel =
+                  req.status === 'rejected'
+                    ? 'Declined'
+                    : req.status.charAt(0).toUpperCase() + req.status.slice(1);
+                const statusClasses =
+                  req.status === 'pending'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : req.status === 'approved'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : req.status === 'rejected'
+                        ? 'bg-red-50 text-red-800 border-red-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200';
+
+                return (
+                  <div
+                    key={req.id}
+                    data-testid={`membership-request-card-${req.id}`}
+                    className="p-4 rounded-xl border border-slate-200 hover:border-slate-300 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      {avatarSrc ? (
+                        <img
+                          src={avatarSrc}
+                          alt={displayName}
+                          referrerPolicy="no-referrer"
+                          className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-[#051332] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
+                          {getApplicantInitials(displayName)}
+                        </div>
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-extrabold text-[#051332]">{displayName}</p>
+                          {fullName && (
+                            <span className="text-slate-500 font-semibold">({fullName})</span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase ${statusClasses}`}
+                          >
+                            {statusLabel}
+                          </span>
+                          {req.consent_recorded ? (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#155DFB] text-[10px] font-bold">
+                              Consent Recorded
+                            </span>
+                          ) : req.is_legacy_without_consent ? (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                              Legacy Application
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                          {req.requester_city && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3 h-3 text-slate-400" />
+                              {req.requester_city}
+                              {req.requester_province ? `, ${req.requester_province}` : ''}
+                            </span>
+                          )}
+                          {primarySport && (
+                            <span className="font-semibold text-[#155DFB]">
+                              {primarySport.sport_type} · {primarySport.self_skill_level}
+                              {primarySport.verified_rating
+                                ? ` (Verified ${primarySport.verified_rating})`
+                                : ''}
+                            </span>
+                          )}
+                          <span>
+                            Tier: <strong>{req.requested_tier_name || 'Standard'}</strong>
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Calendar className="w-3 h-3" />
+                            Applied {formatManilaDate(req.created_at)}
+                          </span>
+                        </div>
+
+                        {req.player_note && (
+                          <p className="text-slate-700 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 line-clamp-2">
+                            &ldquo;{req.player_note}&rdquo;
+                          </p>
+                        )}
+                        {req.status === 'rejected' && req.review_note && (
+                          <p className="text-[11px] text-red-700">
+                            Decline note: {req.review_note}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))}
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-testid={`review-application-btn-${req.id}`}
+                        onClick={() => void openApplicationReviewModal(req)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#051332] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#155DFB]" />
+                        <span>Review Application</span>
+                      </button>
+
+                      {req.status === 'pending' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isActiveClubArchived || !activeClub?.is_active}
+                            onClick={() => {
+                              setDecisionNote('');
+                              setDecisionModal({ type: 'approve', req });
+                            }}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDecisionNote('');
+                              setDecisionModal({ type: 'decline', req });
+                            }}
+                            className="px-3.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
+                          >
+                            Decline
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1257,46 +1550,72 @@ export const ClubsManagementPage: React.FC = () => {
               <p className="text-xs text-slate-500">No members in roster yet.</p>
             ) : (
               <div className="space-y-2.5">
-                {clubMemberships.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <p className="font-extrabold text-[#051332]">
-                        {m.member_display_name || m.user_id.slice(0, 8)} ·{' '}
-                        <span className="font-mono text-slate-600">{m.membership_code}</span>
-                      </p>
-                      <p className="text-slate-500">
-                        {m.tier_name || 'Standard'} · Status: <strong>{m.status}</strong>
-                      </p>
-                    </div>
-                    <select
-                      aria-label="Change member status"
-                      value={m.status}
-                      onChange={(e) =>
-                        void updateClubMembershipStatus(
-                          m.id,
-                          e.target.value as ClubMembershipStatus,
-                          m.tier_id
-                        ).then((r) => {
-                          if (r.error) showMsg('error', r.error);
-                          else {
-                            showMsg('success', 'Membership status updated.');
-                            void loadSnapshot();
-                          }
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+                {clubMemberships.map((m) => {
+                  const memberAvatar = m.member_avatar_path
+                    ? avatarUrlMap[m.member_avatar_path]
+                    : null;
+                  const memberDisplay = m.member_display_name?.trim() || 'Club Member';
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs"
                     >
-                      <option value="active">active</option>
-                      <option value="pending_activation">pending_activation</option>
-                      <option value="suspended">suspended</option>
-                      <option value="expired">expired</option>
-                      <option value="cancelled">cancelled</option>
-                    </select>
-                  </div>
-                ))}
+                      <div className="flex items-center gap-3 min-w-0">
+                        {memberAvatar ? (
+                          <img
+                            src={memberAvatar}
+                            alt={memberDisplay}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-lg bg-[#051332] text-white font-extrabold text-[11px] flex items-center justify-center shrink-0">
+                            {getApplicantInitials(memberDisplay)}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-extrabold text-[#051332] truncate">
+                            {memberDisplay}
+                            {m.member_full_name &&
+                            m.member_full_name.trim().toLowerCase() !== memberDisplay.toLowerCase()
+                              ? ` (${m.member_full_name.trim()})`
+                              : ''}{' '}
+                            · <span className="font-mono text-slate-600">{m.membership_code}</span>
+                          </p>
+                          <p className="text-slate-500">
+                            {m.tier_name || 'Standard'}
+                            {m.member_city ? ` · ${m.member_city}` : ''} · Status:{' '}
+                            <strong>{m.status}</strong>
+                          </p>
+                        </div>
+                      </div>
+                      <select
+                        aria-label="Change member status"
+                        value={m.status}
+                        onChange={(e) =>
+                          void updateClubMembershipStatus(
+                            m.id,
+                            e.target.value as ClubMembershipStatus,
+                            m.tier_id
+                          ).then((r) => {
+                            if (r.error) showMsg('error', r.error);
+                            else {
+                              showMsg('success', 'Membership status updated.');
+                              void loadSnapshot();
+                            }
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+                      >
+                        <option value="active">active</option>
+                        <option value="pending_activation">pending_activation</option>
+                        <option value="suspended">suspended</option>
+                        <option value="expired">expired</option>
+                        <option value="cancelled">cancelled</option>
+                      </select>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2142,6 +2461,310 @@ export const ClubsManagementPage: React.FC = () => {
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
               >
                 {modalBusy ? 'Restoring...' : 'Confirm Restore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* APPLICANT REVIEW MODAL */}
+      {reviewRequest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="applicant-review-modal-title"
+          data-testid="application-review-modal"
+          className="fixed inset-0 z-50 bg-[#051332]/65 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !decisionBusy) {
+              setReviewRequest(null);
+              setReviewDetail(null);
+            }
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
+            <div className="px-6 py-4 bg-[#051332] text-white flex items-center justify-between gap-3 sticky top-0 z-10">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#38BDF8]">
+                  Membership Application Review
+                </p>
+                <h2 id="applicant-review-modal-title" className="text-base font-extrabold">
+                  {reviewDetail?.applicant.display_name ||
+                    reviewRequest.requester_name ||
+                    'Applicant Profile'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewRequest(null);
+                  setReviewDetail(null);
+                }}
+                aria-label="Close review modal"
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 text-xs">
+              {reviewLoading ? (
+                <div className="py-10 text-center text-slate-500">
+                  Loading verified applicant details...
+                </div>
+              ) : reviewError ? (
+                <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900">
+                  {reviewError}
+                </div>
+              ) : (
+                (() => {
+                  const applicant = reviewDetail?.applicant;
+                  const reqData = reviewDetail?.request || reviewRequest;
+                  const consentRec = reviewDetail?.consent_record;
+                  const displayName = applicant?.display_name || reqData.requester_name || 'Player';
+                  const fullName = applicant?.full_name || reqData.requester_full_name;
+                  const avatarPath = applicant?.avatar_path || reqData.requester_avatar_path;
+                  const avatarSrc = avatarPath ? avatarUrlMap[avatarPath] : null;
+                  const sports = applicant?.sports || reqData.requester_sports || [];
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+                        <div className="flex items-center gap-3.5">
+                          {avatarSrc ? (
+                            <img
+                              src={avatarSrc}
+                              alt={displayName}
+                              referrerPolicy="no-referrer"
+                              className="w-14 h-14 rounded-2xl object-cover border border-slate-200"
+                            />
+                          ) : (
+                            <div className="w-14 h-14 rounded-2xl bg-[#051332] text-white font-extrabold text-base flex items-center justify-center">
+                              {getApplicantInitials(displayName)}
+                            </div>
+                          )}
+                          <div className="space-y-1">
+                            <p className="text-base font-extrabold text-[#051332]">{displayName}</p>
+                            {fullName && (
+                              <p className="text-slate-600 font-semibold">Full Name: {fullName}</p>
+                            )}
+                            <p className="text-slate-500">
+                              {applicant?.city || reqData.requester_city || 'Location not provided'}
+                              {(applicant?.province || reqData.requester_province)
+                                ? `, ${applicant?.province || reqData.requester_province}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right space-y-1">
+                          <span className="inline-block px-2.5 py-1 rounded-lg bg-slate-100 text-[#051332] font-bold uppercase text-[11px]">
+                            {reqData.status === 'rejected' ? 'Declined' : reqData.status}
+                          </span>
+                          <p className="text-[11px] text-slate-500">
+                            Requested Tier: <strong>{reqData.requested_tier_name || 'Standard'}</strong>
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Applied {formatManilaDateTime(reqData.created_at)}
+                          </p>
+                          {(applicant?.registered_at || reqData.requester_account_created_at) && (
+                            <p className="text-[11px] text-slate-500">
+                              Member Since{' '}
+                              {formatManilaDate(
+                                (applicant?.registered_at || reqData.requester_account_created_at)!
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {(applicant?.bio || reqData.requester_bio) && (
+                        <div className="space-y-1">
+                          <p className="font-bold text-[#051332] uppercase tracking-wider text-[11px]">
+                            Player Bio &amp; Experience
+                          </p>
+                          <p className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-slate-700 leading-relaxed">
+                            {applicant?.bio || reqData.requester_bio}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="space-y-1">
+                        <p className="font-bold text-[#051332] uppercase tracking-wider text-[11px]">
+                          Reason for Joining / Application Note
+                        </p>
+                        <p className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-slate-700 leading-relaxed">
+                          {reqData.player_note || 'No additional application message provided.'}
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="font-bold text-[#051332] uppercase tracking-wider text-[11px]">
+                          Sports &amp; Skill Ratings (Self-Reported vs Verified)
+                        </p>
+                        {sports.length === 0 ? (
+                          <p className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-slate-500">
+                            No sports listed on profile.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {sports.map((sp) => (
+                              <div
+                                key={sp.sport_type}
+                                className="p-3 rounded-xl border border-slate-200 bg-white space-y-1"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="font-extrabold text-[#051332]">{sp.sport_type}</span>
+                                  {sp.is_primary && (
+                                    <span className="text-[10px] font-bold text-[#155DFB]">Primary</span>
+                                  )}
+                                </div>
+                                <p className="text-slate-600 capitalize">
+                                  Self-Reported Skill: <strong>{sp.self_skill_level}</strong>
+                                </p>
+                                <p className="text-slate-600">
+                                  Verified Rating:{' '}
+                                  <strong>
+                                    {sp.verified_rating !== null && sp.verified_rating !== undefined
+                                      ? `${sp.verified_rating} (${sp.rating_system || 'LockACourt Verified'})`
+                                      : 'Unverified'}
+                                  </strong>
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-3.5 rounded-xl border border-slate-200 bg-[#F5F7FA] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#051332] flex items-center gap-1.5">
+                            <ShieldCheck className="w-4 h-4 text-[#155DFB]" />
+                            Data-Sharing Consent Record
+                          </span>
+                          {consentRec && (
+                            <span className="text-[11px] font-mono text-emerald-700 font-bold">
+                              {consentRec.consent_version} ·{' '}
+                              {formatManilaDateTime(consentRec.consented_at)}
+                            </span>
+                          )}
+                        </div>
+                        {consentRec ? (
+                          <>
+                            <p className="text-slate-700">{consentRec.consent_statement}</p>
+                            <p className="text-[11px] text-slate-500">
+                              Shared profile fields:{' '}
+                              {consentRec.shared_fields.join(', ')}
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-amber-800">
+                            {applicant?.legacy_notice ||
+                              'Legacy application submitted before profile data-sharing consent tracking. Extended profile attributes are suppressed.'}
+                          </p>
+                        )}
+                      </div>
+
+                      {reqData.status === 'pending' && canManageMembers && (
+                        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDecisionNote('');
+                              setDecisionModal({ type: 'decline', req: reqData });
+                            }}
+                            className="px-4 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
+                          >
+                            Decline Application
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isActiveClubArchived || !activeClub?.is_active}
+                            onClick={() => {
+                              setDecisionNote('');
+                              setDecisionModal({ type: 'approve', req: reqData });
+                            }}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                          >
+                            Approve Active Membership
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* APPROVE / DECLINE CONFIRMATION MODAL */}
+      {decisionModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="application-decision-modal"
+          className="fixed inset-0 z-[60] bg-[#051332]/65 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !decisionBusy) setDecisionModal(null);
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 text-xs shadow-2xl">
+            <h2 className="text-base font-extrabold text-[#051332]">
+              {decisionModal.type === 'approve'
+                ? 'Approve Club Membership?'
+                : 'Decline Membership Application?'}
+            </h2>
+            <p className="text-slate-600 leading-relaxed">
+              {decisionModal.type === 'approve'
+                ? `Activate ${decisionModal.req.requester_name || 'this player'} in ${activeClub?.name || 'this club'} (${decisionModal.req.requested_tier_name || 'Standard'})? The player will immediately receive an approval notification.`
+                : `Decline ${decisionModal.req.requester_name || 'this player'}'s membership request? You may include a brief explanation that will be shared in their notification and club tracker.`}
+            </p>
+            <div>
+              <label className="block font-bold text-[#051332] mb-1">
+                {decisionModal.type === 'approve'
+                  ? 'Welcome / Review Note (Optional)'
+                  : 'Decline Reason (Optional, max 400 chars)'}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={400}
+                value={decisionNote}
+                onChange={(e) => setDecisionNote(e.target.value.slice(0, 400))}
+                placeholder={
+                  decisionModal.type === 'approve'
+                    ? 'Welcome to the club!'
+                    : 'e.g. Roster for this division is currently at capacity.'
+                }
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 resize-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={decisionBusy}
+                onClick={() => setDecisionModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-application-decision-btn"
+                disabled={decisionBusy}
+                onClick={() => void handleConfirmApplicationDecision()}
+                className={`px-4 py-2 rounded-xl text-white font-bold cursor-pointer disabled:opacity-50 ${
+                  decisionModal.type === 'approve'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {decisionBusy
+                  ? 'Processing...'
+                  : decisionModal.type === 'approve'
+                    ? 'Confirm Approval'
+                    : 'Confirm Decline'}
               </button>
             </div>
           </div>

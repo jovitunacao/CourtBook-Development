@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
   MapPin,
@@ -15,8 +15,8 @@ import {
   fetchMyClubMembershipsAndRequests,
   fetchPublicClubsDirectory,
   resolveClubMediaUrl,
-  submitClubMembershipRequest,
 } from '../lib/clubsService';
+import { MembershipConsentModal } from '../components/clubs/MembershipConsentModal';
 import type {
   ClubMembershipRecord,
   ClubMembershipRequestRecord,
@@ -25,7 +25,8 @@ import type {
 
 export const ClubsDirectoryPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user, isDemoSession } = useSupabaseAuth();
+  const location = useLocation();
+  const { user, isDemoSession, playerProfile, refreshPlayerProfile } = useSupabaseAuth();
 
   const [clubs, setClubs] = useState<ClubRecord[]>([]);
   const [memberships, setMemberships] = useState<ClubMembershipRecord[]>([]);
@@ -36,6 +37,7 @@ export const ClubsDirectoryPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [sportFilter, setSportFilter] = useState('all');
   const [cityFilter, setCityFilter] = useState('all');
+  const [consentModalClub, setConsentModalClub] = useState<ClubRecord | null>(null);
 
   const loadClubs = useCallback(async () => {
     setLoading(true);
@@ -118,21 +120,24 @@ export const ClubsDirectoryPage: React.FC = () => {
     });
   }, [clubs, query, sportFilter, cityFilter]);
 
-  const handleQuickApply = async (club: ClubRecord) => {
-    setActionNotice(null);
-    const res = await submitClubMembershipRequest(club.id);
-    if (!res.success) {
-      setActionNotice({ type: 'error', text: res.error || 'Unable to join club.' });
-      return;
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const applyClubId = params.get('applyClub');
+    if (applyClubId && user && !isDemoSession && clubs.length > 0) {
+      const targetClub = clubs.find((c) => c.id === applyClubId);
+      if (targetClub) {
+        setConsentModalClub(targetClub);
+        params.delete('applyClub');
+        const nextSearch = params.toString();
+        navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
+      }
     }
-    setActionNotice({
-      type: 'success',
-      text:
-        res.outcome === 'joined_active'
-          ? `Joined ${club.name}! Your membership pass is active in your Player Portal.`
-          : `Membership request sent to ${club.name}.`,
-    });
-    await loadClubs();
+  }, [location.pathname, location.search, clubs, user, isDemoSession, navigate]);
+
+  const handleOpenApplyConsent = (club: ClubRecord) => {
+    setActionNotice(null);
+    void refreshPlayerProfile();
+    setConsentModalClub(club);
   };
 
   return (
@@ -373,7 +378,7 @@ export const ClubsDirectoryPage: React.FC = () => {
                       ) : club.join_policy !== 'invite_only' ? (
                         <button
                           type="button"
-                          onClick={() => void handleQuickApply(club)}
+                          onClick={() => handleOpenApplyConsent(club)}
                           className="ml-auto px-3.5 py-2 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold cursor-pointer"
                         >
                           {club.join_policy === 'open' ? 'Join Club' : 'Request Membership'}
@@ -387,6 +392,24 @@ export const ClubsDirectoryPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <MembershipConsentModal
+        isOpen={Boolean(consentModalClub)}
+        club={consentModalClub}
+        playerProfile={playerProfile}
+        onClose={() => setConsentModalClub(null)}
+        onSuccess={({ outcome, clubName }) => {
+          setConsentModalClub(null);
+          setActionNotice({
+            type: 'success',
+            text:
+              outcome === 'joined_active'
+                ? `Joined ${clubName}! Your membership pass is active in your Player Portal.`
+                : `Membership request sent to ${clubName}.`,
+          });
+          void loadClubs();
+        }}
+      />
     </div>
   );
 };

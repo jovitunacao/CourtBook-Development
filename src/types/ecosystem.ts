@@ -198,15 +198,62 @@ export interface ClubMembershipBenefit {
   is_active: boolean;
 }
 
+export type NotificationAudience = 'admin' | 'player';
+
+export type DbNotificationCategory =
+  | 'club_membership_request'
+  | 'club_membership_approved'
+  | 'club_membership_declined'
+  | 'club_membership_withdrawn'
+  | 'club_membership_joined'
+  | 'system';
+
+export interface DbNotificationRecord {
+  id: string;
+  recipient_user_id: string;
+  audience: NotificationAudience;
+  category: DbNotificationCategory;
+  severity: 'info' | 'high';
+  title: string;
+  message: string;
+  action_label: string | null;
+  target_path: string | null;
+  organization_id: string | null;
+  facility_id: string | null;
+  club_id: string | null;
+  request_id: string | null;
+  actor_user_id: string | null;
+  metadata: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface ApplicantSportSummary {
+  sport_type: string;
+  self_skill_level: SelfSkillLevel;
+  verified_rating: number | null;
+  rating_system: string | null;
+  preferred_hand?: PreferredHand | null;
+  play_style?: string | null;
+  is_primary: boolean;
+}
+
 export interface ClubMembershipRequestRecord {
   id: string;
   club_id: string;
   club_name?: string;
+  club_slug?: string;
   club_is_active?: boolean;
   club_deleted_at?: string | null;
   user_id: string;
   requester_name?: string;
+  requester_full_name?: string | null;
+  requester_avatar_path?: string | null;
   requester_city?: string | null;
+  requester_province?: string | null;
+  requester_bio?: string | null;
+  requester_account_created_at?: string | null;
+  requester_sports?: ApplicantSportSummary[];
   requested_tier_id: string | null;
   requested_tier_name?: string | null;
   status: MembershipRequestStatus;
@@ -214,6 +261,33 @@ export interface ClubMembershipRequestRecord {
   review_note: string | null;
   reviewed_at: string | null;
   created_at: string;
+  consent_recorded?: boolean;
+  consent_version?: string | null;
+  consent_timestamp?: string | null;
+  data_sharing_scope?: string[] | null;
+  is_legacy_without_consent?: boolean;
+}
+
+export interface ClubMembershipApplicationDetail {
+  request: ClubMembershipRequestRecord;
+  applicant: {
+    display_name: string;
+    full_name: string | null;
+    avatar_path: string | null;
+    city: string | null;
+    province: string | null;
+    bio: string | null;
+    registered_at: string | null;
+    sports: ApplicantSportSummary[];
+    legacy_notice: string | null;
+  };
+  consent_record: {
+    id: string;
+    consent_version: string;
+    consent_statement: string;
+    shared_fields: string[];
+    consented_at: string;
+  } | null;
 }
 
 export interface ClubMembershipRecord {
@@ -225,6 +299,9 @@ export interface ClubMembershipRecord {
   club_deleted_at?: string | null;
   user_id: string;
   member_display_name?: string;
+  member_full_name?: string | null;
+  member_avatar_path?: string | null;
+  member_city?: string | null;
   tier_id: string | null;
   tier_name?: string | null;
   status: ClubMembershipStatus;
