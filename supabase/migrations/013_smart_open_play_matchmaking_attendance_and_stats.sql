@@ -705,6 +705,359 @@ $$;
 REVOKE ALL ON FUNCTION public.join_free_open_play_session(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_free_open_play_session(UUID) TO authenticated;
 
+-- Update create_open_play_checkout_hold to enforce 013 club/tier/skill eligibility
+-- on paid Open Play sessions while preserving 010b lock order, hold caps, and 5% fee.
+CREATE OR REPLACE FUNCTION public.create_open_play_checkout_hold(
+    p_session_id UUID,
+    p_user_id UUID,
+    p_idempotency_key TEXT,
+    p_provider_name TEXT DEFAULT 'hitpay'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_clean_key TEXT;
+    v_clean_provider VARCHAR(50);
+    v_session public.open_play_sessions%ROWTYPE;
+    v_fac RECORD;
+    v_settings RECORD;
+    v_elig JSONB;
+    v_existing_reg public.open_play_registrations%ROWTYPE;
+    v_existing_pay public.payments%ROWTYPE;
+    v_confirmed_count INT := 0;
+    v_held_count INT := 0;
+    v_expired_ids UUID[];
+    v_hold_minutes INT := 15;
+    v_hold_expires_at TIMESTAMPTZ;
+    v_conf_code TEXT;
+    v_new_reg public.open_play_registrations%ROWTYPE;
+    v_new_payment_id UUID;
+    v_comm_rate NUMERIC(6, 4) := 0.0500;
+    v_comm_amount NUMERIC(10, 2);
+    v_owner_share NUMERIC(10, 2);
+    v_user_exists BOOLEAN := false;
+    v_user_email TEXT := NULL;
+BEGIN
+    v_clean_key := NULLIF(trim(COALESCE(p_idempotency_key, '')), '');
+    IF v_clean_key IS NULL OR length(v_clean_key) < 16 OR length(v_clean_key) > 128 THEN
+        RAISE EXCEPTION 'Invalid idempotency_key length. Must be between 16 and 128 characters.';
+    END IF;
+
+    IF p_session_id IS NULL THEN
+        RAISE EXCEPTION 'Session ID is required.';
+    END IF;
+
+    IF p_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required: Valid customer user_id is required to Pay to Join.';
+    END IF;
+
+    SELECT EXISTS (SELECT 1 FROM auth.users WHERE id = p_user_id),
+           (SELECT email FROM auth.users WHERE id = p_user_id)
+    INTO v_user_exists, v_user_email;
+
+    IF NOT v_user_exists THEN
+        RAISE EXCEPTION 'Authentication required: Customer account does not exist.';
+    END IF;
+
+    v_clean_provider := lower(trim(COALESCE(p_provider_name, 'hitpay')));
+    IF v_clean_provider != 'hitpay' THEN
+        RAISE EXCEPTION 'Paid Open Play checkout currently supports HitPay sandbox only.';
+    END IF;
+
+    -- Lock session FIRST in deterministic lock order (open_play_sessions -> open_play_registrations -> payments)
+    SELECT * INTO v_session
+    FROM public.open_play_sessions
+    WHERE id = p_session_id
+    FOR UPDATE;
+
+    IF NOT FOUND OR v_session.is_demo THEN
+        RAISE EXCEPTION 'Open Play session not found.';
+    END IF;
+
+    IF v_session.status = 'cancelled' THEN
+        RAISE EXCEPTION 'This Open Play session has been cancelled.';
+    END IF;
+    IF v_session.status = 'completed' THEN
+        RAISE EXCEPTION 'This Open Play session has already ended.';
+    END IF;
+    IF v_session.status = 'in_progress' THEN
+        RAISE EXCEPTION 'This Open Play session is already in progress and registration is closed.';
+    END IF;
+    IF v_session.status != 'published' THEN
+        RAISE EXCEPTION 'This Open Play session is not open for public registration.';
+    END IF;
+
+    SELECT COALESCE(ARRAY(
+        SELECT r.id
+        FROM public.open_play_registrations r
+        WHERE r.session_id = v_session.id
+          AND r.status = 'pending_payment'
+          AND r.hold_expires_at IS NOT NULL
+          AND r.hold_expires_at <= now()
+          AND NOT public.is_open_play_reg_protected_by_hitpay_grace(r.id, r.hold_expires_at)
+        ORDER BY r.id
+        FOR UPDATE
+    ), ARRAY[]::UUID[]) INTO v_expired_ids;
+
+    IF cardinality(v_expired_ids) > 0 THEN
+        UPDATE public.open_play_registrations
+        SET status = 'expired',
+            expired_at = COALESCE(expired_at, now()),
+            updated_at = now()
+        WHERE id = ANY(v_expired_ids);
+
+        SELECT COUNT(*)::INT INTO v_held_count
+        FROM public.open_play_registrations
+        WHERE session_id = v_session.id
+          AND status = 'pending_payment';
+
+        UPDATE public.open_play_sessions
+        SET held_participants_count = v_held_count,
+            updated_at = now()
+        WHERE id = v_session.id
+        RETURNING * INTO v_session;
+    END IF;
+
+    SELECT id, name, is_active, is_demo INTO v_fac
+    FROM public.facilities
+    WHERE id = v_session.facility_id
+    FOR SHARE;
+
+    IF NOT FOUND OR NOT v_fac.is_active OR v_fac.is_demo THEN
+        RAISE EXCEPTION 'Open Play session is currently unavailable for this venue.';
+    END IF;
+
+    SELECT is_enabled, default_hold_minutes INTO v_settings
+    FROM public.open_play_settings
+    WHERE facility_id = v_session.facility_id
+    FOR SHARE;
+
+    IF NOT FOUND OR NOT v_settings.is_enabled THEN
+        RAISE EXCEPTION 'Open Play is currently disabled for this facility.';
+    END IF;
+
+    v_elig := public.verify_open_play_entry_eligibility(v_session.id, p_user_id);
+    IF NOT COALESCE((v_elig->>'eligible')::boolean, false) THEN
+        RAISE EXCEPTION '%', COALESCE(v_elig->>'reason', 'You are not eligible to join this Open Play session.');
+    END IF;
+
+    IF COALESCE(v_session.price_per_participant, 0.00) <= 0.00 THEN
+        RAISE EXCEPTION 'Paid checkout is only available for paid Open Play sessions (price_per_participant > 0).';
+    END IF;
+
+    IF now() >= v_session.end_time THEN
+        RAISE EXCEPTION 'This Open Play session has already ended.';
+    END IF;
+    IF now() < v_session.registration_opens_at THEN
+        RAISE EXCEPTION 'Registration has not opened yet for this Open Play session.';
+    END IF;
+    IF now() > v_session.registration_closes_at THEN
+        RAISE EXCEPTION 'Registration is closed for this Open Play session.';
+    END IF;
+
+    SELECT * INTO v_existing_reg
+    FROM public.open_play_registrations
+    WHERE session_id = v_session.id
+      AND user_id = p_user_id
+      AND status IN ('pending_payment', 'confirmed')
+    FOR UPDATE;
+
+    IF FOUND THEN
+        IF v_existing_reg.status = 'confirmed' THEN
+            RAISE EXCEPTION 'You already have an active spot in this Open Play session.';
+        END IF;
+
+        SELECT * INTO v_existing_pay
+        FROM public.payments
+        WHERE open_play_registration_id = v_existing_reg.id
+        ORDER BY created_at DESC
+        FOR UPDATE
+        LIMIT 1;
+
+        IF FOUND AND v_existing_pay.status IN ('pending', 'processing', 'requires_action') THEN
+            RETURN jsonb_build_object(
+                'success', true,
+                'reused_existing_hold', true,
+                'idempotent_replayed', (
+                    v_existing_pay.checkout_session_id IS NOT NULL
+                    AND v_existing_pay.checkout_session_id NOT LIKE 'cs_pending_%'
+                    AND NULLIF(trim(COALESCE(v_existing_pay.verified_capture_evidence->>'checkout_url', '')), '') IS NOT NULL
+                ),
+                'target_type', 'open_play',
+                'open_play_registration_id', v_existing_reg.id,
+                'session_id', v_session.id,
+                'facility_id', v_session.facility_id,
+                'organization_id', v_session.organization_id,
+                'facility_name', v_fac.name,
+                'session_title', v_session.title,
+                'confirmation_code', v_existing_reg.confirmation_code,
+                'registration_status', v_existing_reg.status,
+                'hold_expires_at', v_existing_reg.hold_expires_at,
+                'payment_id', v_existing_pay.id,
+                'payment_status', v_existing_pay.status,
+                'provider_name', v_existing_pay.provider_name,
+                'checkout_session_id', v_existing_pay.checkout_session_id,
+                'checkout_url', NULLIF(trim(COALESCE(v_existing_pay.verified_capture_evidence->>'checkout_url', '')), ''),
+                'expected_amount', v_existing_pay.expected_amount,
+                'currency', v_existing_pay.currency,
+                'customer_email', v_user_email
+            );
+        END IF;
+
+        UPDATE public.open_play_registrations
+        SET status = 'expired',
+            expired_at = COALESCE(expired_at, now()),
+            updated_at = now()
+        WHERE id = v_existing_reg.id;
+
+        SELECT COUNT(*)::INT INTO v_held_count
+        FROM public.open_play_registrations
+        WHERE session_id = v_session.id
+          AND status = 'pending_payment';
+
+        UPDATE public.open_play_sessions
+        SET held_participants_count = v_held_count,
+            updated_at = now()
+        WHERE id = v_session.id
+        RETURNING * INTO v_session;
+    END IF;
+
+    SELECT COUNT(*) FILTER (WHERE status = 'confirmed')::INT,
+           COUNT(*) FILTER (WHERE status = 'pending_payment')::INT
+    INTO v_confirmed_count, v_held_count
+    FROM public.open_play_registrations
+    WHERE session_id = v_session.id;
+
+    v_confirmed_count := GREATEST(v_confirmed_count, v_session.confirmed_participants_count);
+    v_held_count := GREATEST(v_held_count, v_session.held_participants_count);
+
+    IF (v_confirmed_count + v_held_count) >= v_session.max_participants THEN
+        RAISE EXCEPTION 'This Open Play session is full. No spots remaining.';
+    END IF;
+
+    SELECT default_commission_rate INTO v_comm_rate
+    FROM public.platform_billing_config
+    WHERE id = 1;
+    IF NOT FOUND OR v_comm_rate IS NULL THEN
+        v_comm_rate := 0.0500;
+    END IF;
+
+    v_comm_amount := ROUND(v_session.price_per_participant * v_comm_rate, 2);
+    v_owner_share := v_session.price_per_participant - v_comm_amount;
+
+    v_hold_minutes := LEAST(GREATEST(COALESCE(v_settings.default_hold_minutes, 15), 5), 30);
+    v_hold_expires_at := now() + (v_hold_minutes || ' minutes')::INTERVAL;
+    v_conf_code := public.generate_open_play_confirmation_code();
+
+    INSERT INTO public.open_play_registrations (
+        session_id,
+        organization_id,
+        facility_id,
+        user_id,
+        status,
+        amount_due,
+        currency,
+        confirmation_code,
+        hold_expires_at,
+        last_checkout_idempotency_key,
+        joined_at
+    ) VALUES (
+        v_session.id,
+        v_session.organization_id,
+        v_session.facility_id,
+        p_user_id,
+        'pending_payment',
+        v_session.price_per_participant,
+        'PHP',
+        v_conf_code,
+        v_hold_expires_at,
+        v_clean_key,
+        now()
+    )
+    RETURNING * INTO v_new_reg;
+
+    UPDATE public.open_play_sessions
+    SET held_participants_count = v_held_count + 1,
+        updated_at = now()
+    WHERE id = v_session.id;
+
+    INSERT INTO public.payments (
+        organization_id,
+        facility_id,
+        reservation_id,
+        open_play_registration_id,
+        provider_name,
+        status,
+        currency,
+        expected_amount,
+        commission_rate,
+        commission_amount,
+        owner_gross_share,
+        expires_at,
+        verified_capture_evidence
+    ) VALUES (
+        v_session.organization_id,
+        v_session.facility_id,
+        NULL,
+        v_new_reg.id,
+        v_clean_provider,
+        'pending',
+        'PHP',
+        v_session.price_per_participant,
+        v_comm_rate,
+        v_comm_amount,
+        v_owner_share,
+        v_hold_expires_at,
+        jsonb_build_object(
+            'target_type', 'open_play',
+            'open_play_session_id', v_session.id,
+            'confirmation_code', v_new_reg.confirmation_code
+        )
+    )
+    RETURNING id INTO v_new_payment_id;
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'reused_existing_hold', false,
+        'idempotent_replayed', false,
+        'target_type', 'open_play',
+        'open_play_registration_id', v_new_reg.id,
+        'session_id', v_session.id,
+        'facility_id', v_session.facility_id,
+        'organization_id', v_session.organization_id,
+        'facility_name', v_fac.name,
+        'session_title', v_session.title,
+        'confirmation_code', v_new_reg.confirmation_code,
+        'registration_status', v_new_reg.status,
+        'hold_expires_at', v_new_reg.hold_expires_at,
+        'payment_id', v_new_payment_id,
+        'payment_status', 'pending',
+        'provider_name', v_clean_provider,
+        'checkout_session_id', NULL,
+        'checkout_url', NULL,
+        'expected_amount', v_session.price_per_participant,
+        'currency', 'PHP',
+        'customer_email', v_user_email
+    );
+EXCEPTION
+    WHEN unique_violation THEN
+        RAISE EXCEPTION 'You already have an active spot in this Open Play session.';
+    WHEN check_violation THEN
+        IF SQLERRM ~* 'chk_open_play_capacity_in_bounds' THEN
+            RAISE EXCEPTION 'This Open Play session is full. No spots remaining.';
+        END IF;
+        RAISE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_open_play_checkout_hold(UUID, UUID, TEXT, TEXT)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_open_play_checkout_hold(UUID, UUID, TEXT, TEXT)
+    TO service_role;
+
 -- Enriched listing RPC (exposes club & skill eligibility flags without breaking 010a signature)
 CREATE OR REPLACE FUNCTION public.get_ecosystem_open_play_sessions(
     p_sport_type TEXT DEFAULT NULL,
@@ -792,10 +1145,20 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_session public.open_play_sessions%ROWTYPE;
+    v_clean_scope TEXT := COALESCE(NULLIF(trim(p_access_scope), ''), 'public');
+    v_tier_id UUID;
 BEGIN
     SELECT * INTO v_session FROM public.open_play_sessions WHERE id = p_session_id FOR UPDATE;
     IF NOT FOUND OR NOT public.is_facility_staff(v_session.facility_id) THEN
         RAISE EXCEPTION 'Unauthorized or Open Play session not found.';
+    END IF;
+
+    IF v_clean_scope NOT IN ('public', 'members_only', 'tier_restricted') THEN
+        RAISE EXCEPTION 'Invalid Open Play access_scope.';
+    END IF;
+
+    IF v_clean_scope IN ('members_only', 'tier_restricted') AND p_club_id IS NULL THEN
+        RAISE EXCEPTION 'Select a club assigned to this facility when restricting Open Play access.';
     END IF;
 
     IF p_club_id IS NOT NULL AND NOT EXISTS (
@@ -805,10 +1168,24 @@ BEGIN
         RAISE EXCEPTION 'Selected club is not assigned to this facility.';
     END IF;
 
+    IF p_allowed_tier_ids IS NOT NULL AND array_length(p_allowed_tier_ids, 1) > 0 THEN
+        IF p_club_id IS NULL THEN
+            RAISE EXCEPTION 'Club is required when restricting by membership tier.';
+        END IF;
+        FOREACH v_tier_id IN ARRAY p_allowed_tier_ids LOOP
+            IF NOT EXISTS (
+                SELECT 1 FROM public.club_membership_tiers t
+                WHERE t.id = v_tier_id AND t.club_id = p_club_id
+            ) THEN
+                RAISE EXCEPTION 'All allowed tiers must belong to the selected club.';
+            END IF;
+        END LOOP;
+    END IF;
+
     UPDATE public.open_play_sessions
-    SET access_scope = COALESCE(p_access_scope, 'public'),
-        club_id = p_club_id,
-        allowed_tier_ids = p_allowed_tier_ids,
+    SET access_scope = v_clean_scope,
+        club_id = CASE WHEN v_clean_scope = 'public' THEN NULL ELSE p_club_id END,
+        allowed_tier_ids = CASE WHEN v_clean_scope = 'tier_restricted' THEN p_allowed_tier_ids ELSE NULL END,
         min_skill_level = NULLIF(trim(COALESCE(p_min_skill_level, '')), ''),
         max_skill_level = NULLIF(trim(COALESCE(p_max_skill_level, '')), ''),
         auto_matchmaking_enabled = COALESCE(p_auto_matchmaking_enabled, TRUE),
@@ -1088,6 +1465,10 @@ BEGIN
         RAISE EXCEPTION 'Only in-progress matches can be completed.';
     END IF;
 
+    IF p_team_a_score IS NULL OR p_team_b_score IS NULL OR p_team_a_score < 0 OR p_team_b_score < 0 THEN
+        RAISE EXCEPTION 'Valid non-negative match scores are required.';
+    END IF;
+
     SELECT * INTO v_session FROM public.open_play_sessions WHERE id = v_match.session_id;
 
     v_win_side := CASE
@@ -1183,6 +1564,9 @@ BEGIN
     IF v_match.status != 'completed' THEN
         RAISE EXCEPTION 'Only completed matches can have their scores corrected.';
     END IF;
+    IF p_team_a_score IS NULL OR p_team_b_score IS NULL OR p_team_a_score < 0 OR p_team_b_score < 0 THEN
+        RAISE EXCEPTION 'Valid non-negative match scores are required.';
+    END IF;
     IF NULLIF(trim(COALESCE(p_reason, '')), '') IS NULL THEN
         RAISE EXCEPTION 'Correction reason is required for audit trail.';
     END IF;
@@ -1224,6 +1608,36 @@ BEGIN
             points_against = v_pa,
             updated_at = now()
         WHERE match_id = v_match.id AND user_id = v_p.user_id;
+
+        DECLARE
+            v_sess_wins INT := 0;
+            v_sess_losses INT := 0;
+            v_sess_streak INT := 0;
+            v_hist RECORD;
+        BEGIN
+            SELECT
+                COUNT(*) FILTER (WHERE did_win)::INT,
+                COUNT(*) FILTER (WHERE NOT did_win AND NOT did_draw)::INT
+            INTO v_sess_wins, v_sess_losses
+            FROM public.player_match_stats
+            WHERE session_id = v_match.session_id AND user_id = v_p.user_id;
+
+            FOR v_hist IN
+                SELECT did_win FROM public.player_match_stats
+                WHERE session_id = v_match.session_id AND user_id = v_p.user_id
+                ORDER BY played_at DESC, created_at DESC NULLS LAST
+            LOOP
+                EXIT WHEN NOT v_hist.did_win;
+                v_sess_streak := v_sess_streak + 1;
+            END LOOP;
+
+            UPDATE public.open_play_attendance
+            SET wins_count = v_sess_wins,
+                losses_count = v_sess_losses,
+                consecutive_wins = v_sess_streak,
+                updated_at = now()
+            WHERE session_id = v_match.session_id AND user_id = v_p.user_id;
+        END;
 
         PERFORM public.recompute_player_sport_stats(v_p.user_id, v_session.sport_type);
     END LOOP;

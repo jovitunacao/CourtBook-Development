@@ -185,19 +185,32 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
       };
     }
 
+    const shouldConfigureAccess =
+      (input.accessScope && input.accessScope !== 'public') ||
+      Boolean(input.minSkillLevel || input.maxSkillLevel) ||
+      input.autoMatchmakingEnabled === false ||
+      Boolean(input.clubId) ||
+      (draftModalMode === 'edit' && editingSession?.access_scope !== 'public');
+
     if (draftModalMode === 'edit' && editingSession) {
       const res = await updateOpenPlayDraftViaRpc(editingSession.id, input);
       if (res.success) {
-        if (input.accessScope && input.accessScope !== 'public') {
-          await configureOpenPlaySessionAccess({
+        if (shouldConfigureAccess) {
+          const accessRes = await configureOpenPlaySessionAccess({
             sessionId: editingSession.id,
-            accessScope: input.accessScope,
+            accessScope: input.accessScope ?? 'public',
             clubId: input.clubId ?? null,
             allowedTierIds: input.allowedTierIds ?? [],
             minSkillLevel: input.minSkillLevel ?? null,
             maxSkillLevel: input.maxSkillLevel ?? null,
             autoMatchmakingEnabled: input.autoMatchmakingEnabled ?? true,
           });
+          if (!accessRes.success) {
+            return {
+              success: false,
+              error: accessRes.error || 'Could not update session access eligibility.',
+            };
+          }
         }
         showNotice('success', `Draft "${input.title.trim()}" updated.`);
         await loadSnapshot();
@@ -209,16 +222,22 @@ export const OpenPlayStaffPage: React.FC<OpenPlayStaffPageProps> = ({ settings }
       isDemo: isFacilityDemo,
     });
     if (res.success && res.data?.session_id) {
-      if (input.accessScope && input.accessScope !== 'public') {
-        await configureOpenPlaySessionAccess({
+      if (shouldConfigureAccess) {
+        const accessRes = await configureOpenPlaySessionAccess({
           sessionId: res.data.session_id,
-          accessScope: input.accessScope,
+          accessScope: input.accessScope ?? 'public',
           clubId: input.clubId ?? null,
           allowedTierIds: input.allowedTierIds ?? [],
           minSkillLevel: input.minSkillLevel ?? null,
           maxSkillLevel: input.maxSkillLevel ?? null,
           autoMatchmakingEnabled: input.autoMatchmakingEnabled ?? true,
         });
+        if (!accessRes.success) {
+          return {
+            success: false,
+            error: accessRes.error || 'Draft saved, but club/skill restriction settings failed to apply.',
+          };
+        }
       }
       showNotice(
         'success',

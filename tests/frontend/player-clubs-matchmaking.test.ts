@@ -21,6 +21,11 @@ import {
   getEligibleAvailablePlayers,
   suggestNextDoublesMatch,
 } from '../../src/lib/matchmakingEngine';
+import {
+  getClubPublicUrl,
+  resolveClubMediaUrl,
+  slugifyClubName,
+} from '../../src/lib/clubsService';
 import type { OpenPlayLiveParticipant, OpenPlayMatchRecord } from '../../src/types/ecosystem';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -265,6 +270,43 @@ async function main() {
         (aIds.join(',') === 'p3,p4' && bIds.join(',') === 'p1,p2'),
       true
     );
+  });
+
+  await test('6. Club slug generation, public URL builder & media path validator behave deterministically', () => {
+    assert.equal(slugifyClubName('BGC Pickleball Club'), 'bgc-pickleball-club');
+    assert.equal(slugifyClubName('Café Smash BGC!'), 'cafe-smash-bgc');
+    assert.equal(slugifyClubName('A'), 'a-club');
+    assert.equal(slugifyClubName('   ---   '), 'club');
+    assert.equal(getClubPublicUrl('bgc-pickleball-club'), 'https://lockacourt.com/clubs/bgc-pickleball-club');
+
+    // Path safety checks in resolveClubMediaUrl
+    assert.equal(resolveClubMediaUrl(null), null);
+    assert.equal(resolveClubMediaUrl('clubs/33333333-3333-4333-8333-333333333301/44444444-4444-4444-8444-444444444401/../evil.png'), null);
+    assert.equal(resolveClubMediaUrl('javascript:alert(1)'), null);
+    assert.equal(resolveClubMediaUrl('https://cdn.lockacourt.test/clubs/hero.webp'), 'https://cdn.lockacourt.test/clubs/hero.webp');
+  });
+
+  await test('7. Clubs management, discovery, and public pages preserve UX improvements & security constraints', () => {
+    const clubsAdminSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/admin/ClubsManagementPage.tsx'), 'utf8');
+    assert.equal(clubsAdminSrc.includes('Public URL preview'), true);
+    assert.equal(clubsAdminSrc.includes('Edit Club &amp; Media'), true);
+    assert.equal(clubsAdminSrc.includes('Archive Club'), true);
+    assert.equal(clubsAdminSrc.includes('Restore Club'), true);
+    assert.equal(clubsAdminSrc.includes('setClubPublishedStatus'), true);
+    assert.equal(clubsAdminSrc.includes('setClubSlug'), false, 'Create Club must not keep manual slug state');
+
+    const playerDashSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/player/PlayerDashboardPage.tsx'), 'utf8');
+    assert.equal(playerDashSrc.includes('clubsDiscoverError'), true);
+    assert.equal(playerDashSrc.includes('refreshClubDiscovery'), true);
+    assert.equal(playerDashSrc.includes('referrerPolicy="no-referrer"'), true);
+
+    const directorySrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/ClubsDirectoryPage.tsx'), 'utf8');
+    assert.equal(directorySrc.includes('Unable to load public clubs'), true);
+    assert.equal(directorySrc.includes('referrerPolicy="no-referrer"'), true);
+
+    const publicClubSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/PublicClubPage.tsx'), 'utf8');
+    assert.equal(publicClubSrc.includes('Copy Club Link'), true);
+    assert.equal(publicClubSrc.includes('referrerPolicy="no-referrer"'), true);
   });
 
   console.log(`\n=== Results: ${passed} passed, ${failed} failed ===\n`);

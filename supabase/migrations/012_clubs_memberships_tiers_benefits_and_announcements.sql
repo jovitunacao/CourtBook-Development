@@ -1221,6 +1221,14 @@ BEGIN
         RAISE EXCEPTION 'Permission denied to create club events.';
     END IF;
 
+    IF p_linked_open_play_session_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.open_play_sessions s
+        WHERE s.id = p_linked_open_play_session_id
+          AND s.organization_id = v_club.organization_id
+    ) THEN
+        RAISE EXCEPTION 'Linked Open Play session must belong to the same organization.';
+    END IF;
+
     INSERT INTO public.club_events (
         club_id, organization_id, title, description, sport_type, location_label,
         starts_at, ends_at, visibility, target_tier_id, linked_open_play_session_id, created_by
@@ -1427,15 +1435,20 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
+    v_is_org_admin BOOLEAN := FALSE;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required.';
     END IF;
 
-    IF NOT EXISTS (
+    SELECT EXISTS (
         SELECT 1 FROM public.organization_members om
-        WHERE om.organization_id = p_organization_id AND om.user_id = v_uid
-    ) AND NOT EXISTS (
+        WHERE om.organization_id = p_organization_id
+          AND om.user_id = v_uid
+          AND om.role IN ('owner', 'admin')
+    ) INTO v_is_org_admin;
+
+    IF NOT v_is_org_admin AND NOT EXISTS (
         SELECT 1 FROM public.club_officers co
         WHERE co.organization_id = p_organization_id AND co.user_id = v_uid
     ) THEN
@@ -1452,10 +1465,19 @@ BEGIN
                 'facility_ids', COALESCE((SELECT array_agg(cf.facility_id) FROM public.club_facilities cf WHERE cf.club_id = c.id), ARRAY[]::UUID[]),
                 'facility_names', COALESCE((SELECT array_agg(f.name ORDER BY f.name) FROM public.club_facilities cf JOIN public.facilities f ON f.id = cf.facility_id WHERE cf.club_id = c.id), ARRAY[]::TEXT[]),
                 'active_member_count', (SELECT COUNT(*)::INT FROM public.club_memberships cm WHERE cm.club_id = c.id AND cm.status = 'active'),
-                'pending_requests_count', (SELECT COUNT(*)::INT FROM public.club_membership_requests r WHERE r.club_id = c.id AND r.status = 'pending'),
+                'pending_requests_count', CASE
+                    WHEN v_is_org_admin OR public.has_club_permission(c.id, ARRAY['club_admin','membership_officer'])
+                        THEN (SELECT COUNT(*)::INT FROM public.club_membership_requests r WHERE r.club_id = c.id AND r.status = 'pending')
+                    ELSE 0
+                END,
                 'created_at', c.created_at
             ) ORDER BY c.created_at DESC)
-            FROM public.clubs c WHERE c.organization_id = p_organization_id
+            FROM public.clubs c
+            WHERE c.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(c.id, ARRAY['club_admin','membership_officer','event_organizer','club_moderator'])
+              )
         ), '[]'::jsonb),
         'requests', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -1471,6 +1493,10 @@ BEGIN
             LEFT JOIN public.player_profiles pp ON pp.user_id = r.user_id
             LEFT JOIN public.club_membership_tiers t ON t.id = r.requested_tier_id
             WHERE r.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(r.club_id, ARRAY['club_admin','membership_officer'])
+              )
         ), '[]'::jsonb),
         'memberships', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -1484,13 +1510,22 @@ BEGIN
             LEFT JOIN public.player_profiles pp ON pp.user_id = cm.user_id
             LEFT JOIN public.club_membership_tiers t ON t.id = cm.tier_id
             WHERE cm.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(cm.club_id, ARRAY['club_admin','membership_officer'])
+              )
         ), '[]'::jsonb),
         'tiers', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
                 'id', t.id, 'club_id', t.club_id, 'name', t.name, 'description', t.description,
                 'display_price_label', t.display_price_label, 'duration_days', t.duration_days, 'is_active', t.is_active, 'display_order', t.display_order
             ) ORDER BY t.display_order ASC)
-            FROM public.club_membership_tiers t WHERE t.organization_id = p_organization_id
+            FROM public.club_membership_tiers t
+            WHERE t.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(t.club_id, ARRAY['club_admin','membership_officer','event_organizer','club_moderator'])
+              )
         ), '[]'::jsonb),
         'benefits', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -1503,11 +1538,19 @@ BEGIN
             FROM public.club_membership_benefits b
             LEFT JOIN public.club_membership_tiers t ON t.id = b.tier_id
             WHERE b.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(b.club_id, ARRAY['club_admin','membership_officer','event_organizer','club_moderator'])
+              )
         ), '[]'::jsonb),
         'officers', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
                 'id', co.id, 'club_id', co.club_id, 'club_name', c.name, 'user_id', co.user_id,
-                'display_name', COALESCE(pp.display_name, u.email, 'Club Officer'),
+                'display_name', CASE
+                    WHEN v_is_org_admin OR public.has_club_permission(co.club_id, ARRAY['club_admin'])
+                        THEN COALESCE(pp.display_name, u.email, 'Club Officer')
+                    ELSE COALESCE(pp.display_name, 'Club Officer')
+                END,
                 'role', co.role, 'created_at', co.created_at
             ) ORDER BY co.created_at DESC)
             FROM public.club_officers co
@@ -1515,6 +1558,10 @@ BEGIN
             LEFT JOIN public.player_profiles pp ON pp.user_id = co.user_id
             LEFT JOIN auth.users u ON u.id = co.user_id
             WHERE co.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(co.club_id, ARRAY['club_admin','membership_officer','event_organizer','club_moderator'])
+              )
         ), '[]'::jsonb),
         'announcements', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -1524,6 +1571,10 @@ BEGIN
             FROM public.club_announcements a
             JOIN public.clubs c ON c.id = a.club_id
             WHERE a.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(a.club_id, ARRAY['club_admin','membership_officer','event_organizer','club_moderator'])
+              )
         ), '[]'::jsonb),
         'events', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -1535,6 +1586,10 @@ BEGIN
             FROM public.club_events e
             JOIN public.clubs c ON c.id = e.club_id
             WHERE e.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(e.club_id, ARRAY['club_admin','membership_officer','event_organizer','club_moderator'])
+              )
         ), '[]'::jsonb),
         'audit_events', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -1542,7 +1597,12 @@ BEGIN
                 'actor_user_id', ae.actor_user_id, 'target_user_id', ae.target_user_id,
                 'summary', ae.summary, 'metadata', ae.metadata, 'created_at', ae.created_at
             ) ORDER BY ae.created_at DESC)
-            FROM public.club_audit_events ae WHERE ae.organization_id = p_organization_id
+            FROM public.club_audit_events ae
+            WHERE ae.organization_id = p_organization_id
+              AND (
+                  v_is_org_admin
+                  OR public.has_club_permission(ae.club_id, ARRAY['club_admin','membership_officer'])
+              )
         ), '[]'::jsonb)
     );
 END;
@@ -1781,5 +1841,126 @@ $$;
 
 REVOKE ALL ON FUNCTION public.verify_ecosystem_qr_pass(UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.verify_ecosystem_qr_pass(UUID, TEXT) TO authenticated;
+
+-- Upgrade discover_players now that club_memberships exists so 'members_or_connections'
+-- includes shared active club members as well as accepted player connections.
+CREATE OR REPLACE FUNCTION public.discover_players(
+    p_sport_type TEXT DEFAULT NULL,
+    p_city TEXT DEFAULT NULL,
+    p_skill_level TEXT DEFAULT NULL,
+    p_looking_only BOOLEAN DEFAULT FALSE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_rows JSONB;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Sign in to discover players.';
+    END IF;
+
+    SELECT COALESCE(jsonb_agg(row_obj ORDER BY looking_for_games DESC, display_name ASC), '[]'::jsonb)
+    INTO v_rows
+    FROM (
+        SELECT
+            pp.looking_for_games,
+            pp.display_name,
+            jsonb_build_object(
+                'user_id', pp.user_id,
+                'display_name', pp.display_name,
+                'username', pp.username,
+                'avatar_path', pp.avatar_path,
+                'city', pp.city,
+                'province', pp.province,
+                'bio', pp.bio,
+                'looking_for_games', pp.looking_for_games,
+                'primary_sport', (
+                    SELECT ps.sport_type FROM public.player_sports ps
+                    WHERE ps.user_id = pp.user_id ORDER BY ps.is_primary DESC, ps.created_at ASC LIMIT 1
+                ),
+                'primary_skill_level', (
+                    SELECT ps.self_skill_level FROM public.player_sports ps
+                    WHERE ps.user_id = pp.user_id ORDER BY ps.is_primary DESC, ps.created_at ASC LIMIT 1
+                ),
+                'verified_rating', (
+                    SELECT ps.verified_rating FROM public.player_sports ps
+                    WHERE ps.user_id = pp.user_id ORDER BY ps.is_primary DESC, ps.created_at ASC LIMIT 1
+                ),
+                'connection_status', COALESCE((
+                    SELECT CASE
+                        WHEN pc.status = 'accepted' THEN 'accepted'
+                        WHEN pc.status = 'pending' AND pc.requester_user_id = v_uid THEN 'pending_outgoing'
+                        WHEN pc.status = 'pending' AND pc.recipient_user_id = v_uid THEN 'pending_incoming'
+                        ELSE 'none'
+                    END
+                    FROM public.player_connections pc
+                    WHERE (pc.requester_user_id = v_uid AND pc.recipient_user_id = pp.user_id)
+                       OR (pc.recipient_user_id = v_uid AND pc.requester_user_id = pp.user_id)
+                    LIMIT 1
+                ), 'none'),
+                'sports', COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                        'id', s.id,
+                        'user_id', s.user_id,
+                        'sport_type', s.sport_type,
+                        'self_skill_level', s.self_skill_level,
+                        'verified_rating', s.verified_rating,
+                        'rating_system', s.rating_system,
+                        'preferred_hand', s.preferred_hand,
+                        'play_style', s.play_style,
+                        'is_primary', s.is_primary
+                    ) ORDER BY s.is_primary DESC)
+                    FROM public.player_sports s WHERE s.user_id = pp.user_id
+                ), '[]'::jsonb)
+            ) AS row_obj
+        FROM public.player_profiles pp
+        WHERE pp.user_id != v_uid
+          AND pp.discoverable = TRUE
+          AND pp.profile_visibility IN ('public', 'members_or_connections')
+          AND NOT public.are_players_blocked(v_uid, pp.user_id)
+          AND (
+              pp.profile_visibility = 'public'
+              OR EXISTS (
+                  SELECT 1 FROM public.player_connections pc
+                  WHERE pc.status = 'accepted'
+                    AND ((pc.requester_user_id = v_uid AND pc.recipient_user_id = pp.user_id)
+                      OR (pc.recipient_user_id = v_uid AND pc.requester_user_id = pp.user_id))
+              )
+              OR EXISTS (
+                  SELECT 1
+                  FROM public.club_memberships cm_me
+                  JOIN public.club_memberships cm_other ON cm_other.club_id = cm_me.club_id
+                  WHERE cm_me.user_id = v_uid
+                    AND cm_other.user_id = pp.user_id
+                    AND cm_me.status = 'active'
+                    AND cm_other.status = 'active'
+                    AND (cm_me.expires_at IS NULL OR cm_me.expires_at > now())
+                    AND (cm_other.expires_at IS NULL OR cm_other.expires_at > now())
+              )
+          )
+          AND (NOT COALESCE(p_looking_only, FALSE) OR pp.looking_for_games = TRUE)
+          AND (NULLIF(trim(COALESCE(p_city, '')), '') IS NULL OR lower(COALESCE(pp.city, '')) LIKE '%' || lower(trim(p_city)) || '%')
+          AND (
+              NULLIF(trim(COALESCE(p_sport_type, '')), '') IS NULL
+              OR EXISTS (
+                  SELECT 1 FROM public.player_sports ps
+                  WHERE ps.user_id = pp.user_id
+                    AND lower(trim(ps.sport_type)) = lower(trim(p_sport_type))
+                    AND (NULLIF(trim(COALESCE(p_skill_level, '')), '') IS NULL OR ps.self_skill_level = p_skill_level)
+              )
+          )
+    ) sub;
+
+    RETURN v_rows;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.discover_players(TEXT, TEXT, TEXT, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.discover_players(TEXT, TEXT, TEXT, BOOLEAN) TO authenticated;
 
 COMMIT;

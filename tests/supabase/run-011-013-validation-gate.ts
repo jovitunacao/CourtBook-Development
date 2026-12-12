@@ -93,6 +93,17 @@ async function createDb(pgcryptoInExtensions: boolean = false): Promise<PGlite> 
   `);
 
   for (const file of MIGRATIONS) {
+    if (file === '011_player_accounts_profiles_and_rebook_readiness.sql') {
+      const preflightSql = fs.readFileSync(
+        path.join(ROOT_DIR, 'supabase/verification/preflight_011_013_readonly.sql'),
+        'utf8'
+      );
+      const stmts = preflightSql.split(';').map((s) => s.trim()).filter(Boolean);
+      for (const stmt of stmts) {
+        const r = await db.query<{ ok: boolean }>(stmt);
+        assert.equal(r.rows[0]?.ok, true, `Preflight assertion failed on: ${stmt.slice(0, 60)}`);
+      }
+    }
     const sql = fs.readFileSync(path.join(ROOT_DIR, 'supabase/migrations', file), 'utf8');
     await db.exec(sql);
   }
@@ -211,7 +222,7 @@ async function main() {
     }
 
     const postflightSql = fs.readFileSync(
-      path.join(ROOT_DIR, 'supabase/migrations/postflight_011_013_verify.sql'),
+      path.join(ROOT_DIR, 'supabase/verification/postflight_011_013_verify.sql'),
       'utf8'
     );
     const statements = postflightSql.split(';').map((s) => s.trim()).filter(Boolean);
@@ -562,6 +573,477 @@ async function main() {
         }),
       /Valid TV display token/
     );
+  });
+
+  await test('5. members_or_connections privacy hides from strangers even when discoverable, allows shared club members & accepted connections', async () => {
+    const MEMBER_PRIV = '22222222-2222-4222-8222-222222222205';
+    const STRANGER = '22222222-2222-4222-8222-222222222206';
+    await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, 'priv@lockacourt.test'), ($2, 'stranger@lockacourt.test')`, [MEMBER_PRIV, STRANGER]);
+
+    await asRole(db, 'authenticated', MEMBER_PRIV, async () => {
+      await db.query(
+        `SELECT public.upsert_my_player_profile('Lowkey Member', 'Lowkey Full', NULL, 'Taguig', 'NCR', NULL, 'members_or_connections', TRUE, TRUE, TRUE, FALSE, NULL)`
+      );
+      await db.query(
+        `SELECT public.upsert_my_player_sport('Pickleball', 'intermediate', 'right', 'Balanced', TRUE)`
+      );
+    });
+    await asRole(db, 'authenticated', STRANGER, async () => {
+      await db.query(
+        `SELECT public.upsert_my_player_profile('Stranger Player', 'Stranger Full', NULL, 'Taguig', 'NCR', NULL, 'public', TRUE, TRUE, TRUE, FALSE, NULL)`
+      );
+      await db.query(
+        `SELECT public.upsert_my_player_sport('Pickleball', 'intermediate', 'right', 'Balanced', TRUE)`
+      );
+    });
+
+    // Stranger cannot discover MEMBER_PRIV despite discoverable = TRUE
+    const strangerList = await asRole(db, 'authenticated', STRANGER, async () => {
+      const r = await db.query<{ res: any[] }>(`SELECT public.discover_players('Pickleball', 'Taguig', NULL, FALSE) AS res`);
+      return r.rows[0].res;
+    });
+    assert.equal(strangerList.some((p) => p.user_id === MEMBER_PRIV), false, 'Stranger must not see members_or_connections profile');
+
+    // Approve MEMBER_PRIV into Club 1 -> PLAYER_1 (also Club 1 member) CAN see MEMBER_PRIV
+    let reqPriv = '';
+    await asRole(db, 'authenticated', MEMBER_PRIV, async () => {
+      const r = await db.query<{ res: any }>(`SELECT public.submit_club_membership_request($1::uuid, NULL, NULL) AS res`, [clubId]);
+      reqPriv = r.rows[0].res.request_id;
+    });
+    await asRole(db, 'authenticated', OWNER_A, async () => {
+      await db.query(`SELECT public.review_club_membership_request($1::uuid, 'approved', NULL, NULL, 'active')`, [reqPriv]);
+    });
+
+    const peerMemberList = await asRole(db, 'authenticated', PLAYER_1, async () => {
+      const r = await db.query<{ res: any[] }>(`SELECT public.discover_players('Pickleball', 'Taguig', NULL, FALSE) AS res`);
+      return r.rows[0].res;
+    });
+    assert.equal(peerMemberList.some((p) => p.user_id === MEMBER_PRIV), true, 'Shared active club member should see members_or_connections profile');
+
+    // Accepted connection also grants visibility to an accepted connection outside the club
+    let connId = '';
+    await asRole(db, 'authenticated', MEMBER_PRIV, async () => {
+      const c = await db.query<{ res: any }>(`SELECT public.send_player_connection_request($1::uuid) AS res`, [STRANGER]);
+      connId = c.rows[0].res.id;
+    });
+    await asRole(db, 'authenticated', STRANGER, async () => {
+      await db.query(`SELECT public.respond_player_connection_request($1::uuid, 'accepted')`, [connId]);
+    });
+    const strangerAfterAccept = await asRole(db, 'authenticated', STRANGER, async () => {
+      const r = await db.query<{ res: any[] }>(`SELECT public.discover_players('Pickleball', 'Taguig', NULL, FALSE) AS res`);
+      return r.rows[0].res;
+    });
+    assert.equal(strangerAfterAccept.some((p) => p.user_id === MEMBER_PRIV), true, 'Accepted connection should see members_or_connections profile');
+  });
+
+  await test('6. Club officer roles are strictly scoped by role and club, prevent escalation, and block org staff/cross-org links', async () => {
+    const MEM_OFF = '77777777-7777-4777-8777-777777777701';
+    const EVT_ORG = '77777777-7777-4777-8777-777777777702';
+    const CLUB_MOD = '77777777-7777-4777-8777-777777777703';
+    const ORG_STAFF = '77777777-7777-4777-8777-777777777704';
+    const CLUB_2_ID_RES = await asRole(db, 'authenticated', OWNER_A, async () => {
+      const r = await db.query<{ res: any }>(
+        `SELECT public.create_club($1::uuid, 'Second BGC Club', 'second-bgc-club', NULL, 'public', 'approval_required', ARRAY['Pickleball'], 'Taguig', 'NCR', ARRAY[$2::uuid]) AS res`,
+        [ORG_A, FAC_A]
+      );
+      return r.rows[0].res.club_id as string;
+    });
+
+    await db.query(
+      `INSERT INTO auth.users (id, email) VALUES
+         ($1, 'memoff@lockacourt.test'),
+         ($2, 'evtorg@lockacourt.test'),
+         ($3, 'mod@lockacourt.test'),
+         ($4, 'orgstaff@lockacourt.test')`,
+      [MEM_OFF, EVT_ORG, CLUB_MOD, ORG_STAFF]
+    );
+    await db.query(
+      `INSERT INTO public.organization_members (organization_id, user_id, role) VALUES ($1, $2, 'staff')`,
+      [ORG_A, ORG_STAFF]
+    );
+
+    // Owner assigns scoped officers on Club 1 ONLY
+    await asRole(db, 'authenticated', OWNER_A, async () => {
+      await db.query(`SELECT public.assign_club_officer($1::uuid, $2::uuid, 'membership_officer')`, [clubId, MEM_OFF]);
+      await db.query(`SELECT public.assign_club_officer($1::uuid, $2::uuid, 'event_organizer')`, [clubId, EVT_ORG]);
+      await db.query(`SELECT public.assign_club_officer($1::uuid, $2::uuid, 'club_moderator')`, [clubId, CLUB_MOD]);
+    });
+
+    // Org 'staff' must NOT receive club admin snapshot for ORG_A
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', ORG_STAFF, async () => {
+          await db.query(`SELECT public.get_org_clubs_snapshot($1::uuid)`, [ORG_A]);
+        }),
+      /Not authorized/i
+    );
+
+    // membership_officer snapshot only sees Club 1, NOT Club 2, and has email masked
+    const memOffSnap = await asRole(db, 'authenticated', MEM_OFF, async () => {
+      const r = await db.query<{ res: any }>(`SELECT public.get_org_clubs_snapshot($1::uuid) AS res`, [ORG_A]);
+      return r.rows[0].res;
+    });
+    assert.equal(memOffSnap.clubs.length, 1);
+    assert.equal(memOffSnap.clubs[0].id, clubId);
+    assert.equal(memOffSnap.clubs.some((c: any) => c.id === CLUB_2_ID_RES), false);
+    assert.equal(
+      memOffSnap.officers.every((o: any) => !o.email && !String(o.display_name || '').includes('@')),
+      true
+    );
+
+    // membership_officer cannot escalate (assign officers / create tiers / manage Club 2)
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', MEM_OFF, async () => {
+          await db.query(`SELECT public.assign_club_officer($1::uuid, $2::uuid, 'club_admin')`, [clubId, MEM_OFF]);
+        }),
+      /owners\/admins or club admins/i
+    );
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', MEM_OFF, async () => {
+          await db.query(`SELECT public.create_club_tier($1::uuid, 'Platinum', NULL, NULL, NULL)`, [clubId]);
+        }),
+      /requires organization or club admin permission/i
+    );
+    // membership_officer CANNOT approve or manage Club 2 requests
+    let c2ReqId = '';
+    await asRole(db, 'authenticated', PLAYER_1, async () => {
+      const r = await db.query<{ res: any }>(`SELECT public.submit_club_membership_request($1::uuid, NULL, NULL) AS res`, [CLUB_2_ID_RES]);
+      c2ReqId = r.rows[0].res.request_id;
+    });
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', MEM_OFF, async () => {
+          await db.query(`SELECT public.review_club_membership_request($1::uuid, 'approved', NULL, NULL, 'active')`, [c2ReqId]);
+        }),
+      /Permission denied/i
+    );
+
+    // Owner approves Club 2 membership, then verify membership_officer scoped to Club 1 still cannot touch Club 2 membership
+    let memId2 = '';
+    await asRole(db, 'authenticated', OWNER_A, async () => {
+      const r = await db.query<{ res: any }>(`SELECT public.review_club_membership_request($1::uuid, 'approved', NULL, NULL, 'active') AS res`, [c2ReqId]);
+      memId2 = r.rows[0].res.membership_id;
+    });
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', MEM_OFF, async () => {
+          await db.query(`SELECT public.update_club_membership_status($1::uuid, 'paused', NULL, NULL)`, [memId2]);
+        }),
+      /Permission denied/i
+    );
+
+    // event_organizer can create Club 1 event, CANNOT approve memberships or see requests/memberships/audit in snapshot
+    const evtSnap = await asRole(db, 'authenticated', EVT_ORG, async () => {
+      const r = await db.query<{ res: any }>(`SELECT public.get_org_clubs_snapshot($1::uuid) AS res`, [ORG_A]);
+      return r.rows[0].res;
+    });
+    assert.equal(evtSnap.requests.length, 0);
+    assert.equal(evtSnap.memberships.length, 0);
+    assert.equal(evtSnap.audit_events.length, 0);
+
+    await asRole(db, 'authenticated', EVT_ORG, async () => {
+      const ev = await db.query<{ res: any }>(
+        `SELECT public.create_club_event($1::uuid, 'Saturday Socials', 'Club rally', 'Pickleball', 'BGC', now() + interval '2 days', NULL, 'members', NULL, NULL) AS res`,
+        [clubId]
+      );
+      assert.equal(ev.rows[0].res.success, true);
+    });
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', EVT_ORG, async () => {
+          await db.query(`SELECT public.review_club_membership_request($1::uuid, 'approved', NULL, NULL, 'active')`, [c2ReqId]);
+        }),
+      /Permission denied/i
+    );
+
+    // Cross-org Open Play session link inside create_club_event must fail
+    const SESS_ORG_B = '66666666-6666-4666-8666-666666666699';
+    await db.exec(`
+      INSERT INTO public.open_play_sessions (
+        id, organization_id, facility_id, title, sport_type, skill_level, rotation_mode,
+        session_date, start_time, end_time, registration_opens_at, registration_closes_at,
+        price_per_participant, currency, min_participants, max_participants, status, is_demo, created_by
+      ) VALUES (
+        '${SESS_ORG_B}', '${ORG_B}', '${FAC_B}', 'Org B Event', 'Pickleball', 'all_levels', 'winners_stay',
+        ((now() AT TIME ZONE 'Asia/Manila')::date + 2),
+        ((((now() AT TIME ZONE 'Asia/Manila')::date + 2)::text || ' 18:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
+        ((((now() AT TIME ZONE 'Asia/Manila')::date + 2)::text || ' 20:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
+        now() - interval '1 hour', now() + interval '12 hours',
+        0.00, 'PHP', 2, 12, 'draft', FALSE, '${OWNER_B}'
+      );
+    `);
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', OWNER_A, async () => {
+          await db.query(
+            `SELECT public.create_club_event($1::uuid, 'Cross Org Link', NULL, 'Pickleball', 'BGC', now() + interval '1 day', NULL, 'public', NULL, $2::uuid)`,
+            [clubId, SESS_ORG_B]
+          );
+        }),
+      /same organization/i
+    );
+
+    // club_moderator can post announcements in Club 1, CANNOT create events or manage memberships
+    await asRole(db, 'authenticated', CLUB_MOD, async () => {
+      const an = await db.query<{ res: any }>(
+        `SELECT public.create_club_announcement($1::uuid, 'Mod Notice', 'Please bring balls', 'members', NULL, FALSE) AS res`,
+        [clubId]
+      );
+      assert.equal(an.rows[0].res.success, true);
+    });
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', CLUB_MOD, async () => {
+          await db.query(
+            `SELECT public.create_club_event($1::uuid, 'Unauthorized Event', NULL, 'Pickleball', NULL, now() + interval '1 day', NULL, 'members', NULL, NULL)`,
+            [clubId]
+          );
+        }),
+      /Permission denied/i
+    );
+  });
+
+  await test('7. Paid Open Play enforces club restriction in checkout hold, preserves 5% commission, and score correction syncs attendance streaks', async () => {
+    const SESS_PAID_CLUB = '66666666-6666-4666-8666-666666666602';
+    const NON_MEM = '22222222-2222-4222-8222-222222222209';
+    await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, 'nonmem@lockacourt.test')`, [NON_MEM]);
+
+    await db.exec(`
+      INSERT INTO public.open_play_sessions (
+        id, organization_id, facility_id, title, sport_type, skill_level, rotation_mode,
+        session_date, start_time, end_time, registration_opens_at, registration_closes_at,
+        price_per_participant, currency, min_participants, max_participants, status, is_demo, created_by,
+        club_id, access_scope
+      ) VALUES (
+        '${SESS_PAID_CLUB}', '${ORG_A}', '${FAC_A}', 'Paid Club Masters', 'Pickleball', 'all_levels', 'winners_stay',
+        ((now() AT TIME ZONE 'Asia/Manila')::date + 3),
+        ((((now() AT TIME ZONE 'Asia/Manila')::date + 3)::text || ' 18:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
+        ((((now() AT TIME ZONE 'Asia/Manila')::date + 3)::text || ' 20:00:00')::timestamp AT TIME ZONE 'Asia/Manila'),
+        now() - interval '1 hour', now() + interval '12 hours',
+        250.00, 'PHP', 2, 8, 'draft', FALSE, '${OWNER_A}',
+        '${clubId}', 'members_only'
+      );
+      INSERT INTO public.open_play_session_courts (session_id, organization_id, facility_id, court_id) VALUES
+        ('${SESS_PAID_CLUB}', '${ORG_A}', '${FAC_A}', '${COURT_A2}');
+    `);
+
+    await asRole(db, 'authenticated', OWNER_A, async () => {
+      await db.query(`SELECT public.publish_open_play_session($1::uuid)`, [SESS_PAID_CLUB]);
+    });
+    // Verify configure_open_play_session_access rejects members_only with NULL club_id
+    await assert.rejects(
+      () =>
+        asRole(db, 'authenticated', OWNER_A, async () => {
+          await db.query(`SELECT public.configure_open_play_session_access($1::uuid, 'members_only', NULL, NULL, NULL, NULL, TRUE)`, [SESS_PAID_CLUB]);
+        }),
+      /Select a club assigned to this facility/i
+    );
+
+    // Paid checkout hold must reject non-member!
+    await assert.rejects(
+      () =>
+        asRole(db, 'service_role', null, async () => {
+          await db.query(
+            `SELECT public.create_open_play_checkout_hold($1::uuid, $2::uuid, 'idemp_nonmem_paid', 'hitpay')`,
+            [SESS_PAID_CLUB, NON_MEM]
+          );
+        }),
+      /restricted to active club members/i
+    );
+
+    // Active member PLAYER_1 can hold & settle paid spot with intact 5% commission split (12.50 / 237.50)
+    const hold = await asRole(db, 'service_role', null, async () => {
+      const h = await db.query<{ res: any }>(
+        `SELECT public.create_open_play_checkout_hold($1::uuid, $2::uuid, 'idemp_mem_paid_013', 'hitpay') AS res`,
+        [SESS_PAID_CLUB, PLAYER_1]
+      );
+      const d = h.rows[0].res;
+      await db.query(
+        `SELECT public.bind_provider_checkout_session($1::uuid, NULL, 'hitpay', 'hp_req_013_paid', 'https://sandbox.hit-pay.com/pay/013paid', 'idemp_bind_013_paid')`,
+        [d.payment_id]
+      );
+      return d;
+    });
+
+    const whPayload = JSON.stringify({
+      id: 'hp_evt_013_paid',
+      payment_request_id: 'hp_req_013_paid',
+      payment_id: 'hp_pay_013_paid',
+      status: 'completed',
+      amount: '250.00',
+      currency: 'PHP',
+      reference_number: hold.confirmation_code,
+    });
+    const claimId = '88888888-8888-4888-8888-888888888813';
+    const settle = await asRole(db, 'service_role', null, async () => {
+      const wh = await db.query<{ id: string }>(
+        `INSERT INTO public.provider_webhook_events (
+           provider_name, provider_event_id, event_type,
+           signature_verification_status, payload_hash,
+           processing_state, processing_claim_id, processing_claim_expires_at,
+           checkout_session_id, payload
+         ) VALUES (
+           'hitpay', 'hp_evt_013_paid', 'payment_request.completed',
+           'verified', md5($1), 'processing', $2::uuid, now() + interval '1 minute',
+           'hp_req_013_paid', $1::jsonb
+         ) RETURNING id`,
+        [whPayload, claimId]
+      );
+      const res = await db.query<{ res: any }>(
+        `SELECT public.process_verified_payment_event(
+           $1::uuid, 'hitpay', 'hp_evt_013_paid', 'hp_pay_013_paid', 'hp_req_013_paid',
+           250.00, 'PHP', 'wh_op_013_paid', $2::jsonb
+         ) AS res`,
+        [
+          wh.rows[0].id,
+          JSON.stringify({
+            gateway_reverified: true,
+            hitpay_verified_amount: 250.0,
+            hitpay_verified_payment_id: 'hp_pay_013_paid',
+            hitpay_request_status: 'completed',
+            reference_number: hold.confirmation_code,
+            processing_claim_id: claimId,
+          }),
+        ]
+      );
+      return res.rows[0].res;
+    });
+    assert.equal(settle.outcome, 'confirmed_and_settled');
+    assert.equal(settle.target_type, 'open_play');
+
+    const entries = await db.query<{ account_code: string; entry_direction: string; amount: string }>(
+      `SELECT le.account_code, le.entry_direction, le.amount::text
+       FROM public.ledger_entries le
+       JOIN public.financial_transactions ft ON ft.id = le.transaction_id
+       WHERE ft.reference_id = $1::uuid
+       ORDER BY le.account_code`,
+      [hold.open_play_registration_id]
+    );
+    assert.deepEqual(entries.rows, [
+      { account_code: '1010', entry_direction: 'DEBIT', amount: '250.00' },
+      { account_code: '2010', entry_direction: 'CREDIT', amount: '237.50' },
+      { account_code: '4010', entry_direction: 'CREDIT', amount: '12.50' },
+    ]);
+
+    // Attendance streak sync check from Match 1 score correction (Test 4 flipped Player 1/2 from win -> loss and Player 3/4 from loss -> win)
+    const syncedAtt = await db.query<{ user_id: string; wins_count: number; losses_count: number; consecutive_wins: number }>(
+      `SELECT user_id, wins_count, losses_count, consecutive_wins
+       FROM public.open_play_attendance
+       WHERE session_id = $1::uuid`,
+      [SESS_CLUB]
+    );
+    const p1Att = syncedAtt.rows.find((r) => r.user_id === PLAYER_1);
+    const p3Att = syncedAtt.rows.find((r) => r.user_id === PLAYER_3);
+    assert.equal(p1Att?.wins_count, 0);
+    assert.equal(p1Att?.losses_count, 1);
+    assert.equal(p1Att?.consecutive_wins, 0);
+    assert.equal(p3Att?.wins_count, 1);
+    assert.equal(p3Att?.losses_count, 0);
+    assert.equal(p3Att?.consecutive_wins, 1);
+  });
+
+  await test('8. Existing private court booking checkout, HitPay settlement, 5% commission, and LCQ1 QR pass generation stay compatible on 001..013', async () => {
+    const bookDay = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    const startTs = `${bookDay}T09:00:00+08:00`;
+
+    const bookingCo = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ res: { reservation_id: string; payment_id: string; reference_code: string } }>(
+        `SELECT public.create_booking_checkout_session(
+           'idemp_compat_013_book', $1::uuid, $2::uuid,
+           'Miguel Guest', '09175551234', 'miguel@example.com',
+           $3::date, $4::timestamptz, 60, 'hitpay'
+         ) AS res`,
+        [FAC_A, COURT_A1, bookDay, startTs]
+      );
+      const d = r.rows[0].res;
+      await db.query(
+        `SELECT public.bind_provider_checkout_session($1::uuid, $2::uuid, 'hitpay', 'hp_req_compat_013', 'https://sandbox.hit-pay.com/pay/compat013', 'idemp_bind_compat_013')`,
+        [d.payment_id, d.reservation_id]
+      );
+      return d;
+    });
+
+    const whPayload = JSON.stringify({
+      event_type: 'payment_request.completed',
+      data: {
+        id: 'hp_req_compat_013',
+        payment_id: 'hp_chg_compat_013',
+        amount: '600.00',
+        currency: 'PHP',
+        status: 'completed',
+        reference_number: bookingCo.reference_code,
+      },
+    });
+    const claimId = '88888888-8888-4888-8888-888888888814';
+    const settle = await asRole(db, 'service_role', null, async () => {
+      const wh = await db.query<{ id: string }>(
+        `INSERT INTO public.provider_webhook_events (
+           provider_name, provider_event_id, event_type,
+           signature_verification_status, payload_hash,
+           processing_state, processing_claim_id, processing_claim_expires_at,
+           checkout_session_id, payload
+         ) VALUES (
+           'hitpay', 'evt_compat_013', 'payment_request.completed',
+           'verified', md5($1), 'processing', $2::uuid, now() + interval '1 minute',
+           'hp_req_compat_013', $1::jsonb
+         ) RETURNING id`,
+        [whPayload, claimId]
+      );
+      const p = await db.query<{ res: any }>(
+        `SELECT public.process_verified_payment_event(
+           $1::uuid, 'hitpay', 'evt_compat_013', 'hp_chg_compat_013', 'hp_req_compat_013',
+           600.00, 'PHP', 'wh_compat_013',
+           jsonb_build_object(
+             'gateway_reverified', true,
+             'hitpay_request_status', 'completed',
+             'hitpay_verified_amount', 600.00,
+             'hitpay_verified_payment_id', 'hp_chg_compat_013',
+             'reference_number', $2::text,
+             'processing_claim_id', $3::text
+           )
+         ) AS res`,
+        [wh.rows[0].id, bookingCo.reference_code, claimId]
+      );
+      return p.rows[0].res;
+    });
+    assert.equal(settle.outcome, 'confirmed_and_settled');
+
+    const pass = await asRole(db, 'service_role', null, async () => {
+      const p = await db.query<{ res: { success: boolean; pass_token: string } }>(
+        `SELECT public.issue_booking_pass_for_reservation($1::uuid) AS res`,
+        [bookingCo.reservation_id]
+      );
+      return p.rows[0].res;
+    });
+    assert.equal(pass.success, true);
+    assert.match(pass.pass_token, /^LCQ1_/);
+
+    // Check 5% commission on PHP 600 -> 30.00 platform revenue + 570.00 unsettled clearing
+    const entries = await db.query<{ account_code: string; entry_direction: string; amount: string }>(
+      `SELECT le.account_code, le.entry_direction, le.amount::text
+       FROM public.ledger_entries le
+       JOIN public.financial_transactions ft ON ft.id = le.transaction_id
+       WHERE ft.reference_id = $1::uuid
+       ORDER BY le.account_code`,
+      [bookingCo.reservation_id]
+    );
+    assert.deepEqual(entries.rows, [
+      { account_code: '1010', entry_direction: 'DEBIT', amount: '600.00' },
+      { account_code: '2010', entry_direction: 'CREDIT', amount: '570.00' },
+      { account_code: '4010', entry_direction: 'CREDIT', amount: '30.00' },
+    ]);
+
+    const reconSummary = await asRole(db, 'service_role', null, async () => {
+      const r = await db.query<{ res: { is_healthy: boolean; total_discrepancies: number } }>(
+        `SELECT public.get_financial_reconciliation_summary($1::uuid) AS res`,
+        [ORG_A]
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(reconSummary.is_healthy, true);
+    assert.equal(reconSummary.total_discrepancies, 0);
   });
 
   await db.close();

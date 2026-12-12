@@ -89,6 +89,11 @@ const OpenPlayTvDisplayPage = React.lazy(() =>
     default: m.OpenPlayTvDisplayPage,
   }))
 );
+const ClubsManagementPortalFallback = React.lazy(() =>
+  import('./components/admin/ClubsManagementPage').then((m) => ({
+    default: m.ClubsManagementPage,
+  }))
+);
 
 function LockaCourtMainContent() {
   const navigate = useNavigate();
@@ -107,6 +112,7 @@ function LockaCourtMainContent() {
     user,
     isDemoSession,
     onboardingState,
+    accountCapabilities,
     refreshStaffData,
     signOut,
     mappedFacilitySettings,
@@ -387,6 +393,34 @@ function LockaCourtMainContent() {
     }
 
     if (onboardingState === 'needs_onboarding') {
+      if (moduleId === 'clubs' && isClubsEnabled() && accountCapabilities?.is_club_officer) {
+        return (
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#155DFB]">
+                Scoped Club Officer Workspace
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/player')}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] cursor-pointer"
+              >
+                Back to Player Dashboard
+              </button>
+            </div>
+            <React.Suspense
+              fallback={
+                <div className="p-10 text-center text-xs text-slate-500">
+                  Loading Clubs Workspace...
+                </div>
+              }
+            >
+              <ClubsManagementPortalFallback />
+            </React.Suspense>
+          </div>
+        );
+      }
+
       return (
         <OwnerOnboardingWizard
           onComplete={async () => {

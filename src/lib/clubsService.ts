@@ -3,6 +3,8 @@
 // ==============================================================================
 
 import { supabase } from './supabaseClient';
+import { CANONICAL_APP_BASE_URL } from './appUrl';
+import { slugify } from '../utils/slugify';
 import type {
   BenefitType,
   BookingBenefitPreviewResult,
@@ -20,7 +22,12 @@ import type {
   ClubVisibility,
 } from '../types/ecosystem';
 
+const CLUB_MEDIA_BUCKET = 'club-media';
+const ALLOWED_CLUB_MEDIA_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_CLUB_MEDIA_BYTES = 5 * 1024 * 1024;
+
 export interface OrgClubsSnapshot {
+  caller_is_org_admin?: boolean;
   clubs: ClubRecord[];
   requests: ClubMembershipRequestRecord[];
   memberships: ClubMembershipRecord[];
@@ -46,6 +53,66 @@ export interface PublicClubDetail {
   benefits: ClubMembershipBenefit[];
   announcements: ClubAnnouncementRecord[];
   events: ClubEventRecord[];
+}
+
+/**
+ * Generates a preview slug matching the server-side `normalize_club_slug` rule:
+ * lowercase alphanumeric words joined by single hyphens, guaranteed >= 2 chars.
+ */
+export function slugifyClubName(name: string): string {
+  const clean = slugify(name);
+  if (!clean) return 'club';
+  if (clean.length === 1) return `${clean}-club`;
+  return clean;
+}
+
+export function getClubPublicUrl(slug: string): string {
+  const safeSlug = encodeURIComponent(slug.trim());
+  return `${CANONICAL_APP_BASE_URL}/clubs/${safeSlug}`;
+}
+
+export function resolveClubMediaUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const clean = path.trim();
+  if (!clean || clean.includes('..')) return null;
+  if (/^https:\/\//i.test(clean)) return clean;
+  if (!/^clubs\/[0-9a-fA-F-]{36}\/[0-9a-fA-F-]{36}\/[A-Za-z0-9._-]+$/.test(clean)) {
+    return null;
+  }
+  if (!supabase) return null;
+  const { data } = supabase.storage.from(CLUB_MEDIA_BUCKET).getPublicUrl(clean);
+  return data?.publicUrl || null;
+}
+
+export async function uploadClubMedia(
+  orgId: string,
+  clubId: string,
+  kind: 'logo' | 'cover',
+  file: File
+): Promise<{ path?: string; error: string | null }> {
+  if (!supabase) return { error: 'Storage client unavailable.' };
+  if (!orgId || !clubId) return { error: 'Organization and club IDs are required.' };
+  if (!ALLOWED_CLUB_MEDIA_TYPES.has(file.type)) {
+    return { error: 'Unsupported image format. Upload JPEG, PNG, or WebP.' };
+  }
+  if (file.size > MAX_CLUB_MEDIA_BYTES) {
+    return { error: 'Image must be 5 MB or smaller.' };
+  }
+
+  const ext =
+    file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+  const objectPath = `clubs/${orgId}/${clubId}/${kind}-${Date.now()}.${ext}`;
+
+  const { error } = await supabase.storage
+    .from(CLUB_MEDIA_BUCKET)
+    .upload(objectPath, file, {
+      cacheControl: '3600',
+      contentType: file.type,
+      upsert: false,
+    });
+
+  if (error) return { error: error.message };
+  return { path: objectPath, error: null };
 }
 
 export async function fetchPublicClubsDirectory(filters?: {
@@ -128,11 +195,11 @@ export async function withdrawClubMembershipRequest(
 }
 
 export async function fetchOrgClubsSnapshot(
-  organizationId: string
+  organizationId?: string | null
 ): Promise<{ snapshot: OrgClubsSnapshot | null; error: string | null }> {
   if (!supabase) return { snapshot: null, error: 'Database client unavailable.' };
   const { data, error } = await supabase.rpc('get_org_clubs_snapshot', {
-    p_organization_id: organizationId,
+    p_organization_id: organizationId || null,
   });
   if (error) return { snapshot: null, error: error.message };
   return { snapshot: data as OrgClubsSnapshot, error: null };
@@ -141,7 +208,7 @@ export async function fetchOrgClubsSnapshot(
 export async function createClub(input: {
   organization_id: string;
   name: string;
-  slug: string;
+  slug?: string | null;
   description?: string;
   visibility: ClubVisibility;
   join_policy: ClubJoinPolicy;
@@ -149,12 +216,20 @@ export async function createClub(input: {
   city?: string;
   province?: string;
   facility_ids: string[];
-}): Promise<{ success: boolean; club_id?: string; error: string | null }> {
+  logo_path?: string | null;
+  cover_path?: string | null;
+}): Promise<{
+  success: boolean;
+  club_id?: string;
+  slug?: string;
+  is_demo?: boolean;
+  error: string | null;
+}> {
   if (!supabase) return { success: false, error: 'Database client unavailable.' };
   const { data, error } = await supabase.rpc('create_club', {
     p_organization_id: input.organization_id,
     p_name: input.name,
-    p_slug: input.slug,
+    p_slug: input.slug ?? null,
     p_description: input.description ?? null,
     p_visibility: input.visibility,
     p_join_policy: input.join_policy,
@@ -162,9 +237,99 @@ export async function createClub(input: {
     p_city: input.city ?? null,
     p_province: input.province ?? null,
     p_facility_ids: input.facility_ids,
+    p_logo_path: input.logo_path ?? null,
+    p_cover_path: input.cover_path ?? null,
   });
   if (error) return { success: false, error: error.message };
-  return { success: true, club_id: data?.club_id, error: null };
+  return {
+    success: true,
+    club_id: data?.club_id,
+    slug: data?.slug,
+    is_demo: Boolean(data?.is_demo),
+    error: null,
+  };
+}
+
+export async function updateClubDetails(input: {
+  club_id: string;
+  name?: string;
+  description?: string | null;
+  visibility?: ClubVisibility;
+  join_policy?: ClubJoinPolicy;
+  sport_focus?: string[];
+  city?: string | null;
+  province?: string | null;
+  facility_ids?: string[];
+  logo_path?: string | null;
+  cover_path?: string | null;
+  clear_logo?: boolean;
+  clear_cover?: boolean;
+}): Promise<{ success: boolean; slug?: string; error: string | null }> {
+  if (!supabase) return { success: false, error: 'Database client unavailable.' };
+  const { data, error } = await supabase.rpc('update_club_details', {
+    p_club_id: input.club_id,
+    p_name: input.name ?? null,
+    p_description: input.description !== undefined ? input.description : null,
+    p_visibility: input.visibility ?? null,
+    p_join_policy: input.join_policy ?? null,
+    p_sport_focus: input.sport_focus ?? null,
+    p_city: input.city !== undefined ? input.city : null,
+    p_province: input.province !== undefined ? input.province : null,
+    p_facility_ids: input.facility_ids ?? null,
+    p_logo_path: input.logo_path ?? null,
+    p_cover_path: input.cover_path ?? null,
+    p_clear_logo: Boolean(input.clear_logo),
+    p_clear_cover: Boolean(input.clear_cover),
+  });
+  if (error) return { success: false, error: error.message };
+  return { success: true, slug: data?.slug, error: null };
+}
+
+export async function setClubPublishedStatus(
+  clubId: string,
+  isPublished: boolean
+): Promise<{ success: boolean; error: string | null }> {
+  if (!supabase) return { success: false, error: 'Database client unavailable.' };
+  const { error } = await supabase.rpc('set_club_published_status', {
+    p_club_id: clubId,
+    p_is_published: isPublished,
+  });
+  return { success: !error, error: error?.message || null };
+}
+
+export async function archiveClub(
+  clubId: string,
+  reason?: string
+): Promise<{
+  success: boolean;
+  active_members_preserved?: number;
+  upcoming_events_count?: number;
+  error: string | null;
+}> {
+  if (!supabase) return { success: false, error: 'Database client unavailable.' };
+  const { data, error } = await supabase.rpc('archive_club', {
+    p_club_id: clubId,
+    p_reason: reason ?? null,
+  });
+  if (error) return { success: false, error: error.message };
+  return {
+    success: true,
+    active_members_preserved: data?.active_members_preserved,
+    upcoming_events_count: data?.upcoming_events_count,
+    error: null,
+  };
+}
+
+export async function restoreClub(
+  clubId: string,
+  publishImmediately: boolean = false
+): Promise<{ success: boolean; error: string | null }> {
+  if (!supabase) return { success: false, error: 'Database client unavailable.' };
+  const { error } = await supabase.rpc('restore_club', {
+    p_club_id: clubId,
+    p_publish_immediately: publishImmediately,
+  });
+  return { success: !error, error: error?.message || null };
 }
 
 export async function createClubTier(input: {

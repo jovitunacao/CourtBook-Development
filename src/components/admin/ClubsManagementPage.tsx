@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Award,
   Plus,
@@ -8,14 +9,26 @@ import {
   Users,
   Gift,
   Megaphone,
-  Calendar,
-  ShieldCheck,
   FileText,
   UserPlus,
   Building2,
+  Edit3,
+  Copy,
+  Check,
+  ExternalLink,
+  Archive,
+  RotateCcw,
+  Globe,
+  EyeOff,
+  Search,
+  Image as ImageIcon,
+  Trash2,
+  ShieldCheck,
+  X,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
 import {
+  archiveClub,
   assignClubOfficer,
   createClub,
   createClubAnnouncement,
@@ -23,9 +36,16 @@ import {
   createClubEvent,
   createClubTier,
   fetchOrgClubsSnapshot,
+  getClubPublicUrl,
   redeemClubBenefit,
+  resolveClubMediaUrl,
+  restoreClub,
   reviewClubMembershipRequest,
+  setClubPublishedStatus,
+  slugifyClubName,
+  updateClubDetails,
   updateClubMembershipStatus,
+  uploadClubMedia,
   type OrgClubsSnapshot,
 } from '../../lib/clubsService';
 import { formatManilaDate, formatManilaDateTime } from '../../lib/openPlayService';
@@ -34,39 +54,83 @@ import type {
   ClubJoinPolicy,
   ClubMembershipStatus,
   ClubOfficerRole,
+  ClubRecord,
   ClubVisibility,
 } from '../../types/ecosystem';
 
 type ClubsAdminTab = 'overview' | 'requests' | 'members' | 'tiers' | 'comms' | 'audit';
+type ClubStatusFilter = 'published' | 'unpublished' | 'archived' | 'all';
 
 const SPORTS_LIST = ['Pickleball', 'Badminton', 'Tennis', 'Basketball', 'Volleyball', 'Padel'];
 
+type ActiveModalState =
+  | null
+  | { type: 'edit'; club: ClubRecord }
+  | { type: 'publish_toggle'; club: ClubRecord; nextPublished: boolean }
+  | { type: 'archive'; club: ClubRecord }
+  | { type: 'restore'; club: ClubRecord };
+
+function getClubLifecycleStatus(club: ClubRecord): 'published' | 'unpublished' | 'archived' {
+  if (club.deleted_at) return 'archived';
+  return club.is_active ? 'published' : 'unpublished';
+}
+
 export const ClubsManagementPage: React.FC = () => {
-  const { user, staffData, activePortalRole, isDemoSession } = useSupabaseAuth();
+  const { user, staffData, activePortalRole, accountCapabilities, isDemoSession } =
+    useSupabaseAuth();
 
   const orgId = staffData?.activeOrganization?.id || '';
   const orgName = staffData?.activeOrganization?.name || 'Organization';
+  const isOrgDemo = Boolean(staffData?.activeOrganization?.is_demo);
   const orgFacilities = useMemo(() => staffData?.availableFacilities || [], [staffData]);
 
-  const isLiveAuthorized = Boolean(
+  const isOrgAdmin = Boolean(
     user && !isDemoSession && orgId && (activePortalRole === 'owner' || activePortalRole === 'admin')
   );
+  const isClubOfficer = Boolean(user && !isDemoSession && accountCapabilities?.is_club_officer);
+  const canLoadWorkspace = Boolean(user && !isDemoSession && (orgId || isClubOfficer));
 
   const [tab, setTab] = useState<ClubsAdminTab>('overview');
+  const [statusFilter, setStatusFilter] = useState<ClubStatusFilter>('published');
+  const [clubSearch, setClubSearch] = useState('');
   const [snapshot, setSnapshot] = useState<OrgClubsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedClubId, setSelectedClubId] = useState<string>('');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [copiedClubId, setCopiedClubId] = useState<string | null>(null);
+  const [modal, setModal] = useState<ActiveModalState>(null);
+  const [modalBusy, setModalBusy] = useState(false);
 
   // Create Club Form
   const [clubName, setClubName] = useState('');
-  const [clubSlug, setClubSlug] = useState('');
   const [clubDesc, setClubDesc] = useState('');
   const [clubVisibility, setClubVisibility] = useState<ClubVisibility>('public');
   const [clubJoinPolicy, setClubJoinPolicy] = useState<ClubJoinPolicy>('approval_required');
   const [clubCity, setClubCity] = useState('');
+  const [clubProvince, setClubProvince] = useState('');
   const [clubSports, setClubSports] = useState<string[]>(['Pickleball']);
   const [selectedFacIds, setSelectedFacIds] = useState<string[]>([]);
+  const [createLogoFile, setCreateLogoFile] = useState<File | null>(null);
+  const [createCoverFile, setCreateCoverFile] = useState<File | null>(null);
+  const [createSubmitting, setCreateSubmitting] = useState(false);
+
+  // Edit Modal Form
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editVisibility, setEditVisibility] = useState<ClubVisibility>('public');
+  const [editJoinPolicy, setEditJoinPolicy] = useState<ClubJoinPolicy>('approval_required');
+  const [editCity, setEditCity] = useState('');
+  const [editProvince, setEditProvince] = useState('');
+  const [editSports, setEditSports] = useState<string[]>([]);
+  const [editFacIds, setEditFacIds] = useState<string[]>([]);
+  const [editLogoFile, setEditLogoFile] = useState<File | null>(null);
+  const [editCoverFile, setEditCoverFile] = useState<File | null>(null);
+  const [editClearLogo, setEditClearLogo] = useState(false);
+  const [editClearCover, setEditClearCover] = useState(false);
+
+  // Archive & Restore Modal Inputs
+  const [archiveReason, setArchiveReason] = useState('');
+  const [restorePublishNow, setRestorePublishNow] = useState(false);
 
   // Create Tier Form
   const [tierName, setTierName] = useState('');
@@ -102,29 +166,30 @@ export const ClubsManagementPage: React.FC = () => {
 
   const showMsg = useCallback((type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
-    setTimeout(() => setNotice((p) => (p?.text === text ? null : p)), 4500);
+    setTimeout(() => setNotice((p) => (p?.text === text ? null : p)), 5000);
   }, []);
 
   const loadSnapshot = useCallback(async () => {
-    if (!user || isDemoSession || !orgId) {
+    if (!canLoadWorkspace) {
       setSnapshot(null);
       return;
     }
     setLoading(true);
     try {
-      const res = await fetchOrgClubsSnapshot(orgId);
+      const res = await fetchOrgClubsSnapshot(orgId || null);
       if (res.error) {
         showMsg('error', res.error);
       } else if (res.snapshot) {
         setSnapshot(res.snapshot);
-        if (!selectedClubId && res.snapshot.clubs.length > 0) {
-          setSelectedClubId(res.snapshot.clubs[0].id);
-        }
+        setSelectedClubId((prev) => {
+          if (prev && res.snapshot?.clubs.some((c) => c.id === prev)) return prev;
+          return res.snapshot?.clubs[0]?.id || '';
+        });
       }
     } finally {
       setLoading(false);
     }
-  }, [user, isDemoSession, orgId, selectedClubId, showMsg]);
+  }, [canLoadWorkspace, orgId, showMsg]);
 
   useEffect(() => {
     if (orgFacilities.length > 0 && selectedFacIds.length === 0) {
@@ -136,10 +201,65 @@ export const ClubsManagementPage: React.FC = () => {
     void loadSnapshot();
   }, [loadSnapshot]);
 
+  // Accessible Escape-key dismissal for open confirmation/edit modals
+  useEffect(() => {
+    if (!modal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !modalBusy) setModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modal, modalBusy]);
+
+  const allClubs = useMemo(() => snapshot?.clubs || [], [snapshot]);
+
+  const kpiStats = useMemo(() => {
+    const total = allClubs.length;
+    const published = allClubs.filter((c) => !c.deleted_at && c.is_active).length;
+    const unpublished = allClubs.filter((c) => !c.deleted_at && !c.is_active).length;
+    const archived = allClubs.filter((c) => Boolean(c.deleted_at)).length;
+    const activeMembers = allClubs
+      .filter((c) => !c.deleted_at)
+      .reduce((acc, c) => acc + (c.active_member_count || 0), 0);
+    const pendingRequests = allClubs
+      .filter((c) => !c.deleted_at)
+      .reduce((acc, c) => acc + (c.pending_requests_count || 0), 0);
+    return { total, published, unpublished, archived, activeMembers, pendingRequests };
+  }, [allClubs]);
+
+  const filteredClubs = useMemo(() => {
+    const q = clubSearch.trim().toLowerCase();
+    return allClubs.filter((c) => {
+      const lifecycle = getClubLifecycleStatus(c);
+      if (statusFilter !== 'all' && lifecycle !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.slug.toLowerCase().includes(q) ||
+        (c.city || '').toLowerCase().includes(q) ||
+        c.facility_names.some((fn) => fn.toLowerCase().includes(q))
+      );
+    });
+  }, [allClubs, statusFilter, clubSearch]);
+
   const activeClub = useMemo(
-    () => snapshot?.clubs.find((c) => c.id === selectedClubId) || snapshot?.clubs[0] || null,
-    [snapshot, selectedClubId]
+    () => allClubs.find((c) => c.id === selectedClubId) || filteredClubs[0] || allClubs[0] || null,
+    [allClubs, filteredClubs, selectedClubId]
   );
+
+  // Per-club scoped officer permissions
+  const callerRole = activeClub?.caller_role || (isOrgAdmin ? 'org_admin' : null);
+  const canAdminActiveClub =
+    Boolean(activeClub) && (isOrgAdmin || callerRole === 'org_admin' || callerRole === 'club_admin');
+  const canManageMembers =
+    Boolean(activeClub) && (canAdminActiveClub || callerRole === 'membership_officer');
+  const canPostAnnouncements =
+    Boolean(activeClub) &&
+    (canAdminActiveClub || callerRole === 'event_organizer' || callerRole === 'club_moderator');
+  const canCreateEvents =
+    Boolean(activeClub) && (canAdminActiveClub || callerRole === 'event_organizer');
+
+  const isActiveClubArchived = Boolean(activeClub?.deleted_at);
 
   const clubTiers = useMemo(
     () => (snapshot?.tiers || []).filter((t) => !activeClub || t.club_id === activeClub.id),
@@ -158,42 +278,254 @@ export const ClubsManagementPage: React.FC = () => {
     [snapshot, activeClub]
   );
 
+  const generatedSlugPreview = useMemo(() => slugifyClubName(clubName), [clubName]);
+  const generatedUrlPreview = useMemo(
+    () => getClubPublicUrl(generatedSlugPreview),
+    [generatedSlugPreview]
+  );
+
+  const openEditModal = (club: ClubRecord) => {
+    setEditName(club.name);
+    setEditDesc(club.description || '');
+    setEditVisibility(club.visibility);
+    setEditJoinPolicy(club.join_policy);
+    setEditCity(club.city || '');
+    setEditProvince(club.province || '');
+    setEditSports([...club.sport_focus]);
+    setEditFacIds([...club.facility_ids]);
+    setEditLogoFile(null);
+    setEditCoverFile(null);
+    setEditClearLogo(false);
+    setEditClearCover(false);
+    setModal({ type: 'edit', club });
+  };
+
+  const handleCopyPublicUrl = async (club: ClubRecord) => {
+    const url = getClubPublicUrl(club.slug);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedClubId(club.id);
+      setTimeout(() => setCopiedClubId((prev) => (prev === club.id ? null : prev)), 2500);
+      showMsg('success', `Copied ${url}`);
+    } catch {
+      showMsg('error', 'Clipboard copy was blocked by your browser.');
+    }
+  };
+
   const handleCreateClub = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isLiveAuthorized || !clubName.trim() || selectedFacIds.length === 0) {
-      showMsg('error', 'Club name and at least one same-organization facility are required.');
+    if (!isOrgAdmin || !clubName.trim()) {
+      showMsg('error', 'Club name is required.');
       return;
     }
-    const cleanSlug = (
-      clubSlug.trim() ||
-      clubName
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-    ).slice(0, 60);
+    if (orgFacilities.length > 0 && selectedFacIds.length === 0) {
+      showMsg('error', 'Select at least one participating facility from your organization.');
+      return;
+    }
 
-    const res = await createClub({
-      organization_id: orgId,
-      name: clubName.trim(),
-      slug: cleanSlug,
-      description: clubDesc.trim() || undefined,
-      visibility: clubVisibility,
-      join_policy: clubJoinPolicy,
-      sport_focus: clubSports,
-      city: clubCity.trim() || undefined,
-      facility_ids: selectedFacIds,
-    });
-    if (!res.success) {
-      showMsg('error', res.error || 'Could not create club.');
+    setCreateSubmitting(true);
+    try {
+      const res = await createClub({
+        organization_id: orgId,
+        name: clubName.trim(),
+        description: clubDesc.trim() || undefined,
+        visibility: clubVisibility,
+        join_policy: clubJoinPolicy,
+        sport_focus: clubSports,
+        city: clubCity.trim() || undefined,
+        province: clubProvince.trim() || undefined,
+        facility_ids: selectedFacIds,
+      });
+
+      if (!res.success || !res.club_id) {
+        showMsg('error', res.error || 'Could not create club.');
+        return;
+      }
+
+      // Upload optional logo/cover after club_id exists
+      let logoPath: string | null = null;
+      let coverPath: string | null = null;
+      const uploadErrors: string[] = [];
+
+      if (createLogoFile) {
+        const upLogo = await uploadClubMedia(orgId, res.club_id, 'logo', createLogoFile);
+        if (upLogo.path) logoPath = upLogo.path;
+        else if (upLogo.error) uploadErrors.push(`Logo: ${upLogo.error}`);
+      }
+      if (createCoverFile) {
+        const upCover = await uploadClubMedia(orgId, res.club_id, 'cover', createCoverFile);
+        if (upCover.path) coverPath = upCover.path;
+        else if (upCover.error) uploadErrors.push(`Cover: ${upCover.error}`);
+      }
+
+      if (logoPath || coverPath) {
+        const mediaSave = await updateClubDetails({
+          club_id: res.club_id,
+          logo_path: logoPath,
+          cover_path: coverPath,
+        });
+        if (!mediaSave.success && mediaSave.error) {
+          uploadErrors.push(mediaSave.error);
+        }
+      }
+
+      setClubName('');
+      setClubDesc('');
+      setClubCity('');
+      setClubProvince('');
+      setCreateLogoFile(null);
+      setCreateCoverFile(null);
+      setStatusFilter('published');
+      setSelectedClubId(res.club_id);
+
+      if (uploadErrors.length > 0) {
+        showMsg(
+          'error',
+          `Club created (${getClubPublicUrl(res.slug || generatedSlugPreview)}), but media upload failed: ${uploadErrors.join(' ')}`
+        );
+      } else if (res.is_demo) {
+        showMsg(
+          'success',
+          'Demo club created. Demo organization clubs remain hidden from the live public player directory.'
+        );
+      } else {
+        showMsg(
+          'success',
+          `Club published cleanly at ${getClubPublicUrl(res.slug || generatedSlugPreview)}`
+        );
+      }
+      await loadSnapshot();
+    } finally {
+      setCreateSubmitting(false);
+    }
+  };
+
+  const handleSaveEditModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (modal?.type !== 'edit') return;
+    const targetClub = modal.club;
+    if (!editName.trim()) {
+      showMsg('error', 'Club name cannot be empty.');
       return;
     }
-    setClubName('');
-    setClubSlug('');
-    setClubDesc('');
-    if (res.club_id) setSelectedClubId(res.club_id);
-    showMsg('success', 'Club created and linked to your selected organization facilities.');
-    await loadSnapshot();
+
+    setModalBusy(true);
+    try {
+      let nextLogoPath: string | null | undefined;
+      let nextCoverPath: string | null | undefined;
+
+      if (editLogoFile) {
+        const up = await uploadClubMedia(targetClub.organization_id, targetClub.id, 'logo', editLogoFile);
+        if (up.error) {
+          showMsg('error', up.error);
+          return;
+        }
+        nextLogoPath = up.path || null;
+      }
+      if (editCoverFile) {
+        const up = await uploadClubMedia(targetClub.organization_id, targetClub.id, 'cover', editCoverFile);
+        if (up.error) {
+          showMsg('error', up.error);
+          return;
+        }
+        nextCoverPath = up.path || null;
+      }
+
+      const res = await updateClubDetails({
+        club_id: targetClub.id,
+        name: editName.trim(),
+        description: editDesc.trim(),
+        visibility: editVisibility,
+        join_policy: editJoinPolicy,
+        sport_focus: editSports,
+        city: editCity.trim(),
+        province: editProvince.trim(),
+        facility_ids: isOrgAdmin ? editFacIds : undefined,
+        logo_path: nextLogoPath ?? null,
+        cover_path: nextCoverPath ?? null,
+        clear_logo: editClearLogo && !editLogoFile,
+        clear_cover: editClearCover && !editCoverFile,
+      });
+
+      if (!res.success) {
+        showMsg('error', res.error || 'Could not update club details.');
+        return;
+      }
+
+      setModal(null);
+      showMsg('success', `Club updated. Public URL /clubs/${targetClub.slug} preserved.`);
+      await loadSnapshot();
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleConfirmPublishToggle = async () => {
+    if (modal?.type !== 'publish_toggle') return;
+    setModalBusy(true);
+    try {
+      const res = await setClubPublishedStatus(modal.club.id, modal.nextPublished);
+      if (!res.success) {
+        showMsg('error', res.error || 'Failed to update publication status.');
+        return;
+      }
+      setModal(null);
+      setStatusFilter(modal.nextPublished ? 'published' : 'unpublished');
+      showMsg(
+        'success',
+        modal.nextPublished
+          ? 'Club is now published and visible according to its visibility setting.'
+          : 'Club unpublished. Existing member records remain intact.'
+      );
+      await loadSnapshot();
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleConfirmArchive = async () => {
+    if (modal?.type !== 'archive') return;
+    setModalBusy(true);
+    try {
+      const res = await archiveClub(modal.club.id, archiveReason.trim() || undefined);
+      if (!res.success) {
+        showMsg('error', res.error || 'Could not archive club.');
+        return;
+      }
+      setArchiveReason('');
+      setModal(null);
+      setStatusFilter('archived');
+      showMsg(
+        'success',
+        `Club archived safely. ${res.active_members_preserved ?? 0} member records and historical bookings/stats remain preserved.`
+      );
+      await loadSnapshot();
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (modal?.type !== 'restore') return;
+    setModalBusy(true);
+    try {
+      const res = await restoreClub(modal.club.id, restorePublishNow);
+      if (!res.success) {
+        showMsg('error', res.error || 'Could not restore club.');
+        return;
+      }
+      setModal(null);
+      setStatusFilter(restorePublishNow ? 'published' : 'unpublished');
+      showMsg(
+        'success',
+        restorePublishNow
+          ? 'Club restored and republished.'
+          : 'Club restored as unpublished. Review details and publish when ready.'
+      );
+      await loadSnapshot();
+    } finally {
+      setModalBusy(false);
+    }
   };
 
   const handleCreateTier = async (e: React.FormEvent) => {
@@ -228,7 +560,8 @@ export const ClubsManagementPage: React.FC = () => {
       discount_fixed_php: benefitType === 'court_discount_fixed' ? Number(benefitFixedPhp) : null,
       allowance_quantity:
         benefitType === 'merchandise_entitlement' ? Math.max(1, parseInt(benefitAllowanceQty, 10) || 1) : null,
-      merchandise_item_name: benefitType === 'merchandise_entitlement' ? benefitMerchName.trim() || benefitTitle.trim() : null,
+      merchandise_item_name:
+        benefitType === 'merchandise_entitlement' ? benefitMerchName.trim() || benefitTitle.trim() : null,
     });
     if (!res.success) showMsg('error', res.error || 'Could not save benefit.');
     else {
@@ -242,7 +575,12 @@ export const ClubsManagementPage: React.FC = () => {
   const handleRedeemBenefit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!redeemBenefitId || !redeemMembershipId) return;
-    const res = await redeemClubBenefit(redeemBenefitId, redeemMembershipId, 1, redeemNotes.trim() || undefined);
+    const res = await redeemClubBenefit(
+      redeemBenefitId,
+      redeemMembershipId,
+      1,
+      redeemNotes.trim() || undefined
+    );
     if (!res.success) showMsg('error', res.error || 'Redemption failed.');
     else {
       setRedeemNotes('');
@@ -251,13 +589,13 @@ export const ClubsManagementPage: React.FC = () => {
     }
   };
 
-  if (!user || isDemoSession) {
+  if (!canLoadWorkspace) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
         <Award className="w-8 h-8 text-[#155DFB] mx-auto" />
         <h1 className="text-lg font-extrabold text-[#051332]">Clubs Management</h1>
         <p className="text-xs text-slate-600 max-w-md mx-auto">
-          Sign in with an active live organization owner or admin account to create facility-scoped clubs, review members, and configure benefits.
+          Sign in with an active organization owner, admin, or assigned club officer account to manage clubs, members, and perks.
         </p>
       </div>
     );
@@ -265,26 +603,29 @@ export const ClubsManagementPage: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="clubs-management-page">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#051332] tracking-tight">
             Clubs &amp; Memberships
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Create clubs across {orgName} facilities, approve members, assign officers, and configure member benefits.
+            {isOrgAdmin
+              ? `Create and manage clubs across ${orgName} venues, review members, and configure benefits.`
+              : 'Manage clubs assigned to your officer role.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {snapshot && snapshot.clubs.length > 0 && (
+          {allClubs.length > 0 && (
             <select
               aria-label="Select active club"
               value={activeClub?.id || ''}
               onChange={(e) => setSelectedClubId(e.target.value)}
               className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#051332]"
             >
-              {snapshot.clubs.map((c) => (
+              {allClubs.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.active_member_count} active)
+                  {c.name} ({c.active_member_count} active{c.deleted_at ? ' · Archived' : !c.is_active ? ' · Unpublished' : ''})
                 </option>
               ))}
             </select>
@@ -293,12 +634,34 @@ export const ClubsManagementPage: React.FC = () => {
             type="button"
             onClick={() => void loadSnapshot()}
             disabled={loading}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
+      </div>
+
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {[
+          { label: 'Total Clubs', value: kpiStats.total },
+          { label: 'Published', value: kpiStats.published },
+          { label: 'Unpublished', value: kpiStats.unpublished },
+          { label: 'Archived', value: kpiStats.archived },
+          { label: 'Active Members', value: kpiStats.activeMembers },
+          { label: 'Pending Requests', value: kpiStats.pendingRequests },
+        ].map((kpi) => (
+          <div
+            key={kpi.label}
+            className="bg-white rounded-2xl border border-slate-200 px-4 py-3.5 space-y-1"
+          >
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              {kpi.label}
+            </p>
+            <p className="text-xl font-extrabold text-[#051332] tabular-nums">{kpi.value}</p>
+          </div>
+        ))}
       </div>
 
       {notice && (
@@ -319,12 +682,176 @@ export const ClubsManagementPage: React.FC = () => {
         </div>
       )}
 
+      {/* Active Club Control Card */}
+      {activeClub && (
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          {resolveClubMediaUrl(activeClub.cover_path) && (
+            <div className="h-28 sm:h-36 w-full bg-slate-100 overflow-hidden border-b border-slate-200">
+              <img
+                src={resolveClubMediaUrl(activeClub.cover_path)!}
+                alt={`${activeClub.name} cover`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+          <div className="p-5 flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0">
+              {resolveClubMediaUrl(activeClub.logo_path) ? (
+                <img
+                  src={resolveClubMediaUrl(activeClub.logo_path)!}
+                  alt={`${activeClub.name} logo`}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-xl bg-[#051332] text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+                  {activeClub.name.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span
+                    className={`font-bold ${
+                      isActiveClubArchived
+                        ? 'text-red-700'
+                        : activeClub.is_active
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                    }`}
+                  >
+                    ●{' '}
+                    {isActiveClubArchived
+                      ? 'Archived'
+                      : activeClub.is_active
+                        ? 'Published'
+                        : 'Unpublished'}
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="font-semibold text-slate-600 uppercase">
+                    {activeClub.visibility.replace('_', ' ')} ·{' '}
+                    {activeClub.join_policy.replace('_', ' ')}
+                  </span>
+                  {activeClub.is_demo && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-semibold text-amber-700">Demo Club (Internal Only)</span>
+                    </>
+                  )}
+                </div>
+                <h2 className="text-lg font-extrabold text-[#051332] truncate">{activeClub.name}</h2>
+                <p className="text-xs font-mono text-slate-500 truncate">
+                  {getClubPublicUrl(activeClub.slug)}
+                </p>
+                {activeClub.archived_reason && isActiveClubArchived && (
+                  <p className="text-xs text-red-700">
+                    Archive note: {activeClub.archived_reason}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyPublicUrl(activeClub)}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copiedClubId === activeClub.id ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedClubId === activeClub.id ? 'Copied URL' : 'Copy Public URL'}</span>
+              </button>
+
+              {!isActiveClubArchived && activeClub.is_active && (
+                <Link
+                  to={`/clubs/${activeClub.slug}`}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#155DFB] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>View Public Page</span>
+                </Link>
+              )}
+
+              {canAdminActiveClub && !isActiveClubArchived && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(activeClub)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit Club &amp; Media</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setModal({
+                        type: 'publish_toggle',
+                        club: activeClub,
+                        nextPublished: !activeClub.is_active,
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {activeClub.is_active ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Unpublish</span>
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Publish</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchiveReason('');
+                      setModal({ type: 'archive', club: activeClub });
+                    }}
+                    className="px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-bold text-red-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Archive Club</span>
+                  </button>
+                </>
+              )}
+
+              {canAdminActiveClub && isActiveClubArchived && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestorePublishNow(false);
+                    setModal({ type: 'restore', club: activeClub });
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restore Club</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Sub-Navigation */}
       <div className="inline-flex flex-wrap rounded-xl border border-slate-200 p-1 bg-white text-xs font-bold gap-1">
         {(
           [
             { id: 'overview', label: 'Clubs & Setup', icon: Building2 },
-            { id: 'requests', label: `Requests (${clubRequests.filter((r) => r.status === 'pending').length})`, icon: UserPlus },
+            {
+              id: 'requests',
+              label: `Requests (${clubRequests.filter((r) => r.status === 'pending').length})`,
+              icon: UserPlus,
+            },
             { id: 'members', label: `Members (${clubMemberships.length})`, icon: Users },
             { id: 'tiers', label: 'Tiers & Benefits', icon: Gift },
             { id: 'comms', label: 'Announcements & Events', icon: Megaphone },
@@ -350,69 +877,148 @@ export const ClubsManagementPage: React.FC = () => {
         })}
       </div>
 
-      {/* OVERVIEW / CREATE CLUB */}
+      {/* OVERVIEW / CLUB LIST + CREATE CLUB */}
       {tab === 'overview' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-6 space-y-3">
-            <h2 className="text-sm font-extrabold text-[#051332]">Organization Clubs</h2>
-            {(snapshot?.clubs || []).length === 0 ? (
+          <div className={isOrgAdmin ? 'lg:col-span-6 space-y-3' : 'lg:col-span-12 space-y-3'}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-[#051332]">Clubs Directory</h2>
+              <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-white text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'published', label: `Published (${kpiStats.published})` },
+                    { id: 'unpublished', label: `Unpublished (${kpiStats.unpublished})` },
+                    { id: 'archived', label: `Archived (${kpiStats.archived})` },
+                    { id: 'all', label: `All (${kpiStats.total})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                      statusFilter === f.id
+                        ? 'bg-[#051332] text-white'
+                        : 'text-slate-600 hover:text-[#051332]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={clubSearch}
+                onChange={(e) => setClubSearch(e.target.value)}
+                placeholder="Filter by club name, city, or venue..."
+                className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+              />
+            </div>
+
+            {filteredClubs.length === 0 ? (
               <div className="bg-white rounded-2xl border border-slate-200 p-6 text-xs text-slate-500">
-                No clubs created yet. Use the form on the right to create your first club.
+                No clubs match the selected status filter and search.
               </div>
             ) : (
-              (snapshot?.clubs || []).map((c) => (
-                <div
-                  key={c.id}
-                  onClick={() => setSelectedClubId(c.id)}
-                  className={`bg-white rounded-2xl border p-4 cursor-pointer space-y-2 ${
-                    activeClub?.id === c.id ? 'border-[#155DFB] ring-1 ring-[#155DFB]' : 'border-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="uppercase text-[#155DFB]">
-                      {c.visibility} · {c.join_policy.replace('_', ' ')}
-                    </span>
-                    <span className="font-mono text-slate-500 tabular-nums">
-                      {c.active_member_count} active · {c.pending_requests_count ?? 0} pending
-                    </span>
+              filteredClubs.map((c) => {
+                const lifecycle = getClubLifecycleStatus(c);
+                return (
+                  <div
+                    key={c.id}
+                    onClick={() => setSelectedClubId(c.id)}
+                    className={`bg-white rounded-2xl border p-4 cursor-pointer space-y-2 transition-colors ${
+                      activeClub?.id === c.id
+                        ? 'border-[#155DFB] ring-1 ring-[#155DFB]'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                      <span
+                        className={
+                          lifecycle === 'archived'
+                            ? 'text-red-700'
+                            : lifecycle === 'published'
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                        }
+                      >
+                        ● {lifecycle.toUpperCase()} · {c.visibility.replace('_', ' ').toUpperCase()}
+                      </span>
+                      <span className="font-mono text-slate-500 tabular-nums">
+                        {c.active_member_count} active · {c.pending_requests_count ?? 0} pending
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {resolveClubMediaUrl(c.logo_path) ? (
+                        <img
+                          src={resolveClubMediaUrl(c.logo_path)!}
+                          alt={c.name}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-slate-100 text-[#051332] font-extrabold text-xs flex items-center justify-center shrink-0">
+                          {c.name.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <h3 className="text-base font-extrabold text-[#051332] truncate">
+                          {c.name}
+                        </h3>
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          /clubs/{c.slug}
+                        </p>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Venues: {c.facility_names.join(', ') || 'None'}
+                      {c.city ? ` · ${c.city}` : ''}
+                    </p>
                   </div>
-                  <h3 className="text-base font-extrabold text-[#051332]">{c.name}</h3>
-                  <p className="text-xs text-slate-600">
-                    Facilities: {c.facility_names.join(', ') || 'None'}
-                  </p>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
-          {isLiveAuthorized && (
+          {isOrgAdmin && (
             <form
               onSubmit={handleCreateClub}
               className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
             >
-              <h2 className="text-base font-extrabold text-[#051332]">Create New Club</h2>
+              <div className="space-y-1">
+                <h2 className="text-base font-extrabold text-[#051332]">Create New Club</h2>
+                <p className="text-xs text-slate-500">
+                  Public URL slugs are automatically generated from the club name with collision protection.
+                </p>
+              </div>
+
+              {isOrgDemo && (
+                <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900">
+                  Demo organization active: newly created clubs are flagged internal demo clubs and will not appear in the live public player directory.
+                </div>
+              )}
+
+              <div className="text-xs space-y-1.5">
+                <label className="block font-bold text-[#051332]">Club Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={clubName}
+                  onChange={(e) => setClubName(e.target.value)}
+                  placeholder="e.g. Manila Smash Pickleball Club"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+                <div className="px-3 py-2 rounded-xl bg-[#F5F7FA] border border-slate-200 text-[11px] flex items-center justify-between gap-2">
+                  <span className="text-slate-500 font-semibold shrink-0">Public URL preview</span>
+                  <span className="font-mono text-[#051332] truncate">{generatedUrlPreview}</span>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="block font-bold text-[#051332] mb-1">Club Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={clubName}
-                    onChange={(e) => setClubName(e.target.value)}
-                    placeholder="e.g. Manila Smash Pickleball Club"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-[#051332] mb-1">URL Slug</label>
-                  <input
-                    type="text"
-                    value={clubSlug}
-                    onChange={(e) => setClubSlug(e.target.value)}
-                    placeholder="manila-smash-club"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                </div>
                 <div>
                   <label className="block font-bold text-[#051332] mb-1">Visibility</label>
                   <select
@@ -421,7 +1027,7 @@ export const ClubsManagementPage: React.FC = () => {
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
                   >
                     <option value="public">Public (Listed in Directory)</option>
-                    <option value="private">Private (Link/Members)</option>
+                    <option value="private">Private (Members Only)</option>
                     <option value="invite_only">Invite Only</option>
                   </select>
                 </div>
@@ -437,17 +1043,26 @@ export const ClubsManagementPage: React.FC = () => {
                     <option value="invite_only">Invite Only</option>
                   </select>
                 </div>
-              </div>
-
-              <div className="text-xs">
-                <label className="block font-bold text-[#051332] mb-1">City</label>
-                <input
-                  type="text"
-                  value={clubCity}
-                  onChange={(e) => setClubCity(e.target.value)}
-                  placeholder="Makati"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                />
+                <div>
+                  <label className="block font-bold text-[#051332] mb-1">City</label>
+                  <input
+                    type="text"
+                    value={clubCity}
+                    onChange={(e) => setClubCity(e.target.value)}
+                    placeholder="Makati"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#051332] mb-1">Province / Metro</label>
+                  <input
+                    type="text"
+                    value={clubProvince}
+                    onChange={(e) => setClubProvince(e.target.value)}
+                    placeholder="Metro Manila"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                </div>
               </div>
 
               <div className="text-xs">
@@ -456,8 +1071,40 @@ export const ClubsManagementPage: React.FC = () => {
                   rows={2}
                   value={clubDesc}
                   onChange={(e) => setClubDesc(e.target.value)}
+                  placeholder="Weekly rallies, ladder nights, and venue perks..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-200"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-bold text-[#051332] mb-1">Club Logo (Optional)</label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => setCreateLogoFile(e.target.files?.[0] || null)}
+                    className="w-full text-[11px] text-slate-600 file:mr-2 file:py-1.5 file:px-2.5 file:rounded-lg file:border file:border-slate-200 file:bg-slate-50 file:font-bold file:text-[#051332]"
+                  />
+                  {createLogoFile && (
+                    <p className="text-[11px] text-emerald-700 mt-1 truncate">
+                      Selected: {createLogoFile.name}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="block font-bold text-[#051332] mb-1">Cover Banner (Optional)</label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => setCreateCoverFile(e.target.files?.[0] || null)}
+                    className="w-full text-[11px] text-slate-600 file:mr-2 file:py-1.5 file:px-2.5 file:rounded-lg file:border file:border-slate-200 file:bg-slate-50 file:font-bold file:text-[#051332]"
+                  />
+                  {createCoverFile && (
+                    <p className="text-[11px] text-emerald-700 mt-1 truncate">
+                      Selected: {createCoverFile.name}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="text-xs space-y-1.5">
@@ -510,10 +1157,11 @@ export const ClubsManagementPage: React.FC = () => {
 
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                disabled={createSubmitting}
+                className="w-full py-2.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>Create Club</span>
+                <span>{createSubmitting ? 'Creating Club...' : 'Create Club'}</span>
               </button>
             </form>
           )}
@@ -524,7 +1172,11 @@ export const ClubsManagementPage: React.FC = () => {
       {tab === 'requests' && (
         <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
           <h2 className="text-sm font-extrabold text-[#051332]">Membership Applications</h2>
-          {clubRequests.length === 0 ? (
+          {!canManageMembers ? (
+            <p className="text-xs text-slate-500">
+              Your club role does not include membership review permissions.
+            </p>
+          ) : clubRequests.length === 0 ? (
             <p className="text-xs text-slate-500">No membership requests found for this club.</p>
           ) : (
             <div className="space-y-2.5">
@@ -547,6 +1199,7 @@ export const ClubsManagementPage: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        disabled={isActiveClubArchived || !activeClub?.is_active}
                         onClick={() =>
                           void reviewClubMembershipRequest({
                             request_id: req.id,
@@ -560,7 +1213,7 @@ export const ClubsManagementPage: React.FC = () => {
                             }
                           })
                         }
-                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 disabled:opacity-50 text-white font-bold cursor-pointer"
                       >
                         Approve Active
                       </button>
@@ -596,7 +1249,11 @@ export const ClubsManagementPage: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
             <h2 className="text-sm font-extrabold text-[#051332]">Club Roster</h2>
-            {clubMemberships.length === 0 ? (
+            {!canManageMembers ? (
+              <p className="text-xs text-slate-500">
+                Your club role does not include roster management permissions.
+              </p>
+            ) : clubMemberships.length === 0 ? (
               <p className="text-xs text-slate-500">No members in roster yet.</p>
             ) : (
               <div className="space-y-2.5">
@@ -644,49 +1301,53 @@ export const ClubsManagementPage: React.FC = () => {
             )}
           </div>
 
-          <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 space-y-4 text-xs">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#155DFB]" />
-              <h2 className="text-sm font-extrabold text-[#051332]">Assign Scoped Officer</h2>
+          {canAdminActiveClub && !isActiveClubArchived && (
+            <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 space-y-4 text-xs">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#155DFB]" />
+                <h2 className="text-sm font-extrabold text-[#051332]">Assign Scoped Officer</h2>
+              </div>
+              <p className="text-slate-500">
+                Officers only manage their assigned club, never financial ledger or facility payout settings.
+              </p>
+              <input
+                type="text"
+                value={officerUserId}
+                onChange={(e) => setOfficerUserId(e.target.value)}
+                placeholder="User UUID (from roster)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+              />
+              <select
+                value={officerRole}
+                onChange={(e) => setOfficerRole(e.target.value as ClubOfficerRole)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+              >
+                <option value="club_admin">Club Admin</option>
+                <option value="membership_officer">Membership Officer</option>
+                <option value="event_organizer">Event Organizer</option>
+                <option value="club_moderator">Club Moderator</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!activeClub || !officerUserId.trim()) return;
+                  void assignClubOfficer(activeClub.id, officerUserId.trim(), officerRole).then(
+                    (r) => {
+                      if (r.error) showMsg('error', r.error);
+                      else {
+                        setOfficerUserId('');
+                        showMsg('success', 'Club officer assigned.');
+                        void loadSnapshot();
+                      }
+                    }
+                  );
+                }}
+                className="w-full py-2 rounded-xl bg-[#051332] text-white font-bold cursor-pointer"
+              >
+                Assign Club Role
+              </button>
             </div>
-            <p className="text-slate-500">
-              Officers only manage their assigned club, never financial ledger or facility payout settings.
-            </p>
-            <input
-              type="text"
-              value={officerUserId}
-              onChange={(e) => setOfficerUserId(e.target.value)}
-              placeholder="User UUID (from roster)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-            />
-            <select
-              value={officerRole}
-              onChange={(e) => setOfficerRole(e.target.value as ClubOfficerRole)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
-            >
-              <option value="club_admin">Club Admin</option>
-              <option value="membership_officer">Membership Officer</option>
-              <option value="event_organizer">Event Organizer</option>
-              <option value="club_moderator">Club Moderator</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => {
-                if (!activeClub || !officerUserId.trim()) return;
-                void assignClubOfficer(activeClub.id, officerUserId.trim(), officerRole).then((r) => {
-                  if (r.error) showMsg('error', r.error);
-                  else {
-                    setOfficerUserId('');
-                    showMsg('success', 'Club officer assigned.');
-                    void loadSnapshot();
-                  }
-                });
-              }}
-              className="w-full py-2 rounded-xl bg-[#051332] text-white font-bold cursor-pointer"
-            >
-              Assign Club Role
-            </button>
-          </div>
+          )}
         </div>
       )}
 
@@ -694,179 +1355,224 @@ export const ClubsManagementPage: React.FC = () => {
       {tab === 'tiers' && activeClub && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-6 space-y-5">
-            <form onSubmit={handleCreateTier} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 text-xs">
-              <h2 className="text-sm font-extrabold text-[#051332]">
-                Membership Tiers · {activeClub.name}
-              </h2>
-              <p className="text-slate-500">
-                Free or manually approved facility tiers (online recurring subscription billing is disabled).
-              </p>
-              <input
-                type="text"
-                required
-                value={tierName}
-                onChange={(e) => setTierName(e.target.value)}
-                placeholder="Tier Name (e.g. Gold Member)"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200"
-              />
-              <div className="grid grid-cols-2 gap-2">
+            {canAdminActiveClub && !isActiveClubArchived && (
+              <form
+                onSubmit={handleCreateTier}
+                className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 text-xs"
+              >
+                <h2 className="text-sm font-extrabold text-[#051332]">
+                  Membership Tiers · {activeClub.name}
+                </h2>
+                <p className="text-slate-500">
+                  Free or manually approved facility tiers (online recurring subscription billing is disabled).
+                </p>
                 <input
                   type="text"
-                  value={tierDesc}
-                  onChange={(e) => setTierDesc(e.target.value)}
-                  placeholder="Description"
-                  className="px-3 py-2 rounded-xl border border-slate-200"
+                  required
+                  value={tierName}
+                  onChange={(e) => setTierName(e.target.value)}
+                  placeholder="Tier Name (e.g. Gold Member)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
                 />
-                <input
-                  type="number"
-                  value={tierDurationDays}
-                  onChange={(e) => setTierDurationDays(e.target.value)}
-                  placeholder="Duration days (365)"
-                  className="px-3 py-2 rounded-xl border border-slate-200"
-                />
-              </div>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-[#051332] text-white font-bold cursor-pointer">
-                Add Tier
-              </button>
-
-              {clubTiers.length > 0 && (
-                <div className="pt-3 border-t border-slate-100 space-y-1.5">
-                  {clubTiers.map((t) => (
-                    <div key={t.id} className="p-2.5 rounded-lg bg-slate-50 flex justify-between">
-                      <span className="font-bold text-[#051332]">{t.name}</span>
-                      <span className="text-slate-500">{t.display_price_label || 'Manual'}</span>
-                    </div>
-                  ))}
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={tierDesc}
+                    onChange={(e) => setTierDesc(e.target.value)}
+                    placeholder="Description"
+                    className="px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    type="number"
+                    value={tierDurationDays}
+                    onChange={(e) => setTierDurationDays(e.target.value)}
+                    placeholder="Duration days (365)"
+                    className="px-3 py-2 rounded-xl border border-slate-200"
+                  />
                 </div>
-              )}
-            </form>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-[#051332] text-white font-bold cursor-pointer"
+                >
+                  Add Tier
+                </button>
+              </form>
+            )}
 
-            <form onSubmit={handleRedeemBenefit} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 text-xs">
-              <h2 className="text-sm font-extrabold text-[#051332]">Record Merchandise / Perk Redemption</h2>
-              <select
-                value={redeemMembershipId}
-                onChange={(e) => setRedeemMembershipId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2 text-xs">
+              <h3 className="text-sm font-extrabold text-[#051332]">Configured Tiers</h3>
+              {clubTiers.length === 0 ? (
+                <p className="text-slate-500">No tiers created yet.</p>
+              ) : (
+                clubTiers.map((t) => (
+                  <div key={t.id} className="p-2.5 rounded-lg bg-slate-50 flex justify-between">
+                    <span className="font-bold text-[#051332]">{t.name}</span>
+                    <span className="text-slate-500">{t.display_price_label || 'Manual'}</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {canManageMembers && (
+              <form
+                onSubmit={handleRedeemBenefit}
+                className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 text-xs"
               >
-                <option value="">Select Active Member...</option>
-                {clubMemberships
-                  .filter((m) => m.status === 'active')
-                  .map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.member_display_name || m.membership_code} ({m.membership_code})
-                    </option>
-                  ))}
-              </select>
-              <select
-                value={redeemBenefitId}
-                onChange={(e) => setRedeemBenefitId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-              >
-                <option value="">Select Merchandise / Perk Benefit...</option>
-                {clubBenefits
-                  .filter((b) => b.benefit_type === 'merchandise_entitlement' || b.benefit_type === 'custom_perk')
-                  .map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.title}
-                    </option>
-                  ))}
-              </select>
-              <input
-                type="text"
-                value={redeemNotes}
-                onChange={(e) => setRedeemNotes(e.target.value)}
-                placeholder="Handed over jersey size M / notes"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200"
-              />
-              <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">
-                Record Claim
-              </button>
-            </form>
+                <h2 className="text-sm font-extrabold text-[#051332]">
+                  Record Merchandise / Perk Redemption
+                </h2>
+                <select
+                  value={redeemMembershipId}
+                  onChange={(e) => setRedeemMembershipId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  <option value="">Select Active Member...</option>
+                  {clubMemberships
+                    .filter((m) => m.status === 'active')
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.member_display_name || m.membership_code} ({m.membership_code})
+                      </option>
+                    ))}
+                </select>
+                <select
+                  value={redeemBenefitId}
+                  onChange={(e) => setRedeemBenefitId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  <option value="">Select Merchandise / Perk Benefit...</option>
+                  {clubBenefits
+                    .filter(
+                      (b) =>
+                        b.benefit_type === 'merchandise_entitlement' ||
+                        b.benefit_type === 'custom_perk'
+                    )
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.title}
+                      </option>
+                    ))}
+                </select>
+                <input
+                  type="text"
+                  value={redeemNotes}
+                  onChange={(e) => setRedeemNotes(e.target.value)}
+                  placeholder="Handed over jersey size M / notes"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+                <button
+                  type="submit"
+                  disabled={isActiveClubArchived || !activeClub.is_active}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  Record Claim
+                </button>
+              </form>
+            )}
           </div>
 
-          <form onSubmit={handleCreateBenefit} className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-3 text-xs">
-            <h2 className="text-sm font-extrabold text-[#051332]">Configure Member Benefits &amp; Perks</h2>
+          <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-extrabold text-[#051332]">
+              Member Benefits &amp; Perks
+            </h2>
             <p className="text-slate-500">
               Highest eligible court discount previews cleanly in checkout without stacking or altering live HitPay capture settlement.
             </p>
-            <select
-              value={benefitTierId}
-              onChange={(e) => setBenefitTierId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-            >
-              <option value="">All Club Tiers</option>
-              {clubTiers.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-              ))}
-            </select>
-            <select
-              value={benefitType}
-              onChange={(e) => setBenefitType(e.target.value as BenefitType)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-            >
-              <option value="court_discount_percent">Court Discount (%)</option>
-              <option value="court_discount_fixed">Court Discount (Fixed PHP)</option>
-              <option value="merchandise_entitlement">Merchandise Entitlement</option>
-              <option value="custom_perk">Custom Member Perk</option>
-              <option value="guest_pass" disabled>Guest Pass (Coming Soon · Disabled)</option>
-              <option value="hour_allowance" disabled>Hour Allowance (Coming Soon · Disabled)</option>
-            </select>
-            <input
-              type="text"
-              required
-              value={benefitTitle}
-              onChange={(e) => setBenefitTitle(e.target.value)}
-              placeholder="Benefit Title (e.g. 15% Member Court Rate)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200"
-            />
-            {benefitType === 'court_discount_percent' && (
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={benefitPercent}
-                onChange={(e) => setBenefitPercent(e.target.value)}
-                placeholder="Percent (1-100)"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200"
-              />
-            )}
-            {benefitType === 'court_discount_fixed' && (
-              <input
-                type="number"
-                min={1}
-                value={benefitFixedPhp}
-                onChange={(e) => setBenefitFixedPhp(e.target.value)}
-                placeholder="Fixed PHP discount"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200"
-              />
-            )}
-            {benefitType === 'merchandise_entitlement' && (
-              <div className="grid grid-cols-2 gap-2">
+
+            {canAdminActiveClub && !isActiveClubArchived && (
+              <form onSubmit={handleCreateBenefit} className="space-y-3">
+                <select
+                  value={benefitTierId}
+                  onChange={(e) => setBenefitTierId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  <option value="">All Club Tiers</option>
+                  {clubTiers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={benefitType}
+                  onChange={(e) => setBenefitType(e.target.value as BenefitType)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  <option value="court_discount_percent">Court Discount (%)</option>
+                  <option value="court_discount_fixed">Court Discount (Fixed PHP)</option>
+                  <option value="merchandise_entitlement">Merchandise Entitlement</option>
+                  <option value="custom_perk">Custom Member Perk</option>
+                  <option value="guest_pass" disabled>
+                    Guest Pass (Coming Soon · Disabled)
+                  </option>
+                  <option value="hour_allowance" disabled>
+                    Hour Allowance (Coming Soon · Disabled)
+                  </option>
+                </select>
                 <input
                   type="text"
-                  value={benefitMerchName}
-                  onChange={(e) => setBenefitMerchName(e.target.value)}
-                  placeholder="Item Name (e.g. Club Dry-Fit)"
-                  className="px-3 py-2 rounded-xl border border-slate-200"
+                  required
+                  value={benefitTitle}
+                  onChange={(e) => setBenefitTitle(e.target.value)}
+                  placeholder="Benefit Title (e.g. 15% Member Court Rate)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
                 />
-                <input
-                  type="number"
-                  min={1}
-                  value={benefitAllowanceQty}
-                  onChange={(e) => setBenefitAllowanceQty(e.target.value)}
-                  placeholder="Max Qty"
-                  className="px-3 py-2 rounded-xl border border-slate-200"
-                />
-              </div>
+                {benefitType === 'court_discount_percent' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={benefitPercent}
+                    onChange={(e) => setBenefitPercent(e.target.value)}
+                    placeholder="Percent (1-100)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                )}
+                {benefitType === 'court_discount_fixed' && (
+                  <input
+                    type="number"
+                    min={1}
+                    value={benefitFixedPhp}
+                    onChange={(e) => setBenefitFixedPhp(e.target.value)}
+                    placeholder="Fixed PHP discount"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                )}
+                {benefitType === 'merchandise_entitlement' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={benefitMerchName}
+                      onChange={(e) => setBenefitMerchName(e.target.value)}
+                      placeholder="Item Name (e.g. Club Dry-Fit)"
+                      className="px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={benefitAllowanceQty}
+                      onChange={(e) => setBenefitAllowanceQty(e.target.value)}
+                      placeholder="Max Qty"
+                      className="px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-[#155DFB] text-white font-bold cursor-pointer"
+                >
+                  Save Benefit
+                </button>
+              </form>
             )}
-            <button type="submit" className="px-4 py-2 rounded-xl bg-[#155DFB] text-white font-bold cursor-pointer">
-              Save Benefit
-            </button>
 
             {clubBenefits.length > 0 && (
               <div className="pt-3 border-t border-slate-100 space-y-2">
                 {clubBenefits.map((b) => (
-                  <div key={b.id} className="p-2.5 rounded-lg bg-slate-50 flex justify-between items-center">
+                  <div
+                    key={b.id}
+                    className="p-2.5 rounded-lg bg-slate-50 flex justify-between items-center"
+                  >
                     <div>
                       <p className="font-bold text-[#051332]">{b.title}</p>
                       <p className="text-[11px] text-slate-500">
@@ -880,121 +1586,141 @@ export const ClubsManagementPage: React.FC = () => {
                 ))}
               </div>
             )}
-          </form>
+          </div>
         </div>
       )}
 
       {/* ANNOUNCEMENTS & EVENTS */}
       {tab === 'comms' && activeClub && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start text-xs">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!annTitle.trim() || !annBody.trim()) return;
-              void createClubAnnouncement({
-                club_id: activeClub.id,
-                title: annTitle.trim(),
-                body: annBody.trim(),
-                visibility: annVisibility,
-              }).then((r) => {
-                if (r.error) showMsg('error', r.error);
-                else {
-                  setAnnTitle('');
-                  setAnnBody('');
-                  showMsg('success', 'Club announcement published.');
-                  void loadSnapshot();
-                }
-              });
-            }}
-            className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
-          >
-            <h2 className="text-sm font-extrabold text-[#051332]">Post Announcement</h2>
-            <input
-              type="text"
-              required
-              value={annTitle}
-              onChange={(e) => setAnnTitle(e.target.value)}
-              placeholder="Announcement Title"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200"
-            />
-            <textarea
-              rows={3}
-              required
-              value={annBody}
-              onChange={(e) => setAnnBody(e.target.value)}
-              placeholder="Write your club update..."
-              className="w-full px-3 py-2 rounded-xl border border-slate-200"
-            />
-            <select
-              value={annVisibility}
-              onChange={(e) => setAnnVisibility(e.target.value as 'public' | 'members' | 'tier')}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+          {canPostAnnouncements ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!annTitle.trim() || !annBody.trim()) return;
+                void createClubAnnouncement({
+                  club_id: activeClub.id,
+                  title: annTitle.trim(),
+                  body: annBody.trim(),
+                  visibility: annVisibility,
+                }).then((r) => {
+                  if (r.error) showMsg('error', r.error);
+                  else {
+                    setAnnTitle('');
+                    setAnnBody('');
+                    showMsg('success', 'Club announcement published.');
+                    void loadSnapshot();
+                  }
+                });
+              }}
+              className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
             >
-              <option value="members">Club Members Only</option>
-              <option value="public">Public Club Showcase</option>
-            </select>
-            <button type="submit" className="px-4 py-2 rounded-xl bg-[#155DFB] text-white font-bold cursor-pointer">
-              Publish Announcement
-            </button>
-          </form>
+              <h2 className="text-sm font-extrabold text-[#051332]">Post Announcement</h2>
+              <input
+                type="text"
+                required
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Announcement Title"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+              <textarea
+                rows={3}
+                required
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="Write your club update..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+              <select
+                value={annVisibility}
+                onChange={(e) => setAnnVisibility(e.target.value as 'public' | 'members' | 'tier')}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+              >
+                <option value="members">Club Members Only</option>
+                <option value="public">Public Club Showcase</option>
+              </select>
+              <button
+                type="submit"
+                disabled={isActiveClubArchived}
+                className="px-4 py-2 rounded-xl bg-[#155DFB] disabled:opacity-50 text-white font-bold cursor-pointer"
+              >
+                Publish Announcement
+              </button>
+            </form>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 text-slate-500">
+              Your club role does not include announcement posting permissions.
+            </div>
+          )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!evTitle.trim() || !evStartsAt) return;
-              void createClubEvent({
-                club_id: activeClub.id,
-                title: evTitle.trim(),
-                starts_at: `${evStartsAt}:00+08:00`,
-                location_label: evLocation.trim() || undefined,
-                visibility: evVisibility,
-              }).then((r) => {
-                if (r.error) showMsg('error', r.error);
-                else {
-                  setEvTitle('');
-                  setEvLocation('');
-                  showMsg('success', 'Club event published.');
-                  void loadSnapshot();
-                }
-              });
-            }}
-            className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
-          >
-            <h2 className="text-sm font-extrabold text-[#051332]">Schedule Club Event</h2>
-            <input
-              type="text"
-              required
-              value={evTitle}
-              onChange={(e) => setEvTitle(e.target.value)}
-              placeholder="Event Title (e.g. Monthly Club Ladder)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200"
-            />
-            <input
-              type="datetime-local"
-              required
-              value={evStartsAt}
-              onChange={(e) => setEvStartsAt(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200"
-            />
-            <input
-              type="text"
-              value={evLocation}
-              onChange={(e) => setEvLocation(e.target.value)}
-              placeholder="Court / Venue Note"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200"
-            />
-            <select
-              value={evVisibility}
-              onChange={(e) => setEvVisibility(e.target.value as 'public' | 'members' | 'tier')}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+          {canCreateEvents ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!evTitle.trim() || !evStartsAt) return;
+                void createClubEvent({
+                  club_id: activeClub.id,
+                  title: evTitle.trim(),
+                  starts_at: `${evStartsAt}:00+08:00`,
+                  location_label: evLocation.trim() || undefined,
+                  visibility: evVisibility,
+                }).then((r) => {
+                  if (r.error) showMsg('error', r.error);
+                  else {
+                    setEvTitle('');
+                    setEvLocation('');
+                    showMsg('success', 'Club event published.');
+                    void loadSnapshot();
+                  }
+                });
+              }}
+              className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
             >
-              <option value="members">Club Members Only</option>
-              <option value="public">Public Club Showcase</option>
-            </select>
-            <button type="submit" className="px-4 py-2 rounded-xl bg-[#051332] text-white font-bold cursor-pointer">
-              Publish Event
-            </button>
-          </form>
+              <h2 className="text-sm font-extrabold text-[#051332]">Schedule Club Event</h2>
+              <input
+                type="text"
+                required
+                value={evTitle}
+                onChange={(e) => setEvTitle(e.target.value)}
+                placeholder="Event Title (e.g. Monthly Club Ladder)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+              <input
+                type="datetime-local"
+                required
+                value={evStartsAt}
+                onChange={(e) => setEvStartsAt(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+              <input
+                type="text"
+                value={evLocation}
+                onChange={(e) => setEvLocation(e.target.value)}
+                placeholder="Court / Venue Note"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+              <select
+                value={evVisibility}
+                onChange={(e) => setEvVisibility(e.target.value as 'public' | 'members' | 'tier')}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+              >
+                <option value="members">Club Members Only</option>
+                <option value="public">Public Club Showcase</option>
+              </select>
+              <button
+                type="submit"
+                disabled={isActiveClubArchived}
+                className="px-4 py-2 rounded-xl bg-[#051332] disabled:opacity-50 text-white font-bold cursor-pointer"
+              >
+                Publish Event
+              </button>
+            </form>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 text-slate-500">
+              Your club role does not include event creation permissions.
+            </div>
+          )}
         </div>
       )}
 
@@ -1012,11 +1738,413 @@ export const ClubsManagementPage: React.FC = () => {
                     <p className="font-bold text-[#051332]">{ev.summary}</p>
                     <p className="text-[11px] font-mono text-slate-500">{ev.event_type}</p>
                   </div>
-                  <span className="text-slate-400 shrink-0">{formatManilaDateTime(ev.created_at)}</span>
+                  <span className="text-slate-400 shrink-0">
+                    {formatManilaDateTime(ev.created_at)}
+                  </span>
                 </div>
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* EDIT CLUB MODAL */}
+      {modal?.type === 'edit' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-club-modal-title"
+          className="fixed inset-0 z-50 bg-[#051332]/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modalBusy) setModal(null);
+          }}
+        >
+          <form
+            onSubmit={handleSaveEditModal}
+            className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h2 id="edit-club-modal-title" className="text-base font-extrabold text-[#051332]">
+                  Edit Club Details &amp; Media
+                </h2>
+                <p className="text-[11px] font-mono text-slate-500">
+                  Preserved public URL: {getClubPublicUrl(modal.club.slug)}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => !modalBusy && setModal(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-[#051332] mb-1">Club Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Renaming updates display title only; <span className="font-mono">/clubs/{modal.club.slug}</span> remains permanently preserved.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#051332] mb-1">Visibility</label>
+                <select
+                  value={editVisibility}
+                  onChange={(e) => setEditVisibility(e.target.value as ClubVisibility)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  <option value="public">Public (Directory)</option>
+                  <option value="private">Private (Members Only)</option>
+                  <option value="invite_only">Invite Only</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-[#051332] mb-1">Join Policy</label>
+                <select
+                  value={editJoinPolicy}
+                  onChange={(e) => setEditJoinPolicy(e.target.value as ClubJoinPolicy)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  <option value="approval_required">Approval Required</option>
+                  <option value="open">Open Auto-Join</option>
+                  <option value="invite_only">Invite Only</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#051332] mb-1">City</label>
+                <input
+                  type="text"
+                  value={editCity}
+                  onChange={(e) => setEditCity(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#051332] mb-1">Province</label>
+                <input
+                  type="text"
+                  value={editProvince}
+                  onChange={(e) => setEditProvince(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-[#051332] mb-1">Description</label>
+              <textarea
+                rows={3}
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#F5F7FA] border border-slate-200">
+              <div className="space-y-1.5">
+                <p className="font-bold text-[#051332] flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Club Logo</span>
+                </p>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => {
+                    setEditLogoFile(e.target.files?.[0] || null);
+                    setEditClearLogo(false);
+                  }}
+                  className="w-full text-[11px]"
+                />
+                {(modal.club.logo_path || editLogoFile) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditLogoFile(null);
+                      setEditClearLogo(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{editClearLogo ? 'Logo will be removed on save' : 'Remove logo'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="font-bold text-[#051332] flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Cover Banner</span>
+                </p>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => {
+                    setEditCoverFile(e.target.files?.[0] || null);
+                    setEditClearCover(false);
+                  }}
+                  className="w-full text-[11px]"
+                />
+                {(modal.club.cover_path || editCoverFile) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditCoverFile(null);
+                      setEditClearCover(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{editClearCover ? 'Cover will be removed on save' : 'Remove cover'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-bold text-[#051332]">Sports Focus</p>
+              <div className="flex flex-wrap gap-2">
+                {SPORTS_LIST.map((sp) => {
+                  const checked = editSports.includes(sp);
+                  return (
+                    <label key={sp} className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setEditSports((prev) =>
+                            checked ? prev.filter((x) => x !== sp) : [...prev, sp]
+                          )
+                        }
+                      />
+                      <span>{sp}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {isOrgAdmin && orgFacilities.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                <p className="font-bold text-[#051332]">Associated Same-Organization Venues</p>
+                <div className="space-y-1">
+                  {orgFacilities.map((fac) => {
+                    const checked = editFacIds.includes(fac.id);
+                    return (
+                      <label key={fac.id} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEditFacIds((prev) =>
+                              checked ? prev.filter((id) => id !== fac.id) : [...prev, fac.id]
+                            )
+                          }
+                        />
+                        <span className="font-semibold text-[#051332]">{fac.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => setModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={modalBusy}
+                className="px-4 py-2 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white font-bold cursor-pointer"
+              >
+                {modalBusy ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* PUBLISH / UNPUBLISH CONFIRMATION MODAL */}
+      {modal?.type === 'publish_toggle' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#051332]/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modalBusy) setModal(null);
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 text-xs">
+            <h2 className="text-base font-extrabold text-[#051332]">
+              {modal.nextPublished ? 'Publish Club?' : 'Unpublish Club?'}
+            </h2>
+            <p className="text-slate-600 leading-relaxed">
+              {modal.nextPublished
+                ? `"${modal.club.name}" will immediately become active and visible according to its visibility setting (${modal.club.visibility.replace('_', ' ')}).`
+                : `"${modal.club.name}" will be hidden from player discovery and public showcase views. Existing memberships, bookings, and club history remain intact.`}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => setModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => void handleConfirmPublishToggle()}
+                className="px-4 py-2 rounded-xl bg-[#051332] text-white font-bold cursor-pointer"
+              >
+                {modalBusy
+                  ? 'Updating...'
+                  : modal.nextPublished
+                    ? 'Confirm Publish'
+                    : 'Confirm Unpublish'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ARCHIVE / SOFT DELETE CONFIRMATION MODAL */}
+      {modal?.type === 'archive' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#051332]/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modalBusy) setModal(null);
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4 text-xs">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-center justify-center shrink-0">
+                <Archive className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-[#051332]">
+                  Archive &ldquo;{modal.club.name}&rdquo;?
+                </h2>
+                <p className="text-slate-600 mt-1 leading-relaxed">
+                  Archiving hides the club from discovery, revokes active invite links, and disables new membership joins, perk redemptions, booking discount previews, QR passes, and club-gated Open Play entries.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200 space-y-1.5">
+              <p className="font-bold text-[#051332]">Impact &amp; Preserved Records</p>
+              <p className="text-slate-700 tabular-nums">
+                Active memberships preserved: <strong>{modal.club.active_member_count}</strong> · Upcoming scheduled club events:{' '}
+                <strong>{modal.club.upcoming_events_count ?? 0}</strong>
+              </p>
+              <p className="text-slate-500">
+                All existing member history, court reservations, payments, match stats, benefit redemptions, and audit logs stay intact. Paid bookings are never cancelled.
+              </p>
+            </div>
+
+            <div>
+              <label className="block font-bold text-[#051332] mb-1">
+                Archive Reason (Optional, logged to audit trail)
+              </label>
+              <input
+                type="text"
+                maxLength={300}
+                value={archiveReason}
+                onChange={(e) => setArchiveReason(e.target.value)}
+                placeholder="e.g. Seasonal consolidation"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => setModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => void handleConfirmArchive()}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer"
+              >
+                {modalBusy ? 'Archiving...' : 'Archive Club'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RESTORE CONFIRMATION MODAL */}
+      {modal?.type === 'restore' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#051332]/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modalBusy) setModal(null);
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 text-xs">
+            <h2 className="text-base font-extrabold text-[#051332]">
+              Restore &ldquo;{modal.club.name}&rdquo;?
+            </h2>
+            <p className="text-slate-600 leading-relaxed">
+              Restoring clears the archive status and preserves the permanent URL{' '}
+              <span className="font-mono">/clubs/{modal.club.slug}</span>.
+            </p>
+            <label className="flex items-center gap-2 cursor-pointer p-3 rounded-xl bg-[#F5F7FA] border border-slate-200">
+              <input
+                type="checkbox"
+                checked={restorePublishNow}
+                onChange={(e) => setRestorePublishNow(e.target.checked)}
+              />
+              <span className="font-bold text-[#051332]">
+                Publish immediately after restoring
+              </span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => setModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => void handleConfirmRestore()}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+              >
+                {modalBusy ? 'Restoring...' : 'Confirm Restore'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

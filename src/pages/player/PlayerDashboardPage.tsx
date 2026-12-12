@@ -53,6 +53,7 @@ import {
   fetchMyClubMembershipsAndRequests,
   fetchMyClubsFeed,
   fetchPublicClubsDirectory,
+  resolveClubMediaUrl,
   submitClubMembershipRequest,
   withdrawClubMembershipRequest,
 } from '../../lib/clubsService';
@@ -149,8 +150,12 @@ export const PlayerDashboardPage: React.FC = () => {
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
 
-  // Club search filter
+  // Club search & discovery filters
   const [clubSearch, setClubSearch] = useState('');
+  const [clubSportFilter, setClubSportFilter] = useState('all');
+  const [clubCityFilter, setClubCityFilter] = useState('all');
+  const [clubsDiscoverError, setClubsDiscoverError] = useState<string | null>(null);
+  const [clubsDiscoverLoading, setClubsDiscoverLoading] = useState(false);
 
   // QR Pass modal
   const [qrModal, setQrModal] = useState<QrModalData | null>(null);
@@ -182,18 +187,50 @@ export const PlayerDashboardPage: React.FC = () => {
     }
   }, [playerProfile]);
 
+  const refreshClubDiscovery = useCallback(async () => {
+    if (!clubsEnabled) return;
+    setClubsDiscoverLoading(true);
+    setClubsDiscoverError(null);
+    try {
+      const [pubClubsRes, clubsMemRes] = await Promise.all([
+        fetchPublicClubsDirectory(),
+        user ? fetchMyClubMembershipsAndRequests() : Promise.resolve({ memberships: [], requests: [], error: null }),
+      ]);
+      if (pubClubsRes.error) {
+        setClubsDiscoverError(pubClubsRes.error);
+      } else {
+        setPublicClubs(pubClubsRes.clubs);
+      }
+      if (!clubsMemRes.error) {
+        setMemberships(clubsMemRes.memberships);
+        setClubRequests(clubsMemRes.requests);
+      }
+    } catch (err: any) {
+      setClubsDiscoverError(err?.message || 'Unable to load public clubs directory.');
+    } finally {
+      setClubsDiscoverLoading(false);
+    }
+  }, [clubsEnabled, user]);
+
   const loadAll = useCallback(async () => {
     if (!user) return;
     setLoading(true);
+    setClubsDiscoverError(null);
     try {
       const [bRes, sRes, opRes, clubsMemRes, pubClubsRes, feedRes, discRes, connRes, actRes] =
         await Promise.all([
           fetchMyPlayerBookings(),
           fetchMyPlayerStatsAndHistory(),
           openPlayEnabled ? fetchMyOpenPlayRegistrations() : Promise.resolve({ registrations: [] }),
-          clubsEnabled ? fetchMyClubMembershipsAndRequests() : Promise.resolve({ memberships: [], requests: [] }),
-          clubsEnabled ? fetchPublicClubsDirectory() : Promise.resolve({ clubs: [] }),
-          clubsEnabled ? fetchMyClubsFeed() : Promise.resolve({ announcements: [], events: [] }),
+          clubsEnabled
+            ? fetchMyClubMembershipsAndRequests()
+            : Promise.resolve({ memberships: [], requests: [], error: null }),
+          clubsEnabled
+            ? fetchPublicClubsDirectory()
+            : Promise.resolve({ clubs: [], error: null }),
+          clubsEnabled
+            ? fetchMyClubsFeed()
+            : Promise.resolve({ announcements: [], events: [], error: null }),
           communityEnabled
             ? discoverPlayers({
                 sportType: discoverSportFilter || undefined,
@@ -210,12 +247,18 @@ export const PlayerDashboardPage: React.FC = () => {
       setOpenPlayRegs(opRes.registrations);
       setMemberships(clubsMemRes.memberships);
       setClubRequests(clubsMemRes.requests);
-      setPublicClubs(pubClubsRes.clubs);
+      if (pubClubsRes.error) {
+        setClubsDiscoverError(pubClubsRes.error);
+      } else {
+        setPublicClubs(pubClubsRes.clubs);
+      }
       setClubAnnouncements(feedRes.announcements);
       setClubEvents(feedRes.events);
       setDiscoveredPlayers(discRes.players);
       setConnections(connRes.connections);
       setActivityListings(actRes.listings);
+    } catch (err: any) {
+      setClubsDiscoverError(err?.message || 'Unable to load public clubs directory.');
     } finally {
       setLoading(false);
     }
@@ -224,6 +267,22 @@ export const PlayerDashboardPage: React.FC = () => {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // Ensure fresh club discovery data whenever switching to Discover Clubs or refocusing window
+  useEffect(() => {
+    if (section === 'discover-clubs' && clubsEnabled) {
+      void refreshClubDiscovery();
+    }
+  }, [section, clubsEnabled, refreshClubDiscovery]);
+
+  useEffect(() => {
+    if (section !== 'discover-clubs' || !clubsEnabled) return;
+    const onFocus = () => {
+      void refreshClubDiscovery();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [section, clubsEnabled, refreshClubDiscovery]);
 
   useEffect(() => {
     if (!qrModal) {
@@ -409,16 +468,48 @@ export const PlayerDashboardPage: React.FC = () => {
     }
   };
 
+  const clubSportOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of publicClubs) {
+      for (const sp of c.sport_focus) {
+        if (sp.trim()) s.add(sp.trim());
+      }
+    }
+    return Array.from(s).sort();
+  }, [publicClubs]);
+
+  const clubCityOptions = useMemo(() => {
+    const cities = new Set<string>();
+    for (const c of publicClubs) {
+      if (c.city?.trim()) cities.add(c.city.trim());
+    }
+    return Array.from(cities).sort();
+  }, [publicClubs]);
+
   const filteredPublicClubs = useMemo(() => {
     const q = clubSearch.trim().toLowerCase();
-    if (!q) return publicClubs;
-    return publicClubs.filter(
-      (c) =>
+    return publicClubs.filter((c) => {
+      if (
+        clubSportFilter !== 'all' &&
+        !c.sport_focus.some((sp) => sp.toLowerCase() === clubSportFilter.toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        clubCityFilter !== 'all' &&
+        (c.city || '').trim().toLowerCase() !== clubCityFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         c.name.toLowerCase().includes(q) ||
         (c.city || '').toLowerCase().includes(q) ||
+        c.facility_names.some((f) => f.toLowerCase().includes(q)) ||
         c.sport_focus.some((s) => s.toLowerCase().includes(q))
-    );
-  }, [publicClubs, clubSearch]);
+      );
+    });
+  }, [publicClubs, clubSearch, clubSportFilter, clubCityFilter]);
 
   const totalMatches = useMemo(
     () => sportStats.reduce((sum, s) => sum + Number(s.matches_played || 0), 0),
@@ -761,18 +852,96 @@ export const PlayerDashboardPage: React.FC = () => {
                 Join facility-managed sports clubs to unlock member Open Play &amp; court benefits.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => void refreshClubDiscovery()}
+              disabled={clubsDiscoverLoading}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${clubsDiscoverLoading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
             <input
               type="text"
               value={clubSearch}
               onChange={(e) => setClubSearch(e.target.value)}
-              placeholder="Search club name, city, or sport..."
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs w-full sm:w-64"
+              placeholder="Search club name, venue, or city..."
+              className="sm:col-span-6 px-3.5 py-2 rounded-xl border border-slate-200 bg-white"
             />
+            <select
+              aria-label="Filter clubs by sport"
+              value={clubSportFilter}
+              onChange={(e) => setClubSportFilter(e.target.value)}
+              className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 bg-white"
+            >
+              <option value="all">All Sports</option>
+              {clubSportOptions.map((sp) => (
+                <option key={sp} value={sp}>
+                  {sp}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter clubs by city"
+              value={clubCityFilter}
+              onChange={(e) => setClubCityFilter(e.target.value)}
+              className="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 bg-white"
+            >
+              <option value="all">All Cities</option>
+              {clubCityOptions.map((ct) => (
+                <option key={ct} value={ct}>
+                  {ct}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {filteredPublicClubs.length === 0 ? (
+          {clubsDiscoverError ? (
+            <div
+              role="alert"
+              className="bg-white rounded-2xl border border-red-200 p-6 text-center space-y-3"
+            >
+              <AlertCircle className="w-7 h-7 text-red-600 mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-[#051332]">Unable to load public clubs</p>
+                <p className="text-xs text-red-700">{clubsDiscoverError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshClubDiscovery()}
+                className="px-4 py-2 rounded-xl bg-[#051332] text-white text-xs font-bold cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : clubsDiscoverLoading && publicClubs.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500">
-              No public clubs available right now.
+              Loading public clubs directory...
+            </div>
+          ) : filteredPublicClubs.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+              <Award className="w-8 h-8 text-slate-300 mx-auto" />
+              <p className="text-sm font-bold text-[#051332]">
+                {publicClubs.length === 0
+                  ? 'No public clubs available right now.'
+                  : 'No clubs match your current filters.'}
+              </p>
+              {publicClubs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClubSearch('');
+                    setClubSportFilter('all');
+                    setClubCityFilter('all');
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-[#051332] cursor-pointer"
+                >
+                  Clear Filters
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -783,33 +952,83 @@ export const PlayerDashboardPage: React.FC = () => {
                 const pendingReq = clubRequests.find(
                   (r) => r.club_id === club.id && r.status === 'pending'
                 );
+                const coverUrl = resolveClubMediaUrl(club.cover_path);
+                const logoUrl = resolveClubMediaUrl(club.logo_path);
+                const benefitTitles = (club.public_benefits || []).slice(0, 2).map((b) => b.title);
+
                 return (
                   <article
                     key={club.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4"
+                    className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between"
                   >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs font-bold">
-                        <span className="text-[#155DFB]">
-                          {club.sport_focus.join(' · ') || 'Multi-Sport'}
-                        </span>
-                        <span className="text-slate-500 tabular-nums">
-                          {club.active_member_count} members
-                        </span>
-                      </div>
-                      <h3 className="text-base font-extrabold text-[#051332]">{club.name}</h3>
-                      {club.description && (
-                        <p className="text-xs text-slate-600 line-clamp-2">{club.description}</p>
+                    <div>
+                      {coverUrl ? (
+                        <div className="h-28 w-full bg-slate-100 border-b border-slate-200 overflow-hidden">
+                          <img
+                            src={coverUrl}
+                            alt={`${club.name} cover`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      ) : (
+                        <div className="h-2 bg-[#051332]" />
                       )}
-                      <p className="text-[11px] text-slate-500">
-                        {club.facility_names.join(' · ') || club.city || 'Participating Venue'}
-                      </p>
+                      <div className="p-5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                          <span className="text-[#155DFB]">
+                            {club.sport_focus.join(' · ') || 'Multi-Sport'}
+                          </span>
+                          <span className="text-slate-500 tabular-nums">
+                            {club.active_member_count} members ·{' '}
+                            {club.join_policy === 'open'
+                              ? 'Open Join'
+                              : club.join_policy === 'approval_required'
+                                ? 'Approval Required'
+                                : 'Invite Only'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {logoUrl ? (
+                            <img
+                              src={logoUrl}
+                              alt={`${club.name} logo`}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-xl bg-[#051332] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
+                              {club.name.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <h3 className="text-base font-extrabold text-[#051332] truncate">
+                              {club.name}
+                            </h3>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {club.facility_names.join(' · ') || club.city || 'Participating Venue'}
+                              {club.city && club.facility_names.length > 0 ? ` · ${club.city}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        {club.description && (
+                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                            {club.description}
+                          </p>
+                        )}
+                        {benefitTitles.length > 0 && (
+                          <p className="text-[11px] text-emerald-700 font-semibold">
+                            Member perks: {benefitTitles.join(' · ')}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+
+                    <div className="px-5 py-3.5 bg-[#F5F7FA] border-t border-slate-100 flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => navigate(`/clubs/${club.slug}`)}
-                        className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-[#051332] hover:bg-slate-50 cursor-pointer"
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#051332] hover:bg-slate-50 cursor-pointer"
                       >
                         View Club
                       </button>
@@ -863,49 +1082,64 @@ export const PlayerDashboardPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {memberships.map((m) => (
-                <div
-                  key={m.id}
-                  className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
-                >
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="uppercase text-emerald-700">{m.status}</span>
-                    <span className="font-mono text-slate-500">{m.membership_code}</span>
-                  </div>
-                  <div>
-                    <h3 className="text-base font-extrabold text-[#051332]">{m.club_name}</h3>
-                    <p className="text-xs text-slate-600">{m.tier_name || 'Standard Member'}</p>
-                  </div>
-                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                    {m.membership_qr_token && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQrModal({
-                            title: 'Club Membership Pass',
-                            subtitle: `${m.club_name} · ${m.tier_name || 'Member'}`,
-                            codeText: m.membership_code,
-                            token: m.membership_qr_token!,
-                          })
-                        }
-                        className="px-3.5 py-2 rounded-xl bg-[#051332] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              {memberships.map((m) => {
+                const isArchivedClub = Boolean(m.club_deleted_at);
+                const isInactiveClub = m.club_is_active === false;
+                return (
+                  <div
+                    key={m.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span
+                        className={`uppercase ${
+                          isArchivedClub || isInactiveClub
+                            ? 'text-slate-500'
+                            : m.status === 'active'
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                        }`}
                       >
-                        <QrCode className="w-3.5 h-3.5 text-[#38BDF8]" />
-                        <span>Membership QR</span>
-                      </button>
-                    )}
-                    {m.club_slug && (
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/clubs/${m.club_slug}`)}
-                        className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-[#051332] cursor-pointer"
-                      >
-                        Open Club Page
-                      </button>
-                    )}
+                        {m.status}
+                        {isArchivedClub ? ' · Club Archived' : isInactiveClub ? ' · Unpublished' : ''}
+                      </span>
+                      <span className="font-mono text-slate-500">{m.membership_code}</span>
+                    </div>
+                    <div>
+                      <h3 className="text-base font-extrabold text-[#051332]">{m.club_name}</h3>
+                      <p className="text-xs text-slate-600">{m.tier_name || 'Standard Member'}</p>
+                    </div>
+                    <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                      {m.membership_qr_token && !isArchivedClub && !isInactiveClub && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQrModal({
+                              title: 'Club Membership Pass',
+                              subtitle: `${m.club_name} · ${m.tier_name || 'Member'}`,
+                              codeText: m.membership_code,
+                              token: m.membership_qr_token!,
+                            })
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-[#051332] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5 text-[#38BDF8]" />
+                          <span>Membership QR</span>
+                        </button>
+                      )}
+                      {m.club_slug && !isArchivedClub && !isInactiveClub && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/clubs/${m.club_slug}`)}
+                          className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-[#051332] cursor-pointer"
+                        >
+                          Open Club Page
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

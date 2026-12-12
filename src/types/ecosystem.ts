@@ -135,6 +135,13 @@ export interface PlayerBookingSummary {
   pass_status: string | null;
 }
 
+export interface ClubPublicBenefitSummary {
+  id: string;
+  title: string;
+  description: string | null;
+  benefit_type: BenefitType;
+}
+
 export interface ClubRecord {
   id: string;
   organization_id: string;
@@ -150,10 +157,17 @@ export interface ClubRecord {
   province: string | null;
   is_active: boolean;
   is_demo: boolean;
+  published_at?: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  archived_reason?: string | null;
+  caller_role?: 'org_admin' | ClubOfficerRole | null;
   facility_ids: string[];
   facility_names: string[];
   active_member_count: number;
+  upcoming_events_count?: number;
   pending_requests_count?: number;
+  public_benefits?: ClubPublicBenefitSummary[];
   created_at?: string;
 }
 
@@ -188,6 +202,8 @@ export interface ClubMembershipRequestRecord {
   id: string;
   club_id: string;
   club_name?: string;
+  club_is_active?: boolean;
+  club_deleted_at?: string | null;
   user_id: string;
   requester_name?: string;
   requester_city?: string | null;
@@ -205,6 +221,8 @@ export interface ClubMembershipRecord {
   club_id: string;
   club_name?: string;
   club_slug?: string;
+  club_is_active?: boolean;
+  club_deleted_at?: string | null;
   user_id: string;
   member_display_name?: string;
   tier_id: string | null;

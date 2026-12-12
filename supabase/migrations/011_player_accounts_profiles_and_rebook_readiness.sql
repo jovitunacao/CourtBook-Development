@@ -320,8 +320,19 @@ BEGIN
                     OR EXISTS (
                         SELECT 1 FROM public.player_profiles pp
                         WHERE pp.user_id::text = (storage.foldername(name))[1]
-                          AND pp.profile_visibility IN ('public', 'members_or_connections')
                           AND NOT public.are_players_blocked(auth.uid(), pp.user_id)
+                          AND (
+                              pp.profile_visibility = 'public'
+                              OR (
+                                  pp.profile_visibility = 'members_or_connections'
+                                  AND EXISTS (
+                                      SELECT 1 FROM public.player_connections pc
+                                      WHERE pc.status = 'accepted'
+                                        AND ((pc.requester_user_id = auth.uid() AND pc.recipient_user_id = pp.user_id)
+                                          OR (pc.recipient_user_id = auth.uid() AND pc.requester_user_id = pp.user_id))
+                                  )
+                              )
+                          )
                     )
                 )
             );
@@ -866,7 +877,6 @@ BEGIN
                     AND ((pc.requester_user_id = v_uid AND pc.recipient_user_id = pp.user_id)
                       OR (pc.recipient_user_id = v_uid AND pc.requester_user_id = pp.user_id))
               )
-              OR pp.discoverable = TRUE
           )
           AND (NOT COALESCE(p_looking_only, FALSE) OR pp.looking_for_games = TRUE)
           AND (NULLIF(trim(COALESCE(p_city, '')), '') IS NULL OR lower(COALESCE(pp.city, '')) LIKE '%' || lower(trim(p_city)) || '%')

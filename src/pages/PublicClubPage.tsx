@@ -10,11 +10,15 @@ import {
   MapPin,
   Megaphone,
   Users,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import {
   fetchMyClubMembershipsAndRequests,
   fetchPublicClubDetail,
+  getClubPublicUrl,
+  resolveClubMediaUrl,
   submitClubMembershipRequest,
   type PublicClubDetail,
 } from '../lib/clubsService';
@@ -38,6 +42,7 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isActiveMember, setIsActiveMember] = useState(false);
   const [hasPendingReq, setHasPendingReq] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const loadDetail = useCallback(async () => {
     if (!slug) return;
@@ -46,7 +51,7 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
     try {
       const res = await fetchPublicClubDetail(slug);
       if (res.error || !res.detail?.club) {
-        setError(res.error || 'Club not found or private.');
+        setError(res.error || 'This club is private, unpublished, archived, or does not exist.');
         setDetail(null);
       } else {
         setDetail(res.detail);
@@ -129,38 +134,85 @@ export const PublicClubPage: React.FC<PublicClubPageProps> = ({ onOpenAuthModal 
   }
 
   const { club, tiers, benefits, announcements, events } = detail;
+  const coverUrl = resolveClubMediaUrl(club.cover_path);
+  const logoUrl = resolveClubMediaUrl(club.logo_path);
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(getClubPublicUrl(club.slug));
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2500);
+    } catch {
+      // Clipboard blocked in strict iframe
+    }
+  };
 
   return (
     <div className="min-h-[calc(100vh-140px)] bg-[#F5F7FA]">
-      <section className="bg-[#051332] text-white border-b border-white/10 py-10 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-5xl mx-auto space-y-4">
-          <button
-            type="button"
-            onClick={() => navigate('/clubs')}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>All Clubs</span>
-          </button>
+      <section className="bg-[#051332] text-white border-b border-white/10">
+        {coverUrl && (
+          <div className="h-44 sm:h-56 w-full overflow-hidden border-b border-white/10">
+            <img
+              src={coverUrl}
+              alt={`${club.name} cover`}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover opacity-85"
+            />
+          </div>
+        )}
+        <div className="max-w-5xl mx-auto py-8 sm:py-10 px-4 sm:px-6 lg:px-8 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/clubs')}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>All Clubs</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyLink()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
+            >
+              {copiedUrl ? <Check className="w-3.5 h-3.5 text-[#38BDF8]" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedUrl ? 'Link Copied' : 'Copy Club Link'}</span>
+            </button>
+          </div>
 
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div className="space-y-2">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#38BDF8]">
-                {club.sport_focus.join(' · ') || 'Sports Club'}
-              </p>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">{club.name}</h1>
-              {club.description && (
-                <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">{club.description}</p>
+            <div className="flex items-start gap-4">
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={`${club.name} logo`}
+                  referrerPolicy="no-referrer"
+                  className="w-16 h-16 rounded-2xl object-cover border border-white/20 shrink-0 bg-white"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-2xl bg-white/10 border border-white/15 text-white font-extrabold text-xl flex items-center justify-center shrink-0">
+                  {club.name.slice(0, 2).toUpperCase()}
+                </div>
               )}
-              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300 pt-1">
-                <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#38BDF8]" />
-                  {club.facility_names.join(', ') || club.city || 'Participating Facility'}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-[#38BDF8]" />
-                  {club.active_member_count} active members
-                </span>
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#38BDF8]">
+                  {club.sport_focus.join(' · ') || 'Sports Club'}
+                </p>
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">{club.name}</h1>
+                {club.description && (
+                  <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">{club.description}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300 pt-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#38BDF8]" />
+                    {club.facility_names.join(', ') || club.city || 'Participating Facility'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-[#38BDF8]" />
+                    {club.active_member_count} active members
+                  </span>
+                </div>
               </div>
             </div>
           </div>
