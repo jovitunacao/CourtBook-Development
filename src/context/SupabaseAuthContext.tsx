@@ -118,7 +118,12 @@ interface SupabaseAuthContextType {
   isUsingSupabaseData: boolean;
   authError: string | null;
   isPasswordRecovery: boolean;
-  signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  signIn: (email: string, password: string) => Promise<{
+    success: boolean;
+    error?: string;
+    capabilities?: AccountCapabilities | null;
+    accountIntent?: 'partner' | 'player' | null;
+  }>;
   signUp: (
     email: string,
     password: string,
@@ -132,10 +137,12 @@ interface SupabaseAuthContextType {
     sessionCreated: boolean;
     needsEmailVerification?: boolean;
     error?: string;
+    capabilities?: AccountCapabilities | null;
+    accountIntent?: 'partner' | 'player';
   }>;
   accountCapabilities: AccountCapabilities | null;
   playerProfile: PlayerProfile | null;
-  refreshPlayerProfile: () => Promise<void>;
+  refreshPlayerProfile: () => Promise<AccountCapabilities | null>;
   adminDbNotifications: DbNotificationRecord[];
   adminDbUnreadCount: number;
   pendingClubRequestsCount: number;
@@ -444,18 +451,20 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, [user, isDemoSession, refreshDbNotifications]);
 
-  const refreshPlayerProfile = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase) return;
-    if (!isPlayerAccountsEnabled() && !isClubsEnabled()) return;
+  const refreshPlayerProfile = useCallback(async (): Promise<AccountCapabilities | null> => {
+    if (!isSupabaseConfigured || !supabase) return null;
     try {
+      // Read capabilities even when flags are off so routing can identify the account type.
       const [caps, profile] = await Promise.all([
         fetchMyAccountCapabilities(),
         isPlayerAccountsEnabled() ? fetchMyPlayerProfile() : Promise.resolve(null),
       ]);
       setAccountCapabilities(caps);
       setPlayerProfile(profile);
+      return caps;
     } catch {
       // Gracefully ignore when 011/012 migrations are not yet applied
+      return null;
     }
   }, []);
 
@@ -464,10 +473,15 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // Determine needs_onboarding ONLY after successful authenticated membership lookup confirms the user has no organization membership (0 rows).
   // Never infer it solely from staffData === null (if query fails/errors, state must be 'error').
   const loadStaffDataForUser = useCallback(
-    async (userId: string, preferredOrgId?: string, preferredFacilityId?: string) => {
+    async (
+      userId: string,
+      preferredOrgId?: string,
+      preferredFacilityId?: string
+    ): Promise<AccountCapabilities | null> => {
       setOnboardingState('loading');
       setMembershipLookupError(null);
-      void refreshPlayerProfile();
+      // Wait for account capabilities before the login flow picks a landing page.
+      const capabilities = await refreshPlayerProfile();
       try {
         const lookup = await fetchStaffMembershipLookup(userId, preferredOrgId, preferredFacilityId);
 
@@ -477,7 +491,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           setSupabaseReservations([]);
           setMembershipLookupError(lookup.error);
           setOnboardingState('error');
-          return;
+          return capabilities;
         }
 
         if (!lookup.hasMemberships || !lookup.data) {
@@ -486,7 +500,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           setSupabaseReservations([]);
           setMembershipLookupError(null);
           setOnboardingState('needs_onboarding');
-          return;
+          return capabilities;
         }
 
         // Requirement 7: Treat an organization with no facility or a facility with no courts as an incomplete
@@ -496,7 +510,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           setSupabaseReservations([]);
           setMembershipLookupError(null);
           setOnboardingState('needs_onboarding');
-          return;
+          return capabilities;
         }
 
         // Query reservations for active facility BEFORE declaring workspace ready
@@ -511,7 +525,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
             `Failed to load facility reservations: ${resResult.error}`
           );
           setOnboardingState('error');
-          return;
+          return capabilities;
         }
 
         // All required workspace data (organization, facility, courts, and reservations query)
@@ -550,6 +564,7 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         } finally {
           setEquipmentLoading(false);
         }
+        return capabilities;
       } catch (err: any) {
         console.error('Failed to load staff data:', err);
         setStaffData(null);
@@ -564,9 +579,10 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         });
         setMembershipLookupError(err?.message || 'Failed to verify organization membership');
         setOnboardingState('error');
+        return capabilities;
       }
     },
-    []
+    [refreshPlayerProfile]
   );
 
   // Initialize and restore session from Supabase on mount
@@ -670,7 +686,12 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const signIn = async (
     email: string,
     password: string
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    capabilities?: AccountCapabilities | null;
+    accountIntent?: 'partner' | 'player' | null;
+  }> => {
     setAuthError(null);
     if (!isSupabaseConfigured || !supabase) {
       const err = 'Sign-in is not available in this preview environment.';
@@ -700,15 +721,19 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return { success: false, error: friendlyError };
       }
 
+      let capabilities: AccountCapabilities | null = null;
+      let accountIntent: 'partner' | 'player' | null = null;
       if (data.session && data.user) {
         setSession(data.session);
         setUser(data.user);
         setIsDemoSession(false);
         setDemoProfile(null);
-        await loadStaffDataForUser(data.user.id);
+        capabilities = await loadStaffDataForUser(data.user.id);
+        const rawIntent = data.user.user_metadata?.account_intent;
+        accountIntent = rawIntent === 'player' || rawIntent === 'partner' ? rawIntent : null;
       }
 
-      return { success: true };
+      return { success: true, capabilities, accountIntent };
     } catch (err: any) {
       console.error('Unexpected sign-in connection error:', err);
       const msg = "We're having trouble connecting right now. Please try again in a moment.";
@@ -733,6 +758,8 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     sessionCreated: boolean;
     needsEmailVerification?: boolean;
     error?: string;
+    capabilities?: AccountCapabilities | null;
+    accountIntent?: 'partner' | 'player';
   }> => {
     setAuthError(null);
     if (!isSupabaseConfigured || !supabase) {
@@ -807,8 +834,14 @@ export const SupabaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setUser(data.user);
         setIsDemoSession(false);
         setDemoProfile(null);
-        await loadStaffDataForUser(data.user.id);
-        return { success: true, sessionCreated: true, needsEmailVerification: false };
+        const capabilities = await loadStaffDataForUser(data.user.id);
+        return {
+          success: true,
+          sessionCreated: true,
+          needsEmailVerification: false,
+          capabilities,
+          accountIntent,
+        };
       }
 
       // No active session: email confirmation required

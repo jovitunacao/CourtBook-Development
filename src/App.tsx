@@ -21,6 +21,11 @@ import { VenueDirectory } from './components/VenueDirectory';
 import { AdminPage } from './components/AdminPage';
 import { FacilitySettingsPage } from './components/FacilitySettingsPage';
 import { AuthModal, AuthModalMode } from './components/AuthModal';
+import {
+  resolvePostAuthDestination,
+  type AuthAccountType,
+  type PostAuthSuccessPayload,
+} from './lib/authRouting';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { OwnerOnboardingWizard } from './components/OwnerOnboardingWizard';
 import {
@@ -106,6 +111,31 @@ const ScopedNotificationsFallback = React.lazy(() =>
   }))
 );
 
+function PlayerPortalDisabledNotice() {
+  const navigate = useNavigate();
+  return (
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-20" data-testid="player-portal-disabled-notice">
+      <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto">
+          <AlertCircle className="w-6 h-6" />
+        </div>
+        <h1 className="text-xl font-bold text-[#051332]">Player Portal is not enabled yet</h1>
+        <p className="text-sm text-slate-600 leading-relaxed">
+          Player accounts are turned off on this site right now. Your account is not lost.
+          Please return later or contact LockACourt support.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="px-5 py-2.5 rounded-xl bg-[#155DFB] hover:bg-[#104ad6] text-white text-sm font-bold transition-colors cursor-pointer"
+        >
+          Back to Home
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function LockaCourtMainContent() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -116,7 +146,8 @@ function LockaCourtMainContent() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin');
-  const [authModalAccountType, setAuthModalAccountType] = useState<'partner' | 'player'>('partner');
+  const [authModalAccountType, setAuthModalAccountType] = useState<AuthAccountType>('neutral');
+  const [authRoutingNotice, setAuthRoutingNotice] = useState<string | null>(null);
 
   const {
     isConfigured,
@@ -170,6 +201,10 @@ function LockaCourtMainContent() {
     setFacilitySettings(loadedSettings);
   }, []);
 
+  useEffect(() => {
+    setAuthRoutingNotice(null);
+  }, [location.pathname]);
+
   // Scroll cleanly to #for-owners when linked from other routes
   useEffect(() => {
     if (location.pathname === '/' && location.hash === '#for-owners') {
@@ -192,11 +227,30 @@ function LockaCourtMainContent() {
 
   const openAuthModal = (
     mode: AuthModalMode = 'signin',
-    accountType: 'partner' | 'player' = 'partner'
+    accountType: AuthAccountType = mode === 'register' ? 'partner' : 'neutral'
   ) => {
     setAuthModalMode(mode);
     setAuthModalAccountType(accountType);
+    setAuthRoutingNotice(null);
     setIsAuthModalOpen(true);
+  };
+
+  const handleAuthSuccess = (payload: PostAuthSuccessPayload) => {
+    const destination = resolvePostAuthDestination({
+      capabilities: payload.capabilities,
+      accountIntent: payload.accountIntent ?? null,
+      entryAccountType: authModalAccountType,
+      isDemo: payload.isDemo ?? false,
+      playerAccountsEnabled: isPlayerAccountsEnabled(),
+    });
+    if (destination.notice) {
+      setAuthRoutingNotice(destination.notice);
+      return;
+    }
+    if (destination.path) {
+      navigate(destination.path);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handlePartnerOnboarding = () => {
@@ -594,38 +648,41 @@ function LockaCourtMainContent() {
         </div>
       )}
 
+      {authRoutingNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-2xl">
+          <div
+            role="status"
+            data-testid="auth-routing-notice"
+            className="bg-amber-50 border border-amber-200 text-amber-950 rounded-xl shadow-lg px-4 py-3 flex items-start gap-3"
+          >
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <p className="text-xs font-semibold leading-relaxed flex-1">{authRoutingNotice}</p>
+            <button
+              type="button"
+              onClick={() => setAuthRoutingNotice(null)}
+              className="text-xs font-bold text-amber-800 hover:text-amber-950 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Staff, Owner & Player Sign-In / Registration Modal */}
       <AuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         initialMode={authModalMode}
         accountType={authModalAccountType}
-        onAuthSuccess={() => {
-          if (authModalAccountType === 'player' && isPlayerAccountsEnabled()) {
-            if (location.pathname === '/' || location.pathname === '/register') {
-              navigate('/player');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-            return;
-          }
-          if (
-            !location.pathname.startsWith('/admin') &&
-            !location.pathname.startsWith('/settings') &&
-            !location.pathname.startsWith('/open-play') &&
-            !location.pathname.startsWith('/player') &&
-            !location.pathname.startsWith('/clubs')
-          ) {
-            navigate('/admin');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }
-        }}
+        onOpenRegister={(type) => openAuthModal('register', type)}
+        onAuthSuccess={handleAuthSuccess}
       />
 
       {/* Public Primary Navigation (strictly decoupled from active Partner/Player Portal & TV routes) */}
       {!hideChromeForShell && (
         <Navbar
           activeReservationsCount={activeReservationsCount}
-          onOpenAuthModal={(mode = 'signin') => openAuthModal(mode, 'partner')}
+          onOpenAuthModal={(mode = 'signin') => openAuthModal(mode)}
         />
       )}
 
@@ -655,7 +712,7 @@ function LockaCourtMainContent() {
                   <RegisterRoleSelectionPage
                     onSelectPlayerSignup={() => openAuthModal('register', 'player')}
                     onSelectPartnerSignup={handlePartnerOnboarding}
-                    onOpenSignIn={() => openAuthModal('signin', 'player')}
+                    onOpenSignIn={() => openAuthModal('signin', 'neutral')}
                   />
                 </Suspense>
               ) : (
@@ -675,7 +732,7 @@ function LockaCourtMainContent() {
                   </PlayerDashboardLayout>
                 </Suspense>
               ) : (
-                <Navigate to="/" replace />
+                <PlayerPortalDisabledNotice />
               )
             }
           />

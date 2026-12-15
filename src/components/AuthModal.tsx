@@ -14,6 +14,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
+import { isPlayerAccountsEnabled } from '../lib/featureFlags';
+import type {
+  AuthAccountType,
+  AuthAccountIntent,
+  PostAuthSuccessPayload,
+} from '../lib/authRouting';
 import { BrandLogo } from './BrandLogo';
 
 export type AuthModalMode = 'signin' | 'register' | 'forgot';
@@ -25,8 +31,9 @@ interface AuthModalProps {
   onClose: () => void;
   defaultEmail?: string;
   initialMode?: AuthModalMode;
-  accountType?: 'partner' | 'player';
-  onAuthSuccess?: () => void;
+  accountType?: AuthAccountType;
+  onAuthSuccess?: (payload: PostAuthSuccessPayload) => void;
+  onOpenRegister?: (accountType: 'partner' | 'player') => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -36,6 +43,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialMode = 'signin',
   accountType = 'partner',
   onAuthSuccess,
+  onOpenRegister,
 }) => {
   const {
     isConfigured,
@@ -111,6 +119,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     if (!isConfigured) {
+      if (accountType === 'player') {
+        setLocalError(
+          'Player accounts are not available in preview mode. Please use a live account.'
+        );
+        return;
+      }
       if (email.toLowerCase().includes('badminton') || email.toLowerCase().includes('user_b')) {
         simulateDemoSignIn('user_b');
         setSuccessMsg('Preview session started for Sample Badminton Facility.');
@@ -120,7 +134,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
       setTimeout(() => {
         onClose();
-        onAuthSuccess?.();
+        onAuthSuccess?.({ capabilities: null, accountIntent: null, isDemo: true });
       }, 350);
       return;
     }
@@ -132,7 +146,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setSuccessMsg('Welcome back! Opening your LockACourt portal...');
       setTimeout(() => {
         onClose();
-        onAuthSuccess?.();
+        onAuthSuccess?.({
+          capabilities: result.capabilities ?? null,
+          accountIntent: result.accountIntent ?? null,
+          isDemo: false,
+        });
       }, 350);
     }
   };
@@ -148,7 +166,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
       setLocalError(
-        accountType === 'player'
+        accountType === 'player' || accountType === 'neutral'
           ? 'Please enter your email address.'
           : 'Please enter your business email address.'
       );
@@ -156,7 +174,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setLocalError(
-        accountType === 'player'
+        accountType === 'player' || accountType === 'neutral'
           ? 'Please enter a valid email address.'
           : 'Please enter a valid business email address.'
       );
@@ -181,17 +199,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
+    const signupIntent: 'partner' | 'player' = accountType === 'player' ? 'player' : 'partner';
     setIsSubmitting(true);
     const result = await signUp(
       cleanEmail,
       password,
-      accountType === 'partner'
+      signupIntent === 'partner'
         ? {
             commissionAcceptedAt: new Date().toISOString(),
             commissionAgreementVersion: COMMISSION_AGREEMENT_VERSION,
           }
         : undefined,
-      accountType
+      signupIntent
     );
     setIsSubmitting(false);
 
@@ -206,7 +225,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setVerificationNotice(
         accountType === 'player'
           ? `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt player account.`
-          : `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt partner account and start setting up your facility.`
+          : accountType === 'partner'
+          ? `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt partner account and start setting up your facility.`
+          : `If your email is eligible for registration, we sent a confirmation link to ${cleanEmail}. Check your inbox to activate your LockACourt account.`
       );
       setPassword('');
       setConfirmPassword('');
@@ -218,11 +239,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setSuccessMsg(
         accountType === 'player'
           ? 'Your LockACourt player account is ready! Opening your Player Portal...'
-          : 'Your LockACourt business account is ready! Opening facility setup...'
+          : accountType === 'partner'
+          ? 'Your LockACourt business account is ready! Opening facility setup...'
+          : 'Your LockACourt account is ready! Opening your portal...'
       );
+      const accountIntent: AuthAccountIntent = signupIntent;
       setTimeout(() => {
         onClose();
-        onAuthSuccess?.();
+        onAuthSuccess?.({
+          capabilities: result.capabilities ?? null,
+          accountIntent,
+          isDemo: false,
+        });
       }, 350);
     }
   };
@@ -291,7 +319,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     );
     setTimeout(() => {
       onClose();
-      onAuthSuccess?.();
+      onAuthSuccess?.({ capabilities: null, accountIntent: null, isDemo: true });
     }, 350);
   };
 
@@ -307,7 +335,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     isEmailValid &&
     password.length >= 8 &&
     confirmPassword === password &&
-    (accountType === 'player' || commissionAccepted);
+    (accountType !== 'partner' || commissionAccepted);
 
   const isSubmitDisabled =
     busy ||
@@ -318,7 +346,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     authMode === 'register'
       ? accountType === 'player'
         ? 'Create Your Player Account'
-        : 'Become a LockACourt Partner'
+        : accountType === 'partner'
+        ? 'Become a LockACourt Partner'
+        : 'Join LockACourt'
       : authMode === 'forgot'
       ? 'Reset Your Password'
       : 'Welcome Back';
@@ -327,7 +357,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     authMode === 'register'
       ? accountType === 'player'
         ? 'Track bookings, join clubs, and unlock Smart Open Play.'
-        : 'Start growing your sports facility today.'
+        : accountType === 'partner'
+        ? 'Start growing your sports facility today.'
+        : 'Create a player or partner account.'
       : authMode === 'forgot'
       ? "Enter your email address and we'll send reset instructions."
       : 'Sign in to manage your sports facility or player account.';
@@ -480,9 +512,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className="block text-xs font-bold text-slate-700 mb-1.5"
               >
                 {authMode === 'register'
-                  ? accountType === 'player'
-                    ? 'Email Address'
-                    : 'Business Email Address'
+                  ? accountType === 'partner'
+                    ? 'Business Email Address'
+                    : 'Email Address'
                   : 'Email Address'}{' '}
                 <span className="text-red-500">*</span>
               </label>
@@ -496,6 +528,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   placeholder={
                     accountType === 'player'
                       ? 'player@lockacourt.com'
+                      : accountType === 'neutral'
+                      ? 'you@lockacourt.com'
                       : authMode === 'register' || authMode === 'forgot'
                       ? 'owner@sportsclub.com'
                       : 'staff@lockacourt.com'
@@ -712,7 +746,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {authMode === 'register'
                     ? accountType === 'player'
                       ? 'Create My Player Account'
-                      : 'Create My Business Account'
+                      : accountType === 'partner'
+                      ? 'Create My Business Account'
+                      : 'Create My Account'
                     : authMode === 'forgot'
                     ? 'Send Reset Instructions'
                     : 'Sign In'}
@@ -733,7 +769,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {/* Preview-Only Staff Portal Simulator (Explicitly isolated to !isConfigured sign-in) */}
-          {authMode === 'signin' && !isConfigured && (
+          {authMode === 'signin' && !isConfigured && accountType !== 'player' && (
             <div
               data-testid="preview-staff-simulator"
               className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-2.5"
@@ -774,12 +810,39 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => handleModeSwitch('signin')}
                 className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
               >
-                Already a LockACourt partner?{' '}
+                {accountType === 'player'
+                  ? 'Already have a LockACourt account?'
+                  : 'Already a LockACourt partner?'}{' '}
                 <span className="font-bold text-[#155DFB] hover:text-[#104ad6]">Sign in.</span>
               </button>
             )}
 
-            {authMode === 'signin' && (
+            {authMode === 'signin' && accountType === 'neutral' && (
+              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                <span>New to LockACourt?</span>
+                {isPlayerAccountsEnabled() && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenRegister?.('player')}
+                      className="font-bold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
+                    >
+                      Create a Player Account
+                    </button>
+                    <span className="text-slate-300">·</span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenRegister?.('partner')}
+                  className="font-bold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
+                >
+                  Become a Partner
+                </button>
+              </div>
+            )}
+
+            {authMode === 'signin' && accountType !== 'neutral' && (
               <div className="flex items-center justify-center gap-1 flex-wrap">
                 <span>New to LockACourt?</span>
                 <button
@@ -787,7 +850,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   onClick={() => handleModeSwitch('register')}
                   className="font-bold text-[#155DFB] hover:text-[#104ad6] cursor-pointer"
                 >
-                  Become a LockACourt Partner
+                  {accountType === 'player'
+                    ? 'Create a Player Account'
+                    : 'Become a LockACourt Partner'}
                 </button>
               </div>
             )}
