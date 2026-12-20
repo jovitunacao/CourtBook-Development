@@ -8,9 +8,11 @@ import {
   RefreshCw,
   Loader2,
   Trophy,
+  ExternalLink,
 } from 'lucide-react';
 import { SupabaseFacility, SupabaseCourt } from '../lib/supabaseClient';
 import { formatHour12 } from '../types/booking';
+import { resolveDirectoryLandingPath } from '../lib/courtLandingService';
 
 interface VenueDirectoryProps {
   facilities: SupabaseFacility[];
@@ -19,6 +21,8 @@ interface VenueDirectoryProps {
   error: string | null;
   onSelectFacility: (facilityId: string) => void;
   onRetry: () => void;
+  publishedLandingIds?: ReadonlySet<string>;
+  onViewLandingPage?: (path: string) => void;
 }
 
 export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
@@ -28,6 +32,8 @@ export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
   error,
   onSelectFacility,
   onRetry,
+  publishedLandingIds,
+  onViewLandingPage,
 }) => {
   if (isLoading) {
     return (
@@ -233,7 +239,7 @@ export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-6 mt-6 border-t border-slate-100">
+                <div className="pt-6 mt-6 border-t border-slate-100 space-y-2">
                   <button
                     type="button"
                     onClick={() => onSelectFacility(facility.id)}
@@ -242,6 +248,26 @@ export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
                     <span>View Courts</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
+                  {(() => {
+                    const landingPath = resolveDirectoryLandingPath(facility, publishedLandingIds);
+                    if (!landingPath) return null;
+                    return (
+                      <a
+                        href={landingPath}
+                        data-testid={`venue-landing-link-${facility.id}`}
+                        onClick={(e) => {
+                          if (onViewLandingPage) {
+                            e.preventDefault();
+                            onViewLandingPage(landingPath);
+                          }
+                        }}
+                        className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[#051332] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <span>View Venue Page</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                      </a>
+                    );
+                  })()}
                 </div>
               </div>
             );

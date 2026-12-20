@@ -12,6 +12,7 @@ import {
   Zap,
   Wind,
   Store,
+  ExternalLink,
 } from 'lucide-react';
 import { SupabaseFacility, SupabaseCourt } from '../../lib/supabaseClient';
 import { formatHour12 } from '../../types/booking';
@@ -22,6 +23,8 @@ interface VenueDirectoryCardProps {
   courts: SupabaseCourt[];
   onSelectVenue: (facilityId: string) => void;
   selectedSport?: string | null;
+  landingPagePath?: string | null;
+  onViewLandingPage?: (path: string) => void;
 }
 
 export const VenueDirectoryCard: React.FC<VenueDirectoryCardProps> = ({
@@ -29,6 +32,8 @@ export const VenueDirectoryCard: React.FC<VenueDirectoryCardProps> = ({
   courts,
   onSelectVenue,
   selectedSport,
+  landingPagePath,
+  onViewLandingPage,
 }) => {
   const enabledCourts = courts.filter((c) => c.facility_id === facility.id && c.is_enabled);
 
@@ -182,7 +187,7 @@ export const VenueDirectoryCard: React.FC<VenueDirectoryCardProps> = ({
       </div>
 
       {/* Card Action Footer */}
-      <div className="p-5 sm:p-6 pt-0">
+      <div className="p-5 sm:p-6 pt-0 space-y-2">
         <button
           type="button"
           onClick={() => onSelectVenue(facility.id)}
@@ -191,6 +196,22 @@ export const VenueDirectoryCard: React.FC<VenueDirectoryCardProps> = ({
           <span>Select Venue & View Schedule</span>
           <ArrowRight className="w-4 h-4" />
         </button>
+        {landingPagePath && !facility.is_demo && facility.is_active !== false && (
+          <a
+            href={landingPagePath}
+            data-testid={`venue-landing-link-${facility.id}`}
+            onClick={(e) => {
+              if (onViewLandingPage) {
+                e.preventDefault();
+                onViewLandingPage(landingPagePath);
+              }
+            }}
+            className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[#051332] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <span>View Venue Page</span>
+            <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+          </a>
+        )}
       </div>
     </div>
   );

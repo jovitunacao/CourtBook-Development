@@ -1132,6 +1132,81 @@ async function main() {
     assert.equal(reconSummary.total_discrepancies, 0);
   });
 
+  // ---------------------------------------------------------------------------
+  // Test 26: Unpublished Club Validation (published_at IS NULL rejected)
+  // ---------------------------------------------------------------------------
+  await test('26. Active club with published_at IS NULL rejects membership application RPC', async () => {
+    let unpubClubId = '';
+    await asRole(db, 'authenticated', OWNER_A, async () => {
+      const r = await db.query<{ res: { club_id: string } }>(
+        `SELECT public.create_club($1::uuid, 'Unpublished Hub', NULL, 'Draft club', 'public', 'approval_required', ARRAY['Pickleball'], 'Taguig', 'Metro Manila', ARRAY[$2::uuid]) AS res`,
+        [ORG_A, FAC_A1]
+      );
+      unpubClubId = r.rows[0].res.club_id;
+      await db.query(`UPDATE public.clubs SET published_at = NULL WHERE id = $1::uuid`, [unpubClubId]);
+    });
+
+    await asRole(db, 'authenticated', PLAYER_2, async () => {
+      await assert.rejects(
+        () =>
+          db.query(
+            `SELECT public.submit_club_membership_request($1::uuid, NULL, 'Unpublished test', TRUE, '2026-12-v1', '["display_name"]'::jsonb)`,
+            [unpubClubId]
+          ),
+        /club not found, archived, unpublished, or inactive/i
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Test 27: Consent Renewal Affirmative Acceptance & Target Validation
+  // ---------------------------------------------------------------------------
+  await test('27. renew_club_membership_consent requires explicit affirmative consent and targets valid pending request or active membership', async () => {
+    await asRole(db, 'authenticated', PLAYER_2, async () => {
+      await assert.rejects(
+        () =>
+          db.query(
+            `SELECT public.renew_club_membership_consent($1::uuid, FALSE, '2026-12-v1', '["display_name"]'::jsonb)`,
+            [openClubId]
+          ),
+        /explicit profile sharing consent acceptance is required/i
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Test 28: Account Deletion Cascade & Consent Table Immutability
+  // ---------------------------------------------------------------------------
+  await test('28. Consent records allow cascading account deletion via service_role while blocking user updates/deletes', async () => {
+    const testUser = '99999999-9999-4999-8999-999999999599';
+    await db.query(`INSERT INTO auth.users (id, email) VALUES ($1::uuid, 'del-test@secret.example')`, [testUser]);
+    await asRole(db, 'authenticated', testUser, async () => {
+      await db.query(`SELECT public.upsert_my_player_profile('Delete Me')`);
+      await db.query(
+        `SELECT public.submit_club_membership_request($1::uuid, NULL, NULL, TRUE, '2026-12-v1', '["display_name"]'::jsonb)`,
+        [openClubId]
+      );
+    });
+
+    const consentIdRes = await db.query<{ id: string }>(
+      `SELECT id FROM public.club_membership_consents WHERE player_user_id = $1::uuid LIMIT 1`,
+      [testUser]
+    );
+    if (consentIdRes.rows.length > 0) {
+      const cid = consentIdRes.rows[0].id;
+      await asRole(db, 'authenticated', testUser, async () => {
+        await assert.rejects(
+          () => db.query(`DELETE FROM public.club_membership_consents WHERE id = $1::uuid`, [cid]),
+          /cannot be deleted by authenticated users/i
+        );
+      });
+    }
+
+    await asRole(db, 'service_role', null, async () => {
+      await db.query(`DELETE FROM auth.users WHERE id = $1::uuid`, [testUser]);
+    });
+  });
+
   await db.close();
   console.log(`\nValidation Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);

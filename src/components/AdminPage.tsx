@@ -28,6 +28,11 @@ import { isClubsEnabled } from '../lib/featureFlags';
 const ClubsManagementPage = React.lazy(() =>
   import('./admin/ClubsManagementPage').then((m) => ({ default: m.ClubsManagementPage }))
 );
+const FacilityLandingEditorPage = React.lazy(() =>
+  import('./admin/FacilityLandingEditorPage').then((m) => ({
+    default: m.FacilityLandingEditorPage,
+  }))
+);
 import {
   CustomersPageView,
   HelpSupportPageView,
@@ -544,6 +549,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           onNavigateToBooking={onNavigateToBooking}
           onNavigateToReservations={() => navigateModule('/admin/reservations')}
         />
+      )}
+
+      {section === 'landing-page' && (
+        <React.Suspense
+          fallback={
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-xs text-slate-500">
+              Loading Landing Page editor...
+            </div>
+          }
+        >
+          <FacilityLandingEditorPage />
+        </React.Suspense>
       )}
 
       {section === 'equipment' && <EquipmentCatalogPage settings={settings} />}

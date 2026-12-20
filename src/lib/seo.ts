@@ -48,6 +48,14 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
       canonicalPath: pathname,
     };
   }
+  if (pathname.startsWith('/courts/')) {
+    return {
+      title: 'Court Venue Showcase & Direct Booking - LockACourt',
+      description:
+        'View live court availability, hourly rates, venue amenities, and reserve courts directly on LockACourt.',
+      canonicalPath: pathname,
+    };
+  }
   if (pathname === '/directory') {
     return {
       title: 'Court Venue Directory - LockACourt',
@@ -63,6 +71,7 @@ export function resolveSeoForPath(pathname: string): RouteSeoConfig {
       ['/admin/schedule', 'Court Schedule - LockACourt Partner Portal'],
       ['/admin/open-play', 'Open Play - LockACourt Partner Portal'],
       ['/admin/notifications', 'Notifications - LockACourt Partner Portal'],
+      ['/admin/landing-page', 'Landing Page - LockACourt Partner Portal'],
       ['/admin/facilities', 'Facilities & Courts - LockACourt Partner Portal'],
       ['/admin/equipment', 'Equipment & Rentals - LockACourt Partner Portal'],
       ['/admin/customers', 'Customers - LockACourt Partner Portal'],

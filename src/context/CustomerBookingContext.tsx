@@ -29,6 +29,64 @@ const STORAGE_KEY = 'courtbook_booking_draft_v3';
 
 export type InventorySource = 'live' | 'demo';
 
+export interface DirectBookingInput {
+  facilityId: string;
+  courtId: string;
+  date: string;
+  startTimeIso: string;
+  durationMinutes: number;
+  facility?: SupabaseFacility | null;
+  courts?: SupabaseCourt[];
+}
+
+export interface DirectBookingDraftPatch {
+  inventorySource: InventorySource;
+  selectedSport: null;
+  selectedLocation: null;
+  selectedFacilityId: string;
+  selectedCourtId: string;
+  selectedDate: string;
+  selectedStartTimeIso: string;
+  durationMinutes: number;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  rentalDraft: null;
+  checkoutResult: null;
+  confirmedPassDetails: null;
+}
+
+export function computeDirectBookingDraftPatch(
+  input: Pick<DirectBookingInput, 'facilityId' | 'courtId' | 'date' | 'startTimeIso' | 'durationMinutes'>,
+  facilityTimezone: string = 'Asia/Manila',
+  isConfigured: boolean = true
+): DirectBookingDraftPatch {
+  const minDate = getTodayStringInTimezone(facilityTimezone || 'Asia/Manila');
+  const validDateFormat = /^\d{4}-\d{2}-\d{2}$/.test(input.date || '');
+  const normalizedDate = validDateFormat && input.date >= minDate ? input.date : minDate;
+  const normalizedDuration =
+    Number.isFinite(input.durationMinutes) && input.durationMinutes >= 30
+      ? input.durationMinutes
+      : 60;
+
+  return {
+    inventorySource: isConfigured ? 'live' : 'demo',
+    selectedSport: null,
+    selectedLocation: null,
+    selectedFacilityId: input.facilityId,
+    selectedCourtId: input.courtId,
+    selectedDate: normalizedDate,
+    selectedStartTimeIso: input.startTimeIso,
+    durationMinutes: normalizedDuration,
+    customerName: '',
+    customerPhone: '',
+    customerEmail: '',
+    rentalDraft: null,
+    checkoutResult: null,
+    confirmedPassDetails: null,
+  };
+}
+
 export interface CustomerBookingContextType {
   // Inventory Source & Status
   inventorySource: InventorySource;
@@ -80,6 +138,12 @@ export interface CustomerBookingContextType {
   setGuestDetails: (name: string, phone: string, email: string) => void;
   setCheckoutResult: (result: CreateBookingCheckoutResult | null) => void;
   setConfirmedPassDetails: (details: CustomerConfirmationDetails | null) => void;
+  startDirectBooking: (input: DirectBookingInput) => void;
+  startDirectVenueSchedule: (input: {
+    facilityId: string;
+    facility?: SupabaseFacility | null;
+    courts?: SupabaseCourt[];
+  }) => void;
   resetBooking: () => void;
 }
 
@@ -108,25 +172,48 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     }
   }, [isConfigured]);
 
+  const [directOverride, setDirectOverride] = useState<{
+    facility: SupabaseFacility;
+    courts: SupabaseCourt[];
+  } | null>(null);
+
   // Determine active facilities & courts strictly by source (Zero silent mixing)
   const facilities = useMemo<SupabaseFacility[]>(() => {
     if (inventorySource === 'demo') {
       return DEMO_FACILITIES;
     }
     // Live mode: return genuine active non-demo Supabase results without substituting demo records
-    return (publicFacilities || []).filter((f) => f.is_active !== false && !f.is_demo);
-  }, [inventorySource, publicFacilities]);
+    const base = (publicFacilities || []).filter((f) => f.is_active !== false && !f.is_demo);
+    if (
+      directOverride &&
+      directOverride.facility.is_active !== false &&
+      !directOverride.facility.is_demo &&
+      !base.some((f) => f.id === directOverride.facility.id)
+    ) {
+      return [...base, directOverride.facility];
+    }
+    return base;
+  }, [inventorySource, publicFacilities, directOverride]);
 
   const courts = useMemo<SupabaseCourt[]>(() => {
     if (inventorySource === 'demo') {
       return DEMO_COURTS;
     }
     // Live mode: return genuine Supabase directory courts (fallback to facility-scoped publicCourts)
-    if (directoryCourts && directoryCourts.length > 0) {
-      return directoryCourts;
+    const base =
+      directoryCourts && directoryCourts.length > 0 ? directoryCourts : publicCourts || [];
+    if (directOverride && directOverride.courts.length > 0) {
+      const existingIds = new Set(base.map((c) => c.id));
+      const extras = directOverride.courts.filter(
+        (c) =>
+          c.facility_id === directOverride.facility.id &&
+          c.is_enabled &&
+          !existingIds.has(c.id)
+      );
+      return extras.length > 0 ? [...base, ...extras] : base;
     }
-    return publicCourts || [];
-  }, [inventorySource, directoryCourts, publicCourts]);
+    return base;
+  }, [inventorySource, directoryCourts, publicCourts, directOverride]);
 
   // Read initial draft from sessionStorage
   const [selectedSport, setSelectedSportState] = useState<string | null>(() => {
@@ -452,6 +539,7 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
   // Explicit Inventory Source Setter: Resets any active draft to prevent mixing
   const setInventorySource = useCallback((source: InventorySource) => {
     setInventorySourceState(source);
+    setDirectOverride(null);
     setSelectedFacilityIdState(null);
     setSelectedCourtIdState(null);
     setSelectedStartTimeIsoState(null);
@@ -592,7 +680,97 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
     setCustomerEmailState(email);
   }, []);
 
+  const startDirectBooking = useCallback(
+    (input: DirectBookingInput) => {
+      const resolvedFac =
+        (input.facility &&
+        input.facility.id === input.facilityId &&
+        input.facility.is_active !== false &&
+        !input.facility.is_demo
+          ? input.facility
+          : facilities.find((f) => f.id === input.facilityId)) || null;
+
+      const patch = computeDirectBookingDraftPatch(
+        input,
+        resolvedFac?.timezone || 'Asia/Manila',
+        isConfigured
+      );
+
+      setInventorySourceState(patch.inventorySource);
+      if (resolvedFac && !resolvedFac.is_demo && resolvedFac.is_active !== false) {
+        const facCourts =
+          input.courts && input.courts.length > 0
+            ? input.courts.filter((c) => c.facility_id === resolvedFac.id && c.is_enabled)
+            : courts.filter((c) => c.facility_id === resolvedFac.id && c.is_enabled);
+        setDirectOverride({ facility: resolvedFac, courts: facCourts });
+      } else {
+        setDirectOverride(null);
+      }
+
+      setRentalDraft(patch.rentalDraft);
+      setSelectedSportState(patch.selectedSport);
+      setSelectedLocationState(patch.selectedLocation);
+      setSelectedFacilityIdState(patch.selectedFacilityId);
+      setSelectedCourtIdState(patch.selectedCourtId);
+      setSelectedDateState(patch.selectedDate);
+      setSelectedStartTimeIsoState(patch.selectedStartTimeIso);
+      setDurationMinutesState(patch.durationMinutes);
+      setCustomerNameState(patch.customerName);
+      setCustomerPhoneState(patch.customerPhone);
+      setCustomerEmailState(patch.customerEmail);
+      setCheckoutResult(patch.checkoutResult);
+      setConfirmedPassDetails(patch.confirmedPassDetails);
+    },
+    [facilities, courts, isConfigured]
+  );
+
+  const startDirectVenueSchedule = useCallback(
+    (input: {
+      facilityId: string;
+      facility?: SupabaseFacility | null;
+      courts?: SupabaseCourt[];
+    }) => {
+      const resolvedFac =
+        (input.facility &&
+        input.facility.id === input.facilityId &&
+        input.facility.is_active !== false &&
+        !input.facility.is_demo
+          ? input.facility
+          : facilities.find((f) => f.id === input.facilityId)) || null;
+
+      const tz = resolvedFac?.timezone || 'Asia/Manila';
+      const minDate = getTodayStringInTimezone(tz);
+
+      setInventorySourceState(isConfigured ? 'live' : 'demo');
+      if (resolvedFac && !resolvedFac.is_demo && resolvedFac.is_active !== false) {
+        const facCourts =
+          input.courts && input.courts.length > 0
+            ? input.courts.filter((c) => c.facility_id === resolvedFac.id && c.is_enabled)
+            : courts.filter((c) => c.facility_id === resolvedFac.id && c.is_enabled);
+        setDirectOverride({ facility: resolvedFac, courts: facCourts });
+      } else {
+        setDirectOverride(null);
+      }
+
+      setRentalDraft(null);
+      setSelectedSportState(null);
+      setSelectedLocationState(null);
+      setSelectedFacilityIdState(input.facilityId);
+      setSelectedCourtIdState(null);
+      setSelectedDateState(minDate);
+      setSelectedStartTimeIsoState(null);
+      setDurationMinutesState(60);
+      setCustomerNameState('');
+      setCustomerPhoneState('');
+      setCustomerEmailState('');
+      setCheckoutResult(null);
+      setConfirmedPassDetails(null);
+    },
+    [facilities, courts, isConfigured]
+  );
+
   const resetBooking = useCallback(() => {
+    setDirectOverride(null);
     setRentalDraft(null);
     setSelectedSportState(null);
     setSelectedLocationState(null);
@@ -650,6 +828,8 @@ export const CustomerBookingProvider: React.FC<{ children: React.ReactNode }> = 
         setGuestDetails,
         setCheckoutResult,
         setConfirmedPassDetails,
+        startDirectBooking,
+        startDirectVenueSchedule,
         resetBooking,
       }}
     >

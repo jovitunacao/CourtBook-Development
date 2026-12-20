@@ -29,6 +29,7 @@ import {
   QrCode,
   Trophy,
   Award,
+  Globe,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
@@ -49,6 +50,7 @@ export type PortalModuleId =
   | 'clubs'
   | 'notifications'
   | 'facilities'
+  | 'landing-page'
   | 'equipment'
   | 'customers'
   | 'staff'
@@ -72,6 +74,7 @@ export function resolvePortalModuleFromPath(
   if (pathname.startsWith('/admin/open-play')) return openPlayEnabled ? 'open-play' : 'overview';
   if (pathname.startsWith('/admin/clubs')) return clubsEnabled ? 'clubs' : 'overview';
   if (pathname.startsWith('/admin/notifications')) return 'notifications';
+  if (pathname.startsWith('/admin/landing-page')) return 'landing-page';
   if (pathname.startsWith('/admin/facilities')) return 'facilities';
   if (pathname.startsWith('/admin/equipment')) return 'equipment';
   if (pathname.startsWith('/admin/customers')) return 'customers';
@@ -355,6 +358,12 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
       title: 'Facility Management',
       items: [
         { id: 'facilities', label: 'Facilities & Courts', path: '/admin/facilities', icon: Building2 },
+        {
+          id: 'landing-page',
+          label: 'Landing Page',
+          path: '/admin/landing-page',
+          icon: isFinancialAuthorized ? Globe : Lock,
+        },
         { id: 'equipment', label: 'Equipment & Rentals', path: '/admin/equipment', icon: Package },
         { id: 'customers', label: 'Customers', path: '/admin/customers', icon: Users },
         { id: 'staff', label: 'Staff Management', path: '/admin/staff', icon: UserCheck },

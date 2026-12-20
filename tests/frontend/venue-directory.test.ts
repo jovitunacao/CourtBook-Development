@@ -154,4 +154,28 @@ let passed = 0;
   passed++;
 }
 
+// Test 6: Directory renders View Venue Page link only for published non-demo facilities
+{
+  const html = renderToStaticMarkup(
+    React.createElement(VenueDirectory, {
+      facilities: mockFacilities,
+      directoryCourts: mockCourts,
+      isLoading: false,
+      error: null,
+      publishedLandingIds: new Set([mockFacilities[0].id]),
+      onSelectFacility: () => {},
+      onRetry: () => {},
+    })
+  );
+  assert.ok(
+    html.includes('href="/courts/metro-pickleball-club"'),
+    'Should link published facility to /courts/:slug'
+  );
+  assert.ok(
+    !html.includes('href="/courts/cebu-smash-badminton"'),
+    'Should omit landing page link for unpublished facility'
+  );
+  passed++;
+}
+
 console.log(`All ${passed} frontend venue directory & tenant isolation tests passed!`);

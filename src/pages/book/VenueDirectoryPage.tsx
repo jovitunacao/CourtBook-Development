@@ -4,7 +4,7 @@
 // Route: /book/venues
 // ==============================================================================
 
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -21,6 +21,10 @@ import {
 import { BookingPageLayout } from '../../components/booking/BookingPageLayout';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
 import { VenueDirectoryCard } from '../../components/booking/VenueDirectoryCard';
+import {
+  fetchPublishedLandingIds,
+  resolveDirectoryLandingPath,
+} from '../../lib/courtLandingService';
 
 export const VenueDirectoryPage: React.FC = () => {
   const navigate = useNavigate();
@@ -40,9 +44,39 @@ export const VenueDirectoryPage: React.FC = () => {
     facilitiesError,
   } = useCustomerBooking();
 
+  const [publishedLandingIds, setPublishedLandingIds] = useState<Set<string>>(() => new Set());
+  const liveFacilityIdsKey = useMemo(() => {
+    if (inventorySource !== 'live' || !isConfigured) return '';
+    return facilities
+      .filter((f) => f.is_active !== false && !f.is_demo)
+      .map((f) => f.id)
+      .sort()
+      .join(',');
+  }, [inventorySource, isConfigured, facilities]);
+
+  useEffect(() => {
+    if (!liveFacilityIdsKey) {
+      setPublishedLandingIds(new Set());
+      return;
+    }
+    let active = true;
+    const ids = liveFacilityIdsKey.split(',');
+    void fetchPublishedLandingIds(ids).then((result) => {
+      if (active) setPublishedLandingIds(result);
+    });
+    return () => {
+      active = false;
+    };
+  }, [liveFacilityIdsKey]);
+
   const handleSelectVenue = (facilityId: string) => {
     setSelectedFacilityId(facilityId);
     navigate('/book/schedule');
+  };
+
+  const handleViewLandingPage = (path: string) => {
+    navigate(path);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClearFilters = () => {
@@ -260,15 +294,23 @@ export const VenueDirectoryPage: React.FC = () => {
         {/* Venues Grid */}
         {!isLoadingFacilities && !facilitiesError && filteredFacilities.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredFacilities.map((facility) => (
-              <VenueDirectoryCard
-                key={facility.id}
-                facility={facility}
-                courts={courts}
-                selectedSport={selectedSport}
-                onSelectVenue={handleSelectVenue}
-              />
-            ))}
+            {filteredFacilities.map((facility) => {
+              const landingPagePath =
+                inventorySource === 'live'
+                  ? resolveDirectoryLandingPath(facility, publishedLandingIds)
+                  : null;
+              return (
+                <VenueDirectoryCard
+                  key={facility.id}
+                  facility={facility}
+                  courts={courts}
+                  selectedSport={selectedSport}
+                  onSelectVenue={handleSelectVenue}
+                  landingPagePath={landingPagePath}
+                  onViewLandingPage={handleViewLandingPage}
+                />
+              );
+            })}
           </div>
         )}
       </div>
