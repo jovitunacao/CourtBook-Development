@@ -2,255 +2,29 @@
 === LockaCourt Migration 015 Database Validation Gate (25 Mandatory Tests) ===
 
   PASS  01. Preflight 015 readonly checks succeed prior to migration 015
-Fatal error: error: function public.renew_club_membership_consent(uuid, text, jsonb) does not exist
-    at pe.Oe (/app/applet/node_modules/@electric-sql/pg-protocol/src/parser.ts:442:11)
-    at pe.tt (/app/applet/node_modules/@electric-sql/pg-protocol/src/parser.ts:220:16)
-    at pe.parse (/app/applet/node_modules/@electric-sql/pg-protocol/src/parser.ts:104:21)
-    at q.Ce (/app/applet/node_modules/@electric-sql/pglite/dist/chunk-O74Z5DUS.js:5:1759)
-    at <anonymous> (/app/applet/node_modules/@electric-sql/pglite/dist/chunk-O74Z5DUS.js:5:1151)
-    at wasm://wasm/022a9842:wasm-function[10951]:0x52a924
-    at wasm://wasm/022a9842:wasm-function[3597]:0x215883
-    at wasm://wasm/022a9842:wasm-function[3639]:0x21ccfb
-    at wasm://wasm/022a9842:wasm-function[3649]:0x21cf30
-    at wasm://wasm/022a9842:wasm-function[9933]:0x4d6fd7 {
-  length: 147,
-  severity: 'ERROR',
-  code: '42883',
-  detail: undefined,
-  hint: undefined,
-  position: undefined,
-  internalPosition: undefined,
-  internalQuery: undefined,
-  where: undefined,
-  schema: undefined,
-  table: undefined,
-  column: undefined,
-  dataType: undefined,
-  constraint: undefined,
-  file: 'parse_func.c',
-  line: '2500',
-  routine: 'LookupFuncWithArgs',
-  query: '-- ==============================================================================\n' +
-    '-- LockaCourt — Database Schema Migration\n' +
-    '-- Migration: 015_club_membership_applications_consent_and_notifications.sql\n' +
-    '-- Stage F (Hardened): Canonical Consent Scope Enforcement, Legacy Consent Renewal,\n' +
-    '--                     Strict Admin Notification RLS & Permissions, Unpublished Club\n' +
-    '--                     Guards, Narrow Avatar Policy, and Retention Strategy.\n' +
-    '--\n' +
-    '-- SAFETY:\n' +
-    '--   - Strictly forward-only, additive, and idempotent.\n' +
-    '--   - Does NOT modify migrations 001..014 or weaken player_profiles RLS.\n' +
-    '--   - Never exposes private PII (email, phone, residential address, DOB,\n' +
-    '--     government IDs, payment records, or auth metadata) to club reviewers.\n' +
-    '--   - Never fabricates retroactive consent for pre-existing legacy applications.\n' +
-    '--   - Preserves 5% commission, immutable ledger, HitPay sandbox & payouts.\n' +
-    '-- ==============================================================================\n' +
-    '\n' +
-    'BEGIN;\n' +
-    '\n' +
-    "SET LOCAL lock_timeout = '5s';\n" +
-    "SET LOCAL statement_timeout = '60s';\n" +
-    '\n' +
-    '-- ==============================================================================\n' +
-    '-- 0. Prerequisite Check\n' +
-    '-- ==============================================================================\n' +
-    '\n' +
-    'DO $$\n' +
-    'BEGIN\n' +
-    '    IF NOT EXISTS (\n' +
-    '        SELECT 1 FROM pg_proc\n' +
-    "        WHERE pronamespace = 'public'::regnamespace\n" +
-    "          AND proname = 'has_club_permission'\n" +
-    '    ) THEN\n' +
-    "        RAISE EXCEPTION 'Migration 015 aborted: prerequisite function public.has_club_permission is missing.';\n" +
-    '    END IF;\n' +
-    'END $$;\n' +
-    '\n' +
-    '-- ==============================================================================\n' +
-    '-- 1. Persistent Notifications Table (Admin & Player Scoped Alerts + Hardened RLS)\n' +
-    '-- ==============================================================================\n' +
-    '\n' +
-    'CREATE TABLE IF NOT EXISTS public.notifications (\n' +
-    '    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),\n' +
-    '    recipient_user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,\n' +
-    "    audience TEXT NOT NULL CHECK (audience IN ('admin', 'player')),\n" +
-    '    category TEXT NOT NULL CHECK (category IN (\n' +
-    "        'club_membership_request',\n" +
-    "        'club_membership_approved',\n" +
-    "        'club_membership_declined',\n" +
-    "        'club_membership_withdrawn',\n" +
-    "        'club_membership_joined',\n" +
-    "        'system'\n" +
-    '    )),\n' +
-    "    severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'high')),\n" +
-    '    title TEXT NOT NULL CHECK (char_length(trim(title)) BETWEEN 2 AND 160),\n' +
-    '    message TEXT NOT NULL CHECK (char_length(trim(message)) BETWEEN 2 AND 500),\n' +
-    '    action_label TEXT NULL CHECK (action_label IS NULL OR char_length(trim(action_label)) <= 60),\n' +
-    '    target_path TEXT NULL CHECK (target_path IS NULL OR char_length(trim(target_path)) <= 300),\n' +
-    '    organization_id UUID NULL REFERENCES public.organizations(id) ON DELETE CASCADE,\n' +
-    '    facility_id UUID NULL REFERENCES public.facilities(id) ON DELETE CASCADE,\n' +
-    '    club_id UUID NULL REFERENCES public.clubs(id) ON DELETE CASCADE,\n' +
-    '    request_id UUID NULL REFERENCES public.club_membership_requests(id) ON DELETE CASCADE,\n' +
-    '    actor_user_id UUID NULL REFERENCES auth.users(id) ON DELETE SET NULL,\n' +
-    '    dedupe_key TEXT NULL CHECK (dedupe_key IS NULL OR char_length(trim(dedupe_key)) <= 180),\n' +
-    "    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,\n" +
-    '    read_at TIMESTAMPTZ NULL,\n' +
-    '    created_at TIMESTAMPTZ NOT NULL DEFAULT now()\n' +
-    ');\n' +
-    '\n' +
-    'CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_recipient_dedupe\n' +
-    '    ON public.notifications (recipient_user_id, dedupe_key)\n' +
-    '    WHERE dedupe_key IS NOT NULL;\n' +
-    '\n' +
-    'CREATE INDEX IF NOT EXISTS idx_notifications_recipient_created\n' +
-    '    ON public.notifications (recipient_user_id, audience, created_at DESC);\n' +
-    '\n' +
-    'CREATE INDEX IF NOT EXISTS idx_notifications_recipient_unread\n' +
-    '    ON public.notifications (recipient_user_id, audience)\n' +
-    '    WHERE read_at IS NULL;\n' +
-    '\n' +
-    'ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;\n' +
-    '\n' +
-    'REVOKE ALL ON public.notifications FROM PUBLIC, anon, authenticated;\n' +
-    'GRANT SELECT ON public.notifications TO authenticated;\n' +
-    'GRANT ALL ON public.notifications TO service_role;\n' +
-    '\n' +
-    '-- Hardened RLS: Admin notifications are accessible only to recipients who currently possess\n' +
-    '-- active organization owner/admin privileges or active club administrative/membership permissions.\n' +
-    'DROP POLICY IF EXISTS notifications_select_own ON public.notifications;\n' +
-    'CREATE POLICY notifications_select_own\n' +
-    '    ON public.notifications\n' +
-    '    FOR SELECT TO authenticated\n' +
-    '    USING (\n' +
-    '        recipient_user_id = auth.uid()\n' +
-    '        AND (\n' +
-    "            audience = 'player'\n" +
-    '            OR (\n' +
-    "                audience = 'admin'\n" +
-    '                AND (\n' +
-    '                    club_id IS NULL\n' +
-    "                    OR public.has_club_permission(club_id, ARRAY['club_admin', 'membership_officer'])\n" +
-    '                    OR EXISTS (\n' +
-    '                        SELECT 1 FROM public.clubs c\n' +
-    '                        JOIN public.organization_members om ON om.organization_id = c.organization_id\n' +
-    '                        WHERE c.id = notifications.club_id\n' +
-    '                          AND om.user_id = auth.uid()\n' +
-    "                          AND om.role IN ('owner', 'admin')\n" +
-    '                    )\n' +
-    '                )\n' +
-    '            )\n' +
-    '        )\n' +
-    '    );\n' +
-    '\n' +
-    'DO $$\n' +
-    'BEGIN\n' +
-    "    IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN\n" +
-    '        IF NOT EXISTS (\n' +
-    '            SELECT 1 FROM pg_publication_tables\n' +
-    "            WHERE pubname = 'supabase_realtime'\n" +
-    "              AND schemaname = 'public'\n" +
-    "              AND tablename = 'notifications'\n" +
-    '        ) THEN\n' +
-    '            ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;\n' +
-    '        END IF;\n' +
-    '    END IF;\n' +
-    'END $$;\n' +
-    '\n' +
-    '-- ==============================================================================\n' +
-    '-- 2. Consent Columns on club_membership_requests & Immutable Consent Ledger\n' +
-    '-- ==============================================================================\n' +
-    '\n' +
-    'ALTER TABLE public.club_membership_requests\n' +
-    '    ADD COLUMN IF NOT EXISTS consent_recorded BOOLEAN NOT NULL DEFAULT FALSE,\n' +
-    '    ADD COLUMN IF NOT EXISTS consent_version TEXT NULL,\n' +
-    '    ADD COLUMN IF NOT EXISTS consent_timestamp TIMESTAMPTZ NULL,\n' +
-    '    ADD COLUMN IF NOT EXISTS data_sharing_scope JSONB NULL,\n' +
-    '    ADD COLUMN IF NOT EXISTS is_legacy_without_consent BOOLEAN NOT NULL DEFAULT FALSE;\n' +
-    '\n' +
-    '-- Safely mark any pre-existing unconsented legacy requests WITHOUT fabricating consent.\n' +
-    'UPDATE public.club_membership_requests\n' +
-    'SET is_legacy_without_consent = TRUE\n' +
-    'WHERE consent_recorded = FALSE\n' +
-    '  AND consent_timestamp IS NULL\n' +
-    '  AND is_legacy_without_consent = FALSE;\n' +
-    '\n' +
-    '-- Allow player notes up to 500 chars matching Membership Consent Dialog limit.\n' +
-    'DO $$\n' +
-    'BEGIN\n' +
-    '    IF EXISTS (\n' +
-    '        SELECT 1 FROM pg_constraint\n' +
-    "        WHERE conrelid = 'public.club_membership_requests'::regclass\n" +
-    "          AND conname = 'club_membership_requests_player_note_check'\n" +
-    '    ) THEN\n' +
-    '        ALTER TABLE public.club_membership_requests\n' +
-    '            DROP CONSTRAINT club_membership_requests_player_note_check;\n' +
-    '    END IF;\n' +
-    '    ALTER TABLE public.club_membership_requests\n' +
-    '        ADD CONSTRAINT club_membership_requests_player_note_check\n' +
-    '        CHECK (player_note IS NULL OR char_length(player_note) <= 500);\n' +
-    '    EXCEPTION\n' +
-    '    WHEN duplicate_object THEN NULL;\n' +
-    'END $$;\n' +
-    '\n' +
-    'CREATE TABLE IF NOT EXISTS public.club_membership_consents (\n' +
-    '    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),\n' +
-    '    request_id UUID NULL REFERENCES public.club_membership_requests(id) ON DELETE CASCADE,\n' +
-    '    membership_id UUID NULL REFERENCES public.club_memberships(id) ON DELETE CASCADE,\n' +
-    '    club_id UUID NOT NULL REFERENCES public.clubs(id) ON DELETE CASCADE,\n' +
-    '    organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,\n' +
-    '    player_user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,\n' +
-    '    consent_version TEXT NOT NULL CHECK (char_length(trim(consent_version)) BETWEEN 2 AND 40),\n' +
-    '    consent_statement TEXT NOT NULL CHECK (char_length(trim(consent_statement)) BETWEEN 10 AND 600),\n' +
-    "    shared_fields JSONB NOT NULL DEFAULT '[]'::jsonb,\n" +
-    '    consented_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n' +
-    '    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n' +
-    '    CONSTRAINT chk_cmc_target CHECK (request_id IS NOT NULL OR membership_id IS NOT NULL)\n' +
-    ');\n' +
-    '\n' +
-    'CREATE INDEX IF NOT EXISTS idx_club_consents_request\n' +
-    '    ON public.club_membership_consents (request_id)\n' +
-    '    WHERE request_id IS NOT NULL;\n' +
-    '\n' +
-    'CREATE INDEX IF NOT EXISTS idx_club_consents_club_player\n' +
-    '    ON public.club_membership_consents (club_id, player_user_id, consented_at DESC);\n' +
-    '\n' +
-    'CREATE OR REPLACE FUNCTION public.prevent_club_membership_consent_mutation()\n' +
-    'RETURNS TRIGGER\n' +
-    'LANGUAGE plpgsql\n' +
-    'SET search_path = public, pg_temp\n' +
-    'AS $$\n' +
-    'BEGIN\n' +
-    "    IF TG_OP = 'UPDATE' THEN\n" +
-    "        RAISE EXCEPTION 'Club membership consent records are append-only and strictly immutable for audit compliance.';\n" +
-    "    ELSIF TG_OP = 'DELETE' THEN\n" +
-    "        IF current_setting('request.jwt.claim.role', true) = 'authenticated' THEN\n" +
-    "            RAISE EXCEPTION 'Club membership consent records cannot be deleted by authenticated users.';\n" +
-    '        END IF;\n' +
-    '    END IF;\n' +
-    '    RETURN OLD;\n' +
-    'END;\n' +
-    '$$;\n' +
-    '\n' +
-    'REVOKE ALL ON FUNCTION public.prevent_club_membership_consent_mutation() FROM PUBLIC, anon, authenticated;\n' +
-    '\n' +
-    'DROP TRIGGER IF EXISTS tr_prevent_club_membership_consent_mutation ON public.club_membership_consents;\n' +
-    'CREATE TRIGGER tr_prevent_club_membership_consent_mutation\n' +
-    '    BEFORE UPDATE OR DELETE ON public.club_membership_consents\n' +
-    '    FOR EACH ROW EXECUTE FUNCTION public.prevent_club_membership_consent_mutation();\n' +
-    '\n' +
-    'ALTER TABLE public.club_membership_consents ENABLE ROW LEVEL SECURITY;\n' +
-    '\n' +
-    'REVOKE ALL ON public.club_membership_consents FROM PUBLIC, anon, authenticated;\n' +
-    'GRANT SELECT ON public.club_membership_consents TO authenticated;\n' +
-    'GRANT ALL ON public.club_membership_consents TO service_role;\n' +
-    '\n' +
-    'DROP POLICY IF EXISTS club_consents_select_authorized ON public.club_membership_consents;\n' +
-    'CREATE POLICY club_consents_select_authorized\n' +
-    '    ON public.club_membership_consents\n' +
-    '    FOR SELECT TO authenticated\n' +
-    '    USING (\n' +
-    '        player_user_id = auth.uid()\n' +
-    '        OR public.has_club_permission(club_id'... 62299 more characters,
-  params: undefined,
-  queryOptions: undefined
-}
+  PASS  02. Postflight 015 verify queries all return ok=true
+  PASS  03. Profile completeness gate rejects missing profile and generic "Player Account" name
+  PASS  04. Consent enforcement rejects unchecked consent and old 3-arg call signature
+  PASS  05. Application message exceeding 500 chars is rejected cleanly
+  PASS  06. Submitting consented application records immutable consent and generates scoped notifications
+  PASS  07. Dedupe index prevents duplicate notifications for same recipient and event
+  PASS  08. Marking notification read zeroes unread bell counter while pending club counter stays accurate
+  PASS  09. Consent ledger rows in club_membership_consents are strictly append-only and immutable
+  PASS  10. Admin snapshot exposes real applicant names and marks legacy requests without fabricating consent
+  PASS  11. Application review detail separates self-reported vs verified rating and leaks ZERO PII
+  PASS  12. Unauthorized roles (event_organizer, player, cross-org owner) cannot inspect applications
+  PASS  13. Player cannot submit duplicate pending application to the same club
+  PASS  14. Scoped membership officer approves application -> creates active membership & notifies player
+  PASS  15. Admin can decline application with reason -> player notified with reason and status saved
+  PASS  16. Player withdraws pending request -> player notified & reviewer cannot subsequently approve it
+  PASS  17. Open join policy with consent immediately activates membership and records consent
+  PASS  18. Public discovery exposes public active clubs and preserves private/invite-only privacy
+  PASS  19. Authenticated clients cannot write notifications/consents directly or read other users notifications
+  PASS  20. mark_all_notifications_read strictly clears unread alerts for targeted audience
+  PASS  21. player_profiles direct table RLS remains private between unrelated players
+  PASS  22. Migration 014 permanent slugs, unpublish/publish, archive/restore & benefit preview remain intact
+  PASS  23. Admin notifications view never leaks player audience alerts and vice versa
+  PASS  24. Anonymous role is blocked from executing all 015 notifications & membership RPCs
+  PASS  25. Private booking settlement, 5% commission, and financial reconciliation remain untouched after 015
+
+Validation Summary: 25 passed, 0 failed.
