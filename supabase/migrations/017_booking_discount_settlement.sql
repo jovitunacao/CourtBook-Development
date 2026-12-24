@@ -480,21 +480,21 @@ REVOKE ALL ON FUNCTION public.create_quoted_booking_checkout_session(TEXT, UUID,
 GRANT EXECUTE ON FUNCTION public.create_quoted_booking_checkout_session(TEXT, UUID, UUID, TEXT, TEXT, TEXT, DATE, TIMESTAMPTZ, INT, TEXT, UUID, NUMERIC) TO service_role;
 
 CREATE FUNCTION public.create_quoted_rental_checkout_session(
-    p_idempotency_key TEXT,
-    p_facility_id UUID,
-    p_court_id UUID,
-    p_customer_name TEXT,
-    p_customer_phone TEXT,
-    p_customer_email TEXT,
-    p_booking_date DATE,
-    p_start_time TIMESTAMPTZ,
-    p_duration_minutes INT,
-    p_provider_name TEXT,
-    p_rentals JSONB,
+    p_idempotency_key text,
+    p_facility_id uuid,
+    p_court_id uuid,
+    p_customer_name text,
+    p_customer_phone text,
+    p_customer_email text,
+    p_booking_date date,
+    p_start_time timestamp with time zone,
+    p_duration_minutes integer,
+    p_provider_name text,
+    p_rentals jsonb,
     p_player_id UUID,
     p_accepted_amount NUMERIC
 )
-RETURNS JSONB
+RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -508,6 +508,12 @@ DECLARE
     v_local_end TIMESTAMP;
     v_local_open TIMESTAMP;
     v_local_close TIMESTAMP;
+    v_rental_total NUMERIC := 0;
+    v_line_total NUMERIC := 0;
+    v_lines JSONB := '[]'::jsonb;
+    v_item public.facility_equipment_items%ROWTYPE;
+    v_entry RECORD;
+    v_peak INT := 0;
     v_total_price NUMERIC(10, 2);
     v_quote JSONB;
     v_commission_rate NUMERIC(6, 4) := 0.0500;
@@ -523,12 +529,6 @@ DECLARE
     v_clean_provider VARCHAR(50);
     v_fingerprint TEXT;
     v_active_holds INT;
-    v_entry RECORD;
-    v_item public.facility_equipment_items%ROWTYPE;
-    v_peak INT;
-    v_rental_total NUMERIC := 0;
-    v_line_total NUMERIC;
-    v_lines JSONB := '[]';
     v_response JSONB;
 BEGIN
     v_clean_key := NULLIF(trim(COALESCE(p_idempotency_key, '')), '');
@@ -634,6 +634,13 @@ BEGIN
         END IF;
     END IF;
 
+    IF EXISTS (
+        SELECT 1 FROM public.platform_checkout_controls
+        WHERE id = 1 AND new_checkouts_enabled = false
+    ) THEN
+        RAISE EXCEPTION 'Checkout creation is currently paused by platform controls.';
+    END IF;
+
     SELECT COUNT(*) INTO v_active_holds
     FROM public.reservations
     WHERE status = 'pending'
@@ -645,13 +652,6 @@ BEGIN
 
     IF v_active_holds >= 3 THEN
         RAISE EXCEPTION 'Anti-abuse limit exceeded: Too many active pending checkout holds for this contact. Please complete or wait for existing holds to expire.';
-    END IF;
-
-    IF EXISTS (
-        SELECT 1 FROM public.platform_checkout_controls
-        WHERE id = 1 AND new_checkouts_enabled = false
-    ) THEN
-        RAISE EXCEPTION 'Checkout creation is currently paused by platform controls.';
     END IF;
 
     SELECT default_commission_rate INTO v_commission_rate
@@ -683,6 +683,8 @@ BEGIN
         RAISE EXCEPTION 'Court % is not currently active for bookings.', v_court.name;
     END IF;
 
+    -- Lock court FIRST before expiring stale holds (deterministic 007B lock ordering).
+    -- Preserve expired pending payment rows so late verified webhooks settle to Account 2030.
     PERFORM public.expire_court_stale_reservations(ARRAY[p_court_id]);
 
     v_end_time := p_start_time + (p_duration_minutes || ' minutes')::INTERVAL;
@@ -781,43 +783,14 @@ BEGIN
     v_payment_id := gen_random_uuid();
 
     INSERT INTO public.reservations (
-        id,
-        facility_id,
-        court_id,
-        reference_code,
-        customer_name,
-        customer_phone,
-        customer_email,
-        booking_date,
-        start_time,
-        end_time,
-        time_slot_label,
-        duration_minutes,
-        price,
-        currency,
-        status,
-        hold_expires_at,
-        created_at,
-        updated_at
+        id, facility_id, court_id, reference_code, customer_name, customer_phone, customer_email,
+        booking_date, start_time, end_time, time_slot_label, duration_minutes, price, currency,
+        status, hold_expires_at, created_at, updated_at
     ) VALUES (
-        v_reservation_id,
-        p_facility_id,
-        p_court_id,
-        v_reference_code,
-        trim(p_customer_name),
-        NULLIF(trim(p_customer_phone), ''),
-        NULLIF(trim(p_customer_email), ''),
-        p_booking_date,
-        p_start_time,
-        v_end_time,
-        v_time_slot_label,
-        p_duration_minutes,
-        v_total_price,
-        v_facility.currency,
-        'pending',
-        v_hold_expires_at,
-        now(),
-        now()
+        v_reservation_id, p_facility_id, p_court_id, v_reference_code, trim(p_customer_name),
+        NULLIF(trim(p_customer_phone), ''), NULLIF(trim(p_customer_email), ''), p_booking_date,
+        p_start_time, v_end_time, v_time_slot_label, p_duration_minutes, v_total_price,
+        v_facility.currency, 'pending', v_hold_expires_at, now(), now()
     );
 
     INSERT INTO public.reservation_equipment_items (
@@ -830,34 +803,13 @@ BEGIN
     );
 
     INSERT INTO public.payments (
-        id,
-        organization_id,
-        facility_id,
-        reservation_id,
-        expected_amount,
-        currency,
-        commission_rate,
-        commission_amount,
-        owner_gross_share,
-        status,
-        provider_name,
-        checkout_session_id,
-        expires_at,
-        verified_capture_evidence
+        id, organization_id, facility_id, reservation_id, expected_amount, currency,
+        commission_rate, commission_amount, owner_gross_share, status, provider_name,
+        checkout_session_id, expires_at, verified_capture_evidence
     ) VALUES (
-        v_payment_id,
-        v_facility.organization_id,
-        p_facility_id,
-        v_reservation_id,
-        v_total_price,
-        'PHP',
-        v_commission_rate,
-        v_commission_amount,
-        v_owner_gross_share,
-        'pending',
-        v_clean_provider,
-        NULL,
-        v_hold_expires_at,
+        v_payment_id, v_facility.organization_id, p_facility_id, v_reservation_id, v_total_price, 'PHP',
+        v_commission_rate, v_commission_amount, v_owner_gross_share, 'pending', v_clean_provider,
+        NULL, v_hold_expires_at,
         jsonb_build_object(
             'checkout_idempotency_key', v_clean_key,
             'hold_duration_minutes', v_hold_minutes,
@@ -875,7 +827,7 @@ BEGIN
         'provider_name', v_clean_provider,
         'checkout_session_id', 'cs_pending_' || replace(v_payment_id::text, '-', ''),
         'expected_amount', v_total_price,
-            'booking_court_quote', v_quote,
+        'booking_court_quote', v_quote,
         'rental_total', v_rental_total,
         'rental_items', v_lines,
         'currency', 'PHP',
@@ -888,29 +840,11 @@ BEGIN
     );
 
     INSERT INTO public.booking_idempotency_keys (
-        idempotency_key,
-        request_fingerprint,
-        status,
-        facility_id,
-        court_id,
-        booking_date,
-        start_time,
-        reservation_id,
-        response_payload,
-        created_at,
-        expires_at
+        idempotency_key, request_fingerprint, status, facility_id, court_id, booking_date,
+        start_time, reservation_id, response_payload, created_at, expires_at
     ) VALUES (
-        v_clean_key,
-        v_fingerprint,
-        'completed',
-        p_facility_id,
-        p_court_id,
-        p_booking_date,
-        p_start_time,
-        v_reservation_id,
-        v_response,
-        now(),
-        now() + INTERVAL '24 hours'
+        v_clean_key, v_fingerprint, 'completed', p_facility_id, p_court_id, p_booking_date,
+        p_start_time, v_reservation_id, v_response, now(), now() + INTERVAL '24 hours'
     )
     ON CONFLICT (idempotency_key) DO UPDATE
     SET response_payload = EXCLUDED.response_payload,
