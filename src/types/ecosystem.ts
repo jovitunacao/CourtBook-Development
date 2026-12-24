@@ -352,8 +352,9 @@ export interface ClubAuditEventRecord {
 
 export interface BookingBenefitPreviewResult {
   eligible: boolean;
-  preview_only: true;
-  live_deduction_enabled: false;
+  preview_only: boolean;
+  live_deduction_enabled: boolean;
+  court_amount_due?: number;
   club_id?: string;
   club_name?: string;
   tier_name?: string | null;

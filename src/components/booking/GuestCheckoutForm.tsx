@@ -30,6 +30,7 @@ interface GuestCheckoutFormProps {
   onBack: () => void;
   canProceed?: boolean;
   rentalSubtotal?: number;
+  quotedCourtAmountDue?: number;
   equipmentSelector?: React.ReactNode;
 }
 
@@ -49,6 +50,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
   onBack,
   canProceed = true,
   rentalSubtotal = 0,
+  quotedCourtAmountDue,
   equipmentSelector,
 }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,6 +65,8 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
   // Price calculations
   const hourlyRate = Number(court.hourly_rate);
   const totalPrice = Math.round((hourlyRate * (durationMinutes / 60)) * 100) / 100;
+
+  const courtAmountDue = quotedCourtAmountDue ?? totalPrice;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,6 +150,11 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
                 ({facility.currency || '₱'}{hourlyRate.toFixed(2)}/hr × {(durationMinutes / 60).toFixed(1)} hrs)
               </span>
             </div>
+            {courtAmountDue < totalPrice && (
+              <div className="text-xs font-semibold text-emerald-700">
+                Club discount: −{facility.currency || '₱'}{(totalPrice - courtAmountDue).toFixed(2)}
+              </div>
+            )}
             {rentalSubtotal > 0 && (
               <div className="text-xs font-semibold text-slate-700">
                 Equipment Rental: {facility.currency || '₱'}{rentalSubtotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
@@ -159,7 +168,7 @@ export const GuestCheckoutForm: React.FC<GuestCheckoutFormProps> = ({
           <div className="text-right shrink-0">
             <div className="text-[10px] uppercase font-bold text-slate-400">Total Due</div>
             <div className="text-xl font-extrabold text-slate-900">
-              {facility.currency || '₱'}{(totalPrice + rentalSubtotal).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+              {facility.currency || '₱'}{(courtAmountDue + rentalSubtotal).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </div>
           </div>
         </div>

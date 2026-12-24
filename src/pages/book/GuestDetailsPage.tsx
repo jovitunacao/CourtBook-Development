@@ -14,6 +14,7 @@ import { GuestEquipmentSelector, rentalLinePrice, type GuestRental } from '../..
 import { GuestCheckoutForm } from '../../components/booking/GuestCheckoutForm';
 import { isMembershipBenefitsEnabled } from '../../lib/featureFlags';
 import { previewBookingMembershipBenefit } from '../../lib/clubsService';
+import { supabase, supabaseUrl } from '../../lib/supabaseClient';
 import type { BookingBenefitPreviewResult } from '../../types/ecosystem';
 
 export const GuestDetailsPage: React.FC = () => {
@@ -38,7 +39,12 @@ export const GuestDetailsPage: React.FC = () => {
   const [isCatalogLoading, setIsCatalogLoading] = React.useState<boolean>(false);
   const [benefitPreview, setBenefitPreview] = useState<BookingBenefitPreviewResult | null>(null);
 
+  const qaSettlementEnabled =
+    import.meta.env.DEV && import.meta.env.VITE_LOCAL_QA_DISCOUNT_SETTLEMENT === 'true' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(new URL(supabaseUrl || 'https://invalid.invalid').hostname);
+
   const showRentals =
+    !qaSettlementEnabled &&
     String(import.meta.env.VITE_GUEST_RENTALS_ENABLED ?? '').trim().toLowerCase() === 'true' &&
     inventorySource === 'live';
 
@@ -54,17 +60,21 @@ export const GuestDetailsPage: React.FC = () => {
       return;
     }
     let active = true;
-    void previewBookingMembershipBenefit(
-      activeFacility.id,
-      activeCourt.id,
-      baseCourtAmount
-    ).then((res) => {
+    setBenefitPreview(null);
+    const quote = qaSettlementEnabled && supabase
+      ? supabase.rpc('qa_booking_discount_quote', {
+          p_facility_id: activeFacility.id,
+          p_court_id: activeCourt.id,
+          p_duration_minutes: durationMinutes,
+        }).then(({ data, error }) => error ? null : data as BookingBenefitPreviewResult)
+      : previewBookingMembershipBenefit(activeFacility.id, activeCourt.id, baseCourtAmount);
+    void quote.then((res) => {
       if (active) setBenefitPreview(res);
     });
     return () => {
       active = false;
     };
-  }, [benefitsPreviewEnabled, activeFacility?.id, activeCourt?.id, baseCourtAmount]);
+  }, [benefitsPreviewEnabled, activeFacility?.id, activeCourt?.id, baseCourtAmount, durationMinutes, qaSettlementEnabled]);
 
   // If missing previous required scheduling state, redirect back to schedule
   if (!activeFacility || !activeCourt || !selectedStartTimeIso) {
@@ -104,7 +114,7 @@ export const GuestDetailsPage: React.FC = () => {
       quantity > 0 && !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
     );
   const handleProceedToPayment = () => {
-    if (isCatalogLoading || hasUnverifiedRentals) return;
+    if (qaSettlementEnabled || isCatalogLoading || hasUnverifiedRentals) return;
     if (!showRentals && Object.keys(rentalQuantities).length) setRentalQuantities({});
     navigate('/book/payment');
   };
@@ -117,7 +127,7 @@ export const GuestDetailsPage: React.FC = () => {
       backUrl="/book/schedule"
     >
       <div className="bg-white rounded-3xl border border-slate-200/90 p-5 sm:p-8 shadow-xs space-y-6">
-        {benefitPreview?.eligible && (
+        {benefitPreview?.eligible && !benefitPreview.live_deduction_enabled && (
           <div
             data-testid="membership-benefit-preview-card"
             className="rounded-2xl border border-blue-200 bg-blue-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
@@ -145,10 +155,15 @@ export const GuestDetailsPage: React.FC = () => {
             </div>
           </div>
         )}
+        {qaSettlementEnabled && (
+          <p role="status" className="text-xs text-slate-600">Payment is disabled in local QA.</p>
+        )}
         <GuestCheckoutForm
+          quotedCourtAmountDue={qaSettlementEnabled && benefitPreview?.live_deduction_enabled
+            ? benefitPreview.court_amount_due : undefined}
           rentalSubtotal={showRentals ? catalog.reduce((sum, item) =>
             sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0}
-          canProceed={!isCatalogLoading && !hasUnverifiedRentals}
+          canProceed={!qaSettlementEnabled && !isCatalogLoading && !hasUnverifiedRentals}
           equipmentSelector={showRentals && (
             <>
             <GuestEquipmentSelector
