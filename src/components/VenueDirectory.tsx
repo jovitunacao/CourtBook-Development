@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { SupabaseFacility, SupabaseCourt } from '../lib/supabaseClient';
 import { formatHour12 } from '../types/booking';
-import { resolveDirectoryLandingPath } from '../lib/courtLandingService';
+import { resolveDirectoryLandingUrl } from '../lib/courtLandingService';
 
 interface VenueDirectoryProps {
   facilities: SupabaseFacility[];
@@ -23,6 +23,7 @@ interface VenueDirectoryProps {
   onRetry: () => void;
   publishedLandingIds?: ReadonlySet<string>;
   onViewLandingPage?: (path: string) => void;
+  landingBaseUrl?: string;
 }
 
 export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
@@ -34,6 +35,7 @@ export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
   onRetry,
   publishedLandingIds,
   onViewLandingPage,
+  landingBaseUrl,
 }) => {
   if (isLoading) {
     return (
@@ -249,16 +251,20 @@ export const VenueDirectory: React.FC<VenueDirectoryProps> = ({
                     <ArrowRight className="w-4 h-4" />
                   </button>
                   {(() => {
-                    const landingPath = resolveDirectoryLandingPath(facility, publishedLandingIds);
-                    if (!landingPath) return null;
+                    const landingUrl = resolveDirectoryLandingUrl(
+                      facility,
+                      publishedLandingIds,
+                      landingBaseUrl
+                    );
+                    if (!landingUrl) return null;
                     return (
                       <a
-                        href={landingPath}
+                        href={landingUrl}
                         data-testid={`venue-landing-link-${facility.id}`}
                         onClick={(e) => {
-                          if (onViewLandingPage) {
+                          if (onViewLandingPage && landingUrl.startsWith('/')) {
                             e.preventDefault();
-                            onViewLandingPage(landingPath);
+                            onViewLandingPage(landingUrl);
                           }
                         }}
                         className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[#051332] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"

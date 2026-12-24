@@ -23,7 +23,7 @@ import { useCustomerBooking } from '../../context/CustomerBookingContext';
 import { VenueDirectoryCard } from '../../components/booking/VenueDirectoryCard';
 import {
   fetchPublishedLandingIds,
-  resolveDirectoryLandingPath,
+  resolveDirectoryLandingUrl,
 } from '../../lib/courtLandingService';
 
 export const VenueDirectoryPage: React.FC = () => {
@@ -75,6 +75,7 @@ export const VenueDirectoryPage: React.FC = () => {
   };
 
   const handleViewLandingPage = (path: string) => {
+    if (!path.startsWith('/')) return;
     navigate(path);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -295,9 +296,9 @@ export const VenueDirectoryPage: React.FC = () => {
         {!isLoadingFacilities && !facilitiesError && filteredFacilities.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredFacilities.map((facility) => {
-              const landingPagePath =
+              const landingPageUrl =
                 inventorySource === 'live'
-                  ? resolveDirectoryLandingPath(facility, publishedLandingIds)
+                  ? resolveDirectoryLandingUrl(facility, publishedLandingIds)
                   : null;
               return (
                 <VenueDirectoryCard
@@ -306,7 +307,7 @@ export const VenueDirectoryPage: React.FC = () => {
                   courts={courts}
                   selectedSport={selectedSport}
                   onSelectVenue={handleSelectVenue}
-                  landingPagePath={landingPagePath}
+                  landingPagePath={landingPageUrl}
                   onViewLandingPage={handleViewLandingPage}
                 />
               );

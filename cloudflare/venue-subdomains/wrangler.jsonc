@@ -1,0 +1,14 @@
+{
+  "name": "lockacourt-venue-subdomains",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-01-01",
+  "routes": [
+    {
+      "pattern": "*.lockacourt.com/*",
+      "zone_name": "lockacourt.com"
+    }
+  ],
+  "vars": {
+    "UPSTREAM_ORIGIN": "https://lockacourt.com"
+  }
+}

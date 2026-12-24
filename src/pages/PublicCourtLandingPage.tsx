@@ -30,6 +30,7 @@ import {
   resolveLandingMediaUrl,
   type PublicFacilityLandingData,
 } from '../lib/courtLandingService';
+import { resolveLandingSlugFromRouteOrHost } from '../lib/venueSubdomain';
 
 function updateLandingDocumentSeo(data: PublicFacilityLandingData) {
   if (typeof document === 'undefined') return;
@@ -84,7 +85,11 @@ function updateLandingDocumentSeo(data: PublicFacilityLandingData) {
 }
 
 export const PublicCourtLandingPage: React.FC = () => {
-  const { slug } = useParams<{ slug: string }>();
+  const { slug: routeSlug } = useParams<{ slug: string }>();
+  const { slug, mismatch: hostSlugMismatch } = useMemo(
+    () => resolveLandingSlugFromRouteOrHost(routeSlug),
+    [routeSlug]
+  );
   const navigate = useNavigate();
   const { user, staffData, activePortalRole, isDemoSession } = useSupabaseAuth();
   const { startDirectBooking, startDirectVenueSchedule } = useCustomerBooking();
@@ -117,7 +122,9 @@ export const PublicCourtLandingPage: React.FC = () => {
   }, [user, isDemoSession, staffData?.activeFacility, activePortalRole]);
 
   const loadLanding = useCallback(async () => {
-    if (!slug) {
+    if (hostSlugMismatch || !slug) {
+      setData(null);
+      setError(null);
       setNotFound(true);
       setLoading(false);
       return;
@@ -149,7 +156,7 @@ export const PublicCourtLandingPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [slug, previewableFacilityId]);
+  }, [slug, hostSlugMismatch, previewableFacilityId]);
 
   useEffect(() => {
     void loadLanding();

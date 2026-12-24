@@ -302,7 +302,7 @@ export const FacilityLandingEditorPage: React.FC = () => {
               Demo Venues Cannot Publish Public Landing Pages
             </h1>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Demo facilities are strictly excluded from public `/courts/:slug` landing pages. Select an active live venue from the sidebar switcher to continue.
+              Demo facilities are strictly excluded from public venue landing pages. Select an active live venue from the sidebar switcher to continue.
             </p>
           </div>
         </div>
@@ -334,6 +334,10 @@ export const FacilityLandingEditorPage: React.FC = () => {
 
   const publicUrl = getCourtLandingPublicUrl(activeFacility.slug);
   const publicPath = getCourtLandingPath(activeFacility.slug);
+  const isCrossOriginPublicUrl =
+    /^https?:\/\//i.test(publicUrl) &&
+    typeof window !== 'undefined' &&
+    !publicUrl.startsWith(window.location.origin);
   const coverUrl = resolveLandingMediaUrl(draft.cover_path);
   const logoUrl = resolveLandingMediaUrl(draft.logo_path);
   const baselineDraft = savedRecord
@@ -369,16 +373,27 @@ export const FacilityLandingEditorPage: React.FC = () => {
             <span>{showPreview ? 'Hide Preview' : 'Show Preview'}</span>
           </button>
 
-          <button
-            type="button"
-            disabled={saving || loading}
-            onClick={() => void handlePreviewPublicPage()}
-            className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>{draft.is_published ? 'View Public Page' : 'Preview Draft'}</span>
-            <ExternalLink className="w-3 h-3 text-slate-400" />
-          </button>
+          {draft.is_published && savedRecord && isCrossOriginPublicUrl && !saving && !loading ? (
+            <a
+              href={publicUrl}
+              className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>View Public Page</span>
+              <ExternalLink className="w-3 h-3 text-slate-400" />
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled={saving || loading}
+              onClick={() => void handlePreviewPublicPage()}
+              className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#051332] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>{draft.is_published ? 'View Public Page' : 'Preview Draft'}</span>
+              <ExternalLink className="w-3 h-3 text-slate-400" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -439,7 +454,11 @@ export const FacilityLandingEditorPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-xs text-slate-500 hidden sm:inline font-mono">{publicPath}</span>
+          {publicUrl !== `${typeof window !== 'undefined' ? window.location.origin : ''}${publicPath}` && (
+            <span className="text-[11px] text-slate-400 hidden sm:inline font-mono">
+              Also at {publicPath}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void handleCopyPublicUrl()}

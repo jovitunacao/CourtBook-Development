@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { CANONICAL_APP_BASE_URL } from './appUrl';
+import { getVenueLandingUrl, parseVenueSlugFromHostname } from './venueSubdomain';
 
 export interface RouteSeoConfig {
   title: string;
@@ -118,16 +119,17 @@ export function usePageSeo(pathname: string) {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const seo = resolveSeoForPath(pathname);
-    const origin =
-      typeof window !== 'undefined' &&
-      window.location?.origin &&
-      window.location.origin.includes('lockacourt.com')
-        ? CANONICAL_APP_BASE_URL
-        : CANONICAL_APP_BASE_URL;
+    const hostVenueSlug =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? parseVenueSlugFromHostname(window.location.hostname)
+        : null;
     const normalizedPath = seo.canonicalPath?.startsWith('/')
       ? seo.canonicalPath
       : `/${seo.canonicalPath || ''}`;
-    const canonicalUrl = `${origin}${normalizedPath}`;
+    const canonicalUrl =
+      hostVenueSlug && pathname === '/'
+        ? getVenueLandingUrl(hostVenueSlug)
+        : `${CANONICAL_APP_BASE_URL}${normalizedPath}`;
 
     document.title = seo.title;
     setMetaTag('meta[name="description"]', 'name', 'description', seo.description);

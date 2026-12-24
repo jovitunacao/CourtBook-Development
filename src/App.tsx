@@ -44,6 +44,7 @@ import {
   isPlayerAccountsEnabled,
 } from './lib/featureFlags';
 import { fetchPublishedLandingIds } from './lib/courtLandingService';
+import { parseVenueSlugFromHostname } from './lib/venueSubdomain';
 import {
   getStoredReservations,
   saveStoredReservations,
@@ -146,6 +147,10 @@ function LockaCourtMainContent() {
   const navigate = useNavigate();
   const location = useLocation();
   usePageSeo(location.pathname);
+  const hostVenueSlug =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? parseVenueSlugFromHostname(window.location.hostname)
+      : null;
 
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [facilitySettings, setFacilitySettings] = useState<FacilitySettings>(DEFAULT_FACILITY_SETTINGS);
@@ -720,17 +725,23 @@ function LockaCourtMainContent() {
       {/* Main Routed Content */}
       <main className="flex-1">
         <Routes>
-          {/* Public Customer Homepage */}
+          {/* Public Customer Homepage (or venue landing page on <slug>.lockacourt.com) */}
           <Route
             path="/"
             element={
-              <HomePage
-                settings={publicActiveSettings || facilitySettings}
-                onStartBooking={handleStartBooking}
-                onStartPartnerOnboarding={handlePartnerOnboarding}
-                onOpenAdmin={handleOpenAdmin}
-                activeReservationsCount={activeReservationsCount}
-              />
+              hostVenueSlug ? (
+                <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading venue...</div>}>
+                  <PublicCourtLandingPage />
+                </Suspense>
+              ) : (
+                <HomePage
+                  settings={publicActiveSettings || facilitySettings}
+                  onStartBooking={handleStartBooking}
+                  onStartPartnerOnboarding={handlePartnerOnboarding}
+                  onOpenAdmin={handleOpenAdmin}
+                  activeReservationsCount={activeReservationsCount}
+                />
+              )
             }
           />
 

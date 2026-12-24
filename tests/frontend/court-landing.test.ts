@@ -17,6 +17,7 @@ import {
   isValidSafeHttpUrl,
   normalizeFacilitySlug,
   resolveDirectoryLandingPath,
+  resolveDirectoryLandingUrl,
   validateLandingDraftInput,
 } from '../../src/lib/courtLandingService';
 import { computeDirectBookingDraftPatch } from '../../src/context/CustomerBookingContext';
@@ -41,11 +42,15 @@ let passed = 0;
   assert.equal(getCourtLandingPath('bgc-pickleball-club'), '/courts/bgc-pickleball-club');
   assert.equal(
     getCourtLandingPublicUrl('bgc-pickleball-club', 'https://lockacourt.com/'),
-    'https://lockacourt.com/courts/bgc-pickleball-club'
+    'https://bgc-pickleball-club.lockacourt.com'
   );
   assert.equal(
     getCourtLandingPublicUrl('bgc-pickleball-club', 'https://www.lockacourt.com'),
-    'https://lockacourt.com/courts/bgc-pickleball-club'
+    'https://bgc-pickleball-club.lockacourt.com'
+  );
+  assert.equal(
+    getCourtLandingPublicUrl('bgc-pickleball-club', 'http://localhost:3000'),
+    'http://localhost:3000/courts/bgc-pickleball-club'
   );
   passed++;
   console.log('✓ Test 1: Slug normalization and public URL generation passed');
@@ -364,10 +369,22 @@ let passed = 0;
   };
 
   assert.equal(resolveDirectoryLandingPath(liveFacility, publishedSet), '/courts/apex-arena');
+  assert.equal(
+    resolveDirectoryLandingUrl(liveFacility, publishedSet, 'https://lockacourt.com'),
+    'https://apex-arena.lockacourt.com'
+  );
+  assert.equal(
+    resolveDirectoryLandingUrl(liveFacility, publishedSet, 'http://localhost:3000'),
+    'http://localhost:3000/courts/apex-arena'
+  );
   assert.equal(resolveDirectoryLandingPath(draftFacility, publishedSet), null);
   assert.equal(resolveDirectoryLandingPath(demoFacility, publishedSet), null);
   assert.equal(resolveDirectoryLandingPath(inactiveFacility, publishedSet), null);
   assert.equal(resolveDirectoryLandingPath(badSlugFacility, publishedSet), null);
+  assert.equal(resolveDirectoryLandingUrl(draftFacility, publishedSet), null);
+  assert.equal(resolveDirectoryLandingUrl(demoFacility, publishedSet), null);
+  assert.equal(resolveDirectoryLandingUrl(inactiveFacility, publishedSet), null);
+  assert.equal(resolveDirectoryLandingUrl(badSlugFacility, publishedSet), null);
 
   const sampleCourt: SupabaseCourt[] = [
     {
@@ -385,11 +402,11 @@ let passed = 0;
     React.createElement(VenueDirectoryCard, {
       facility: liveFacility,
       courts: sampleCourt,
-      landingPagePath: '/courts/apex-arena',
+      landingPagePath: 'https://apex-arena.lockacourt.com',
       onSelectVenue: () => {},
     })
   );
-  assert.ok(cardWithLink.includes('href="/courts/apex-arena"'));
+  assert.ok(cardWithLink.includes('href="https://apex-arena.lockacourt.com"'));
   assert.ok(cardWithLink.includes('View Venue Page'));
 
   const demoCardNoLink = renderToStaticMarkup(

@@ -44,6 +44,7 @@
     "test:ecosystem": "tsx tests/frontend/player-clubs-matchmaking.test.ts",
     "test:auth-routing": "tsx tests/frontend/auth-routing.test.ts",
     "test:court-landing": "tsx tests/frontend/court-landing.test.ts",
+    "test:venue-subdomain": "tsx tests/frontend/venue-subdomain.test.ts",
     "test:browser": "tsx tests/browser/booking-schedule-regression.ts",
     "test:homepage": "tsx tests/browser/homepage-navigation-regression.ts",
     "test:auth": "tsx tests/browser/auth-partner-regression.ts",

@@ -201,7 +201,7 @@ export const VenueDirectoryCard: React.FC<VenueDirectoryCardProps> = ({
             href={landingPagePath}
             data-testid={`venue-landing-link-${facility.id}`}
             onClick={(e) => {
-              if (onViewLandingPage) {
+              if (onViewLandingPage && landingPagePath.startsWith('/')) {
                 e.preventDefault();
                 onViewLandingPage(landingPagePath);
               }

@@ -4,7 +4,9 @@
 // ==============================================================================
 
 import { supabase, type SupabaseCourt, type SupabaseFacility } from './supabaseClient';
-import { getAppBaseUrl, normalizeAppOrigin } from './appUrl';
+import { getVenueLandingUrl, normalizeFacilitySlug } from './venueSubdomain';
+
+export { normalizeFacilitySlug };
 
 export const FACILITY_LANDING_MEDIA_BUCKET = 'facility-landing-media';
 export const ALLOWED_LANDING_MEDIA_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -52,14 +54,6 @@ export interface PublicFacilityLandingData {
   isDraftPreview: boolean;
 }
 
-export function normalizeFacilitySlug(slug: string | null | undefined): string {
-  const clean = (slug || '').trim().toLowerCase();
-  if (!clean) return '';
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(clean)) return '';
-  if (clean.length < 2 || clean.length > 60) return '';
-  return clean;
-}
-
 export function getCourtLandingPath(slug: string): string {
   const clean = normalizeFacilitySlug(slug);
   if (!clean) return '/courts';
@@ -67,10 +61,7 @@ export function getCourtLandingPath(slug: string): string {
 }
 
 export function getCourtLandingPublicUrl(slug: string, baseUrl?: string): string {
-  const clean = normalizeFacilitySlug(slug);
-  const origin = normalizeAppOrigin(baseUrl || getAppBaseUrl());
-  if (!clean) return origin;
-  return `${origin}/courts/${encodeURIComponent(clean)}`;
+  return getVenueLandingUrl(slug, baseUrl);
 }
 
 export function isValidSafeHttpUrl(url: string | null | undefined): boolean {
@@ -535,6 +526,28 @@ export function resolveDirectoryLandingPath(
   const cleanSlug = normalizeFacilitySlug(facility.slug);
   if (!cleanSlug) return null;
   return getCourtLandingPath(cleanSlug);
+}
+
+/**
+ * Resolves the canonical public landing URL for a venue directory card strictly when
+ * the facility is active, non-demo, has a valid slug, and has a published landing page.
+ * Returns https://<slug>.lockacourt.com on production hosts, or <base>/courts/<slug>
+ * on localhost / preview hosts.
+ */
+export function resolveDirectoryLandingUrl(
+  facility: Pick<SupabaseFacility, 'id' | 'slug' | 'is_active' | 'is_demo'> | null | undefined,
+  publishedLandingIds: ReadonlySet<string> | null | undefined,
+  baseUrl?: string
+): string | null {
+  if (!facility || !publishedLandingIds || !isFacilityEligibleForLanding(facility)) {
+    return null;
+  }
+  if (!publishedLandingIds.has(facility.id)) {
+    return null;
+  }
+  const cleanSlug = normalizeFacilitySlug(facility.slug);
+  if (!cleanSlug) return null;
+  return getVenueLandingUrl(cleanSlug, baseUrl);
 }
 
 /**

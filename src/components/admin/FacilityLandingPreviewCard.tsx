@@ -16,7 +16,7 @@ import type { SupabaseCourt, SupabaseFacility } from '../../lib/supabaseClient';
 import {
   filterPublicLandingCourts,
   formatOperatingHoursLabel,
-  getCourtLandingPath,
+  getCourtLandingPublicUrl,
   isValidSafeHttpUrl,
   resolveLandingMediaUrl,
   type FacilityLandingDraftInput,
@@ -83,7 +83,7 @@ export const FacilityLandingPreviewCard: React.FC<FacilityLandingPreviewCardProp
       validInstagramUrl
   );
 
-  const publicPath = getCourtLandingPath(facility.slug);
+  const publicUrl = getCourtLandingPublicUrl(facility.slug);
   const isMobileFrame = viewport === 'mobile';
 
   return (
@@ -109,7 +109,16 @@ export const FacilityLandingPreviewCard: React.FC<FacilityLandingPreviewCardProp
               {hasUnsavedChanges ? 'Unsaved changes' : 'Matches saved'}
             </span>
           </div>
-          <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">{publicPath}</p>
+          {draft.is_published ? (
+            <a
+              href={publicUrl}
+              className="block text-[11px] font-mono text-[#155DFB] hover:underline truncate mt-0.5"
+            >
+              {publicUrl}
+            </a>
+          ) : (
+            <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">{publicUrl}</p>
+          )}
         </div>
 
         <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 shrink-0">

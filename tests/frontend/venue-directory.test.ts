@@ -154,26 +154,45 @@ let passed = 0;
   passed++;
 }
 
-// Test 6: Directory renders View Venue Page link only for published non-demo facilities
+// Test 6: Directory renders View Venue Page subdomain link only for published non-demo facilities
 {
-  const html = renderToStaticMarkup(
+  const prodHtml = renderToStaticMarkup(
     React.createElement(VenueDirectory, {
       facilities: mockFacilities,
       directoryCourts: mockCourts,
       isLoading: false,
       error: null,
       publishedLandingIds: new Set([mockFacilities[0].id]),
+      landingBaseUrl: 'https://lockacourt.com',
       onSelectFacility: () => {},
       onRetry: () => {},
     })
   );
   assert.ok(
-    html.includes('href="/courts/metro-pickleball-club"'),
-    'Should link published facility to /courts/:slug'
+    prodHtml.includes('href="https://metro-pickleball-club.lockacourt.com"'),
+    'Should link published facility to canonical venue subdomain'
   );
   assert.ok(
-    !html.includes('href="/courts/cebu-smash-badminton"'),
+    !prodHtml.includes('cebu-smash-badminton.lockacourt.com'),
     'Should omit landing page link for unpublished facility'
+  );
+
+  // Backward-compatible path fallback on local dev host
+  const devHtml = renderToStaticMarkup(
+    React.createElement(VenueDirectory, {
+      facilities: mockFacilities,
+      directoryCourts: mockCourts,
+      isLoading: false,
+      error: null,
+      publishedLandingIds: new Set([mockFacilities[0].id]),
+      landingBaseUrl: 'http://localhost:3000',
+      onSelectFacility: () => {},
+      onRetry: () => {},
+    })
+  );
+  assert.ok(
+    devHtml.includes('href="http://localhost:3000/courts/metro-pickleball-club"'),
+    'Should keep /courts/:slug fallback on localhost'
   );
   passed++;
 }
