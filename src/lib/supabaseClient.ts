@@ -1244,6 +1244,7 @@ export async function submitPublicBookingViaFunction(
 }
 
 export interface CreateBookingCheckoutInput {
+  accepted_booking_amount?: number;
   facility_id: string;
   court_id: string;
   customer_name: string;
@@ -1366,13 +1367,22 @@ export async function createBookingCheckoutSession(
         normalizedRentals && Object.keys(normalizedRentals).length > 0
       );
 
+      const acceptedBookingAmount = input.accepted_booking_amount;
+      let authorization = supabasePublishableKey;
+      if (acceptedBookingAmount !== undefined) {
+        const session = await supabase?.auth.getSession();
+        const accessToken = session?.data.session?.access_token;
+        if (!accessToken) return { success: false, error: 'Sign in again to use your club discount.' };
+        authorization = accessToken;
+      }
+
       const endpoint = `${supabaseUrl}/functions/v1/create-checkout-session`;
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           apikey: supabasePublishableKey,
-          Authorization: `Bearer ${supabasePublishableKey}`,
+          Authorization: `Bearer ${authorization}`,
           'Idempotency-Key': idempotencyKey,
         },
         body: JSON.stringify({
@@ -1385,6 +1395,7 @@ export async function createBookingCheckoutSession(
           start_time: input.start_time,
           duration_minutes: input.duration_minutes,
           idempotency_key: idempotencyKey,
+          ...(acceptedBookingAmount !== undefined ? { accepted_booking_amount: acceptedBookingAmount } : {}),
           ...(hasNonEmptyRentals ? { rentals: normalizedRentals } : {}),
           ...(input.provider_name ? { provider_name: input.provider_name } : {}),
         }),
@@ -1422,6 +1433,10 @@ export async function createBookingCheckoutSession(
           idempotent_replayed: Boolean(json.idempotent_replayed),
           isSimulated: Boolean(json.is_simulated),
         };
+      }
+
+      if (json?.code === 'booking_price_changed') {
+        return { success: false, code: json.code, error: json.error };
       }
 
       if (res.status === 409 || json?.error?.includes('already reserved') || json?.error?.includes('exclusion_violation')) {

@@ -33,6 +33,7 @@ export const corsHeaders: Record<string, string> = {
 export type ActiveCheckoutProvider = 'paymongo' | 'hitpay';
 
 export interface CreateCheckoutBody {
+  accepted_booking_amount?: number;
   target_type?: 'booking' | 'open_play';
   open_play_session_id?: string;
   facility_id?: string;
@@ -547,8 +548,29 @@ export async function handleCreateCheckoutSessionRequest(
       return jsonResponse({ success: false, error: 'Equipment rental checkout is unavailable.' }, 400);
     }
 
+    let playerId: string | undefined;
+    if (body.accepted_booking_amount !== undefined) {
+      if (typeof body.accepted_booking_amount !== 'number' ||
+          !Number.isFinite(body.accepted_booking_amount) || body.accepted_booking_amount <= 0 ||
+          body.accepted_booking_amount > 99999999.99) {
+        return jsonResponse({ success: false, error: 'Invalid accepted booking total.' }, 400);
+      }
+      const token = extractBearerJwt(req);
+      const result = token && deps.supabaseAdmin.auth
+        ? await deps.supabaseAdmin.auth.getUser(token) : null;
+      const player = result?.data.user;
+      if (result?.error || !player || player.is_anonymous || !UUID_REGEX.test(player.id)) {
+        return jsonResponse({ success: false, error: 'Sign in again to use your club discount.' }, 401);
+      }
+      playerId = player.id;
+    }
+
+    const checkoutRpc = playerId
+      ? (hasRentals ? 'create_quoted_rental_checkout_session' : 'create_quoted_booking_checkout_session')
+      : (hasRentals ? 'create_rental_checkout_session' : 'create_booking_checkout_session');
+
     // 2. Call database procedure to initialize hold and compute server-authoritative rates
-    const { data, error } = await deps.supabaseAdmin.rpc(hasRentals ? 'create_rental_checkout_session' : 'create_booking_checkout_session', {
+    const { data, error } = await deps.supabaseAdmin.rpc(checkoutRpc, {
       p_idempotency_key: cleanIdempotencyKey,
       p_facility_id: body.facility_id,
       p_court_id: body.court_id,
@@ -560,11 +582,18 @@ export async function handleCreateCheckoutSessionRequest(
       p_duration_minutes: body.duration_minutes || 60,
       p_provider_name: providerName,
       ...(hasRentals ? { p_rentals: body.rentals } : {}),
+      ...(playerId ? { p_player_id: playerId, p_accepted_amount: body.accepted_booking_amount } : {}),
     });
 
     if (error || !data) {
       const errMsg = error?.message || '';
       console.error('[create-checkout-session] create_booking_checkout_session RPC error:', errMsg);
+      if (error?.code === 'P0171') {
+        return jsonResponse({
+          success: false, code: 'booking_price_changed',
+          error: 'The booking price changed. Review the current total before continuing.',
+        }, 409);
+      }
       if (error?.code === 'P0602') {
         return jsonResponse({ success: false, code: 'rental_hold_expired', error: 'Your rental hold ended. Try again to check current availability.' }, 400);
       }

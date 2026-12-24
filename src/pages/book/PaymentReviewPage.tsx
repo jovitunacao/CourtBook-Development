@@ -5,7 +5,7 @@
 // ==============================================================================
 
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldCheck, AlertCircle, Loader2 } from 'lucide-react';
 import { BookingPageLayout } from '../../components/booking/BookingPageLayout';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
@@ -20,6 +20,7 @@ import { CustomerConfirmationDetails } from '../../types/customerBooking';
 export const PaymentReviewPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const acceptedBookingAmount = useLocation().state?.acceptedBookingAmount as number | undefined;
   const {
     inventorySource,
     rentalQuantities,
@@ -64,7 +65,8 @@ export const PaymentReviewPage: React.FC = () => {
     .filter(([, qty]) => Number(qty) > 0)
     .sort(([a], [b]) => a.localeCompare(b));
   const rentalSignature = rentalEntries.length ? JSON.stringify(rentalEntries) : '';
-  const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}${rentalSignature}`;
+  const acceptedAmountSignature = acceptedBookingAmount === undefined ? '' : `_quoted_${acceptedBookingAmount}`;
+  const currentSlotSignature = `${activeFacility?.id}_${activeCourt?.id}_${selectedDate}_${selectedStartTimeIso}_${durationMinutes}_${customerName.trim()}_${customerPhone.trim()}${rentalSignature}${acceptedAmountSignature}`;
   const inFlightRef = React.useRef<boolean>(false);
   const lastCreatedSignatureRef = React.useRef<string | null>(null);
 
@@ -136,6 +138,7 @@ export const PaymentReviewPage: React.FC = () => {
         start_time: selectedStartTimeIso!,
         duration_minutes: durationMinutes,
         idempotency_key: idempotencyKey,
+        accepted_booking_amount: acceptedBookingAmount,
         rentals: rentalEntries.length ? Object.fromEntries(rentalEntries) : undefined,
         is_demo: Boolean(activeFacility?.is_demo),
         is_frontend_demo: isFrontendDemo,
@@ -153,6 +156,11 @@ export const PaymentReviewPage: React.FC = () => {
           lastCreatedSignatureRef.current = currentSlotSignature;
           setCheckoutResult(res);
         } else {
+          if (res.code === 'booking_price_changed') {
+            try { sessionStorage.removeItem(attemptStorageKey); } catch {}
+            navigate('/book/details', { replace: true, state: { bookingPriceChanged: true } });
+            return;
+          }
           if (res.code === 'rental_hold_expired') {
             try { sessionStorage.removeItem(attemptStorageKey); } catch {}
           }
@@ -170,6 +178,8 @@ export const PaymentReviewPage: React.FC = () => {
   }, [
     isMissingPrerequisites,
     currentSlotSignature,
+    acceptedBookingAmount,
+    navigate,
     retryCount,
     activeFacility,
     activeCourt,

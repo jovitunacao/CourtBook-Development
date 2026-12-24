@@ -5,7 +5,7 @@
 // ==============================================================================
 
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { UserCheck, AlertCircle, ArrowLeft, Gift } from 'lucide-react';
 import { BookingPageLayout } from '../../components/booking/BookingPageLayout';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
@@ -19,6 +19,7 @@ import type { BookingBenefitPreviewResult } from '../../types/ecosystem';
 
 export const GuestDetailsPage: React.FC = () => {
   const navigate = useNavigate();
+  const bookingPriceChanged = useLocation().state?.bookingPriceChanged === true;
   const {
     inventorySource,
     rentalQuantities,
@@ -37,7 +38,10 @@ export const GuestDetailsPage: React.FC = () => {
   const { user, isDemoSession } = useSupabaseAuth();
   const [catalog, setCatalog] = React.useState<GuestRental[]>([]);
   const [isCatalogLoading, setIsCatalogLoading] = React.useState<boolean>(false);
-  const [benefitPreview, setBenefitPreview] = useState<BookingBenefitPreviewResult | null>(null);
+  const [benefitQuote, setBenefitQuote] = useState<{
+    key: string;
+    benefit: BookingBenefitPreviewResult | null;
+  } | null>(null);
 
   const qaSettlementEnabled =
     import.meta.env.DEV && import.meta.env.VITE_LOCAL_QA_DISCOUNT_SETTLEMENT === 'true' &&
@@ -54,27 +58,34 @@ export const GuestDetailsPage: React.FC = () => {
   const hourlyCourtRate = activeCourt?.hourly_rate ?? 0;
   const baseCourtAmount = Math.round(hourlyCourtRate * (durationMinutes / 60) * 100) / 100;
 
+  const quoteKey = benefitsPreviewEnabled && activeFacility?.id && activeCourt?.id && baseCourtAmount > 0
+    ? JSON.stringify([user?.id, activeFacility.id, activeCourt.id, durationMinutes, baseCourtAmount, qaSettlementEnabled])
+    : null;
+  const benefitPreview = quoteKey && benefitQuote?.key === quoteKey ? benefitQuote.benefit : null;
+  const quotePending = Boolean(quoteKey && benefitQuote?.key !== quoteKey);
+  const quotedCourtAmountDue = benefitPreview?.live_deduction_enabled
+    ? Number(benefitPreview.court_amount_due)
+    : undefined;
+
   useEffect(() => {
-    if (!benefitsPreviewEnabled || !activeFacility?.id || !activeCourt?.id || baseCourtAmount <= 0) {
-      setBenefitPreview(null);
-      return;
-    }
+    if (!quoteKey || !activeFacility?.id || !activeCourt?.id) return;
+    const facilityId = activeFacility.id;
+    const courtId = activeCourt.id;
     let active = true;
-    setBenefitPreview(null);
-    const quote = qaSettlementEnabled && supabase
-      ? supabase.rpc('qa_booking_discount_quote', {
-          p_facility_id: activeFacility.id,
-          p_court_id: activeCourt.id,
-          p_duration_minutes: durationMinutes,
-        }).then(({ data, error }) => error ? null : data as BookingBenefitPreviewResult)
-      : previewBookingMembershipBenefit(activeFacility.id, activeCourt.id, baseCourtAmount);
-    void quote.then((res) => {
-      if (active) setBenefitPreview(res);
-    });
-    return () => {
-      active = false;
+    const loadQuote = async () => {
+      const result = await supabase?.rpc(
+        qaSettlementEnabled ? 'qa_booking_discount_quote' : 'quote_booking_court_discount',
+        { p_facility_id: facilityId, p_court_id: courtId, p_duration_minutes: durationMinutes }
+      );
+      if (result?.data && !result.error) return result.data as BookingBenefitPreviewResult;
+      return previewBookingMembershipBenefit(facilityId, courtId, baseCourtAmount);
     };
-  }, [benefitsPreviewEnabled, activeFacility?.id, activeCourt?.id, baseCourtAmount, durationMinutes, qaSettlementEnabled]);
+    void loadQuote().then(
+      (benefit) => { if (active) setBenefitQuote({ key: quoteKey, benefit }); },
+      () => { if (active) setBenefitQuote({ key: quoteKey, benefit: null }); }
+    );
+    return () => { active = false; };
+  }, [quoteKey, activeFacility?.id, activeCourt?.id, baseCourtAmount, durationMinutes, qaSettlementEnabled]);
 
   // If missing previous required scheduling state, redirect back to schedule
   if (!activeFacility || !activeCourt || !selectedStartTimeIso) {
@@ -113,10 +124,16 @@ export const GuestDetailsPage: React.FC = () => {
     Object.entries(rentalQuantities).some(([id, quantity]) =>
       quantity > 0 && !catalog.some(item => item.id === id && item.max_per_booking >= quantity)
     );
+  const rentalSubtotal = showRentals ? catalog.reduce((sum, item) =>
+    sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0;
   const handleProceedToPayment = () => {
-    if (qaSettlementEnabled || isCatalogLoading || hasUnverifiedRentals) return;
+    if (qaSettlementEnabled || quotePending || isCatalogLoading || hasUnverifiedRentals) return;
     if (!showRentals && Object.keys(rentalQuantities).length) setRentalQuantities({});
-    navigate('/book/payment');
+    navigate('/book/payment', {
+      state: quotedCourtAmountDue === undefined ? null : {
+        acceptedBookingAmount: Math.round((quotedCourtAmountDue + rentalSubtotal) * 100) / 100,
+      },
+    });
   };
 
   return (
@@ -127,6 +144,11 @@ export const GuestDetailsPage: React.FC = () => {
       backUrl="/book/schedule"
     >
       <div className="bg-white rounded-3xl border border-slate-200/90 p-5 sm:p-8 shadow-xs space-y-6">
+        {bookingPriceChanged && (
+          <p role="status" className="text-sm text-amber-800">
+            The booking price changed. Review the current total before continuing.
+          </p>
+        )}
         {benefitPreview?.eligible && !benefitPreview.live_deduction_enabled && (
           <div
             data-testid="membership-benefit-preview-card"
@@ -159,11 +181,9 @@ export const GuestDetailsPage: React.FC = () => {
           <p role="status" className="text-xs text-slate-600">Payment is disabled in local QA.</p>
         )}
         <GuestCheckoutForm
-          quotedCourtAmountDue={qaSettlementEnabled && benefitPreview?.live_deduction_enabled
-            ? benefitPreview.court_amount_due : undefined}
-          rentalSubtotal={showRentals ? catalog.reduce((sum, item) =>
-            sum + rentalLinePrice(item, rentalQuantities[item.id] ?? 0, durationMinutes), 0) : 0}
-          canProceed={!qaSettlementEnabled && !isCatalogLoading && !hasUnverifiedRentals}
+          quotedCourtAmountDue={quotedCourtAmountDue}
+          rentalSubtotal={rentalSubtotal}
+          canProceed={!qaSettlementEnabled && !quotePending && !isCatalogLoading && !hasUnverifiedRentals}
           equipmentSelector={showRentals && (
             <>
             <GuestEquipmentSelector

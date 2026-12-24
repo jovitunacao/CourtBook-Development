@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createServer } from 'node:http';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { handleCreateCheckoutSessionRequest } from '../../supabase/functions/create-checkout-session/handler';
 import { GuestCheckoutForm } from '../../src/components/booking/GuestCheckoutForm';
 import type { SupabaseCourt, SupabaseFacility } from '../../src/lib/supabaseClient';
 import path from 'node:path';
@@ -129,6 +130,179 @@ const facilityId = '30000000-0000-4000-8000-000000000001';
 const courtId = '40000000-0000-4000-8000-000000000001';
 const club = '50000000-0000-4000-8000-000000000001';
 
+async function stageCheckout(db: PGlite, bookingDate: string, startTime: string) {
+  await db.exec(fs.readFileSync(
+    path.join(ROOT_DIR, 'supabase/migrations/017_booking_discount_settlement.sql'), 'utf8'
+  ));
+  const quote = () => asRole(db, 'authenticated', player, async () => {
+    const { rows: [row] } = await db.query<{ quote: { court_amount_due: number } }>(
+      'SELECT public.quote_booking_court_discount($1, $2, 60) AS quote', [facilityId, courtId]
+    );
+    return row.quote.court_amount_due;
+  });
+  assert.equal(await quote(), 350);
+  await db.query('INSERT INTO public.booking_discount_settlement_facilities VALUES ($1)', [facilityId]);
+  const stagedAmount = await quote();
+  assert.equal(stagedAmount, 315);
+
+  const requestAmounts: number[] = [];
+  const stageRequest = async (key: string, options: { amount?: number; token?: string; start?: string } = {}) =>
+    handleCreateCheckoutSessionRequest(new Request('http://staging.invalid/create-checkout-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', 'Idempotency-Key': key,
+        Authorization: `Bearer ${options.token ?? 'qa-player-2-fixture'}`,
+      },
+      body: JSON.stringify({
+        facility_id: facilityId, court_id: courtId, customer_name: 'QA Player 2',
+        customer_email: 'qa-player-2@example.test', booking_date: bookingDate,
+        start_time: options.start ?? startTime, duration_minutes: 60,
+        accepted_booking_amount: options.amount,
+      }),
+    }), {
+      env: {
+        SUPABASE_URL: 'http://database.invalid', SUPABASE_SERVICE_ROLE_KEY: 'local-staging-test-service-role',
+        APP_BASE_URL: 'https://staging.invalid', PAYMONGO_SECRET_KEY: 'sk_test_fixture',
+        FORCE_PAYMENT_PROVIDER: 'paymongo', ENVIRONMENT: 'staging',
+      },
+      supabaseAdmin: {
+        auth: {
+          getUser: async (token) => token === 'qa-player-2-fixture'
+            ? { data: { user: { id: player } }, error: null }
+            : { data: { user: null }, error: { message: 'Invalid fixture token' } },
+        },
+        rpc: async (fn, params = {}) => {
+          assert.ok(['create_quoted_booking_checkout_session', 'create_booking_checkout_session',
+            'bind_provider_checkout_session'].includes(fn), fn);
+          try {
+            const args = Object.entries(params);
+            const data = await asRole(db, 'service_role', null, async () => {
+              const { rows: [row] } = await db.query<{ data: unknown }>(
+                `SELECT public.${fn}(${args.map(([name], index) => `${name} => $${index + 1}`).join(', ')}) AS data`,
+                args.map(([, value]) => value)
+              );
+              return row.data;
+            });
+            return { data, error: null };
+          } catch (error) {
+            const err = error as { code?: string; message?: string };
+            return { data: null, error: { code: err.code, message: err.message } };
+          }
+        },
+      },
+      fetchFn: async (url, init) => {
+        assert.equal(url, 'https://api.paymongo.com/v1/checkout_sessions');
+        assert.equal(init?.method, 'POST');
+        const attributes = JSON.parse(String(init.body)).data.attributes;
+        assert.equal(attributes.line_items[0].currency, 'PHP');
+        requestAmounts.push(attributes.line_items[0].amount);
+        return Response.json({
+          data: { id: `cs_fake_${requestAmounts.length}`, attributes: { checkout_url: 'https://provider.invalid/fake' } },
+        });
+      },
+    });
+
+  const at = (hours: number) => new Date(new Date(startTime).valueOf() + hours * 3600000).toISOString();
+  assert.equal((await stageRequest('discount-stage-invalid-auth', { amount: 315, token: 'invalid' })).status, 401);
+  const mismatch = await stageRequest('discount-stage-price-change', { amount: 300 });
+  assert.equal(mismatch.status, 409);
+  assert.equal((await mismatch.json()).code, 'booking_price_changed');
+  assert.deepEqual(requestAmounts, []);
+
+  const result = await stageRequest('discount-stage-confirmed-quote', { amount: 315 });
+  const settled = await result.json();
+  assert.equal(result.status, 200, JSON.stringify(settled));
+  assert.equal(settled.expected_amount, 315);
+  assert.equal(settled.checkout_session_id, 'cs_fake_1');
+  assert.deepEqual(requestAmounts, [31500]);
+
+  const { rows: [payment] } = await db.query(`
+    SELECT r.price::float8 AS price, p.expected_amount::float8 AS expected_amount,
+           p.commission_amount::float8 AS commission, p.owner_gross_share::float8 AS owner_share,
+           p.checkout_session_id
+    FROM public.payments p JOIN public.reservations r ON r.id = p.reservation_id
+    WHERE p.id = $1`, [settled.payment_id]);
+  assert.deepEqual(payment, { price: 315, expected_amount: 315, commission: 15.75,
+    owner_share: 299.25, checkout_session_id: 'cs_fake_1' });
+
+  const equipment = '60000000-0000-4000-8000-000000000001';
+  await db.query(`
+    INSERT INTO public.facility_equipment_items (
+      id, organization_id, facility_id, name, item_type, pricing_mode,
+      unit_price, total_quantity, usable_quantity
+    ) VALUES ($1, $2, $3, 'QA Paddle', 'rental', 'per_booking', 50, 4, 4)
+  `, [equipment, organization, facilityId]);
+  const { rows: [rental] } = await asRole(db, 'service_role', null, () => db.query<{
+    result: { rental_total: number; expected_amount: number };
+  }>(`
+    SELECT public.create_quoted_rental_checkout_session(
+      'discount-stage-rental-quote', $1, $2, 'QA Rental Player', NULL,
+      'qa-rental@example.test', $3, $4, 60, 'manual_test', $5::jsonb, $6, 365
+    ) AS result
+  `, [facilityId, courtId, bookingDate, at(-1), JSON.stringify({ [equipment]: 1 }), player]));
+  assert.equal(rental.result.rental_total, 50);
+  assert.equal(rental.result.expected_amount, 365);
+
+  await db.query('DELETE FROM public.booking_discount_settlement_facilities WHERE facility_id = $1', [facilityId]);
+  assert.equal(await quote(), 350);
+  const replay = await stageRequest('discount-stage-confirmed-quote', { amount: 315 });
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).payment_id, settled.payment_id);
+  assert.deepEqual(requestAmounts, [31500]);
+  const guest = await stageRequest('discount-stage-standard-guest', { token: 'guest', start: at(1) });
+  assert.equal(guest.status, 200, JSON.stringify(await guest.clone().json()));
+  assert.equal((await guest.json()).expected_amount, 350);
+  assert.deepEqual(requestAmounts, [31500, 35000]);
+  const captured = await asRole(db, 'service_role', null, async () => {
+    const { rows: [webhook] } = await db.query<{ id: string }>(`
+      INSERT INTO public.provider_webhook_events (
+        provider_name, provider_event_id, event_type, signature_verification_status,
+        signature_header, payload_hash, processing_state, payload
+      ) VALUES ('paymongo', 'evt_fake_discount', 'checkout_session.payment.paid', 'verified',
+                'fake-stage-signature', repeat('a', 64), 'pending',
+                jsonb_build_object('checkout_session_id', $1::text, 'payments',
+                  jsonb_build_array(jsonb_build_object('id', 'pay_fake_discount', 'attributes',
+                    jsonb_build_object('amount', 31500, 'currency', 'PHP', 'status', 'paid')))))
+      RETURNING id
+    `, [settled.checkout_session_id]);
+    const { rows: [event] } = await db.query<{ result: { outcome: string } }>(`
+      SELECT public.process_verified_payment_event(
+        $1, 'paymongo', 'evt_fake_discount', 'pay_fake_discount', $2, 315, 'PHP',
+        'discount-stage-verified-capture', '{}'::jsonb
+      ) AS result
+    `, [webhook.id, settled.checkout_session_id]);
+    return event.result;
+  });
+  assert.equal(captured.outcome, 'confirmed_and_settled');
+  const refund = await asRole(db, 'service_role', null, async () => {
+    const { rows: [webhook] } = await db.query<{ id: string }>(`
+      INSERT INTO public.provider_webhook_events (
+        provider_name, provider_event_id, event_type, signature_verification_status,
+        signature_header, payload_hash, processing_state, payload
+      ) VALUES ('paymongo', 'evt_fake_discount_refund', 'refund.succeeded', 'verified',
+                'fake-stage-signature', repeat('b', 64), 'pending',
+                jsonb_build_object('data', jsonb_build_object('id', 'ref_fake_discount',
+                  'attributes', jsonb_build_object('payment_id', 'pay_fake_discount',
+                    'amount', 31500, 'currency', 'PHP', 'status', 'succeeded'))))
+      RETURNING id
+    `);
+    const { rows: [event] } = await db.query<{ result: { total_refunded: number } }>(`
+      SELECT public.process_verified_refund_event(
+        $1, 315, 'Local staging refund', 'ref_fake_discount',
+        jsonb_build_object('webhook_event_id', $2::uuid, 'provider_refund_id', 'ref_fake_discount',
+          'status', 'succeeded', 'amount', 315), 'discount-stage-verified-refund'
+      ) AS result
+    `, [settled.payment_id, webhook.id]);
+    return event.result;
+  });
+  assert.equal(refund.total_refunded, 315);
+
+  console.log('PASS: fake ₱315 capture and refund posted in the ledger; ₱50 rental is added after the court discount');
+  console.log('PASS: staging quote, booking, payment row and fake provider all use ₱315; anonymous checkout stays at ₱350');
+  console.log('PASS: unauthenticated discounts and stale prices are rejected before the provider; existing checkouts replay after disable');
+  return stagedAmount;
+}
+
 async function main() {
   const db = await createDb();
   try {
@@ -201,6 +375,12 @@ async function main() {
     assert.equal(replay.payment_id, settled.payment_id);
     assert.equal(replay.expected_amount, 315);
 
+    const { rows: [stageSlot] } = await db.query<{ date: string; starts_at: string }>(`
+      SELECT ($1::date + 1)::text AS date,
+             (($1::date + 1 + time '18:00') AT TIME ZONE 'Asia/Manila')::text AS starts_at
+    `, [slot.date]);
+    const stagedAmount = await stageCheckout(db, stageSlot.date, stageSlot.starts_at);
+
     await db.query('UPDATE public.clubs SET is_active = false WHERE id = $1', [club]);
     assert.equal((await readQuote(player)).court_amount_due, 350);
 
@@ -214,7 +394,7 @@ async function main() {
         customerName="QA Player 2" customerEmail="" customerPhone=""
         onNameChange={noop} onEmailChange={noop} onPhoneChange={noop}
         onProceedToPayment={noop} onBack={noop} canProceed={false}
-        quotedCourtAmountDue={quote.court_amount_due}
+        quotedCourtAmountDue={stagedAmount}
       />
     );
     assert.match(form, /Total Due<\/div><div[^>]*>₱315\.00<\/div>/);
@@ -224,7 +404,7 @@ async function main() {
       createServer((_request, response) => {
         response.setHeader('Content-Type', 'text/html; charset=utf-8');
         response.setHeader('Content-Security-Policy', "default-src 'none'; form-action 'none'");
-        response.end(`<!doctype html><title>Local QA – Guest Information</title><h1>Guest Information</h1><p>Local QA fixture: QA Player 2. Payment disabled.</p>${form}`);
+        response.end(`<!doctype html><title>Local staging – Guest Information</title><h1>Guest Information</h1><p>Local staging fixture: QA Player 2. Payment disabled.</p>${form}`);
       }).listen(4175, '127.0.0.1', () => console.log('http://127.0.0.1:4175/'));
     }
   } finally {
