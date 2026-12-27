@@ -395,7 +395,7 @@ export async function saveFacilityRebookPolicy(
     p_cutoff_minutes_before_start: policy.cutoff_minutes_before_start,
     p_max_resale_markup_percent: policy.max_resale_markup_percent,
     p_allow_retransfer: policy.allow_retransfer,
-    p_require_verified_payment: policy.require_verified_payment,
+    p_require_verified_payment: true,
   });
   if (error || !data) return { policy: null, error: error?.message || null };
   return { policy: data as FacilityRebookPolicy, error: null };

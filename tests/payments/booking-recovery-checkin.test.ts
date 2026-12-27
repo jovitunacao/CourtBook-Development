@@ -187,7 +187,7 @@ let suitesPassed = 0;
     from: (t: string) => makeQueryChain(tables[t] || []),
     rpc: async (fn: string, params?: Record<string, unknown>) => {
       if (fn === 'check_and_increment_rate_limit') return { data: { allowed: true }, error: null };
-      if (fn === 'issue_booking_pass_for_reservation' && params?.p_reservation_id === RES_CONFIRMED) {
+      if (fn === 'get_legacy_booking_pass_for_reservation' && params?.p_reservation_id === RES_CONFIRMED) {
         return { data: { success: true, pass_token: QR_TOKEN, status: 'active' }, error: null };
       }
       return { data: { success: false }, error: null };
@@ -370,7 +370,7 @@ let suitesPassed = 0;
     },
     rpc: async (fn: string, params?: Record<string, unknown>) => {
       if (fn === 'check_and_increment_rate_limit') return { data: { allowed: true }, error: null };
-      if (fn === 'issue_booking_pass_for_reservation' && params?.p_reservation_id === RES_CONFIRMED) {
+      if (fn === 'get_legacy_booking_pass_for_reservation' && params?.p_reservation_id === RES_CONFIRMED) {
         return { data: { success: true, pass_token: QR_TOKEN, status: 'active' }, error: null };
       }
       return { data: { success: false }, error: null };
@@ -589,6 +589,9 @@ let suitesPassed = 0;
     },
     rpc: async (fn: string) => {
       if (fn === 'check_and_increment_rate_limit') return { data: { allowed: true }, error: null };
+      if (fn === 'check_booking_manual_ref_eligibility') {
+        return { data: { exists: true, requires_qr: false, code: 'ok' }, error: null };
+      }
       if (fn === 'confirm_booking_checkin') {
         if (checkedInAt) {
           return {

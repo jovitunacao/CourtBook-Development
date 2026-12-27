@@ -28,7 +28,7 @@ const ROOT_DIR = path.resolve(__dirname, '../..');
 
 const MIGRATIONS_DIR = path.join(ROOT_DIR, 'supabase/migrations');
 
-const MIGRATIONS = [
+const BASE_MIGRATIONS = [
   '001_initial_schema.sql',
   '002_secure_reservation_operations.sql',
   '003_booking_confirmation.sql',
@@ -60,9 +60,18 @@ const MIGRATIONS = [
   '015_club_membership_applications_consent_and_notifications.sql',
   '016_facility_landing_pages_and_media.sql',
   '017_booking_discount_settlement.sql',
-  // 018 is intentionally reserved for the pending audit fix.
-  '019_lockacourt_rebook_transfers_and_resale.sql',
 ];
+
+function resolveMigrationOrder(diskFiles: string[]): string[] {
+  const m018Files = diskFiles
+    .filter((f) => /^018.*\.sql$/i.test(f))
+    .sort((a, b) => a.localeCompare(b));
+  return [
+    ...BASE_MIGRATIONS,
+    ...m018Files,
+    '019_lockacourt_rebook_transfers_and_resale.sql',
+  ];
+}
 
 async function createDb(): Promise<PGlite> {
   const db = new PGlite({
@@ -97,7 +106,16 @@ async function createDb(): Promise<PGlite> {
     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA auth TO anon, authenticated, service_role;
   `);
 
-  for (const file of MIGRATIONS) {
+  const diskFiles = fs.readdirSync(MIGRATIONS_DIR);
+  const migrationsToRun = resolveMigrationOrder(diskFiles);
+  const found018 = migrationsToRun.filter((f) => /^018/i.test(f));
+  console.log(
+    found018.length > 0
+      ? `  Detected migration 018 file(s): ${found018.join(', ')}`
+      : '  No migration 018 file present yet (slot reserved); continuing 017 -> 019.'
+  );
+
+  for (const file of migrationsToRun) {
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
     await db.exec(sql);
   }
@@ -285,7 +303,7 @@ async function run() {
 
   console.log('Running Migration 019 (Migrations 001–019 + LockACourt Rebook) Validation Gate...');
 
-  // Verify migration 018 is reserved and no 017 rebook file remains.
+  // Verify old 017 Rebook file is removed and gate accommodates optional migration 018.
   const filesOnDisk = fs.readdirSync(MIGRATIONS_DIR);
   assert.equal(
     filesOnDisk.some((f) => f.startsWith('017_lockacourt_rebook')),
@@ -298,15 +316,21 @@ async function run() {
     '017_booking_discount_settlement.sql must remain intact'
   );
   assert.equal(
-    filesOnDisk.some((f) => f.startsWith('018_')),
-    false,
-    'Migration 018 must stay reserved'
-  );
-  assert.equal(
     filesOnDisk.includes('019_lockacourt_rebook_transfers_and_resale.sql'),
     true,
     '019_lockacourt_rebook_transfers_and_resale.sql must exist'
   );
+  // Confirm resolver places any 018_*.sql strictly between 017 and 019.
+  const simWith018 = resolveMigrationOrder([
+    ...filesOnDisk,
+    '018_pending_audit_fix.sql',
+    '018b_followup_audit_fix.sql',
+  ]);
+  const idx017 = simWith018.indexOf('017_booking_discount_settlement.sql');
+  const idx018a = simWith018.indexOf('018_pending_audit_fix.sql');
+  const idx018b = simWith018.indexOf('018b_followup_audit_fix.sql');
+  const idx019 = simWith018.indexOf('019_lockacourt_rebook_transfers_and_resale.sql');
+  assert.ok(idx017 < idx018a && idx018a < idx018b && idx018b < idx019);
 
   const db = await createDb();
 
@@ -965,13 +989,34 @@ async function run() {
       /exceeds the current venue limit/i
     );
 
-    // Restore 0% markup cap and test ineligible payment even when require_verified_payment = false
-    await asRole(db, 'authenticated', ownerA, () =>
-      db.query(
-        `SELECT public.upsert_facility_rebook_policy($1, true, true, true, 120, 0.0, false, false)`,
-        [facA]
-      )
+    // 5) Venue policy CANNOT disable require_verified_payment (RPC + table CHECK + internal helper).
+    await expectError(
+      'venue cannot disable require_verified_payment via RPC',
+      () =>
+        asRole(db, 'authenticated', ownerA, () =>
+          db.query(
+            `SELECT public.upsert_facility_rebook_policy($1, true, true, true, 120, 0.0, false, false)`,
+            [facA]
+          )
+        ),
+      /mandatory|cannot be disabled/i
     );
+    await expectError(
+      'table CHECK blocks setting require_verified_payment=false directly',
+      () =>
+        db.query(
+          `UPDATE public.facility_rebook_policies SET require_verified_payment = FALSE WHERE facility_id = $1`,
+          [facA]
+        ),
+      /check constraint/i
+    );
+    await expectError(
+      'internal helper enforces verified captured payment even when flag=false',
+      () => db.query(`SELECT public._rebook_assert_payment_eligible($1, FALSE)`, [unpaidResId]),
+      /verified captured payment/i
+    );
+
+    // 6) Payment changing to disputed triggers auto-cancel AND blocks new listing creation.
     const lRevalPay = (
       await asRole(db, 'authenticated', seller, () =>
         db.query<{ res: { listing_id: string } }>(
@@ -984,21 +1029,17 @@ async function run() {
       db.query(`SELECT public.claim_rebook_listing($1)`, [lRevalPay])
     );
 
-    // Simulate disputed payment directly (bypassing trigger via disabling only for test fixture check
-    // wouldn't mimic trigger; instead test cancel trigger fires & direct dispute status fails check).
     await db.query(`UPDATE public.payments SET status = 'disputed' WHERE reservation_id = $1`, [
       bRevalPay.reservation_id,
     ]);
-    // Trigger auto-cancels the listing, preventing completion.
     const disputedStatus = (
       await db.query<{ status: string }>(`SELECT status FROM public.rebook_listings WHERE id = $1`, [
         lRevalPay,
       ])
     ).rows[0].status;
     assert.equal(disputedStatus, 'cancelled');
-    // And attempting to create a new listing while require_verified_payment = false MUST STILL FAIL on disputed payment!
     await expectError(
-      'disputed payment blocked even with require_verified_payment=false',
+      'disputed payment blocked on new listing',
       () =>
         asRole(db, 'authenticated', seller, () =>
           db.query(`SELECT public.create_rebook_listing($1, 900.00, 'GCash')`, [
@@ -1008,7 +1049,29 @@ async function run() {
       /Payment status \(disputed\) is not eligible/i
     );
 
-    // Restore default verified-payment policy and clean up lReval
+    // Unverified booking must never appear in browse_rebook_listings even if inserted directly.
+    const rawUnpaidListingId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO public.rebook_listings (
+           reservation_id, organization_id, facility_id, seller_user_id,
+           original_price, asking_price, currency, payment_method_hint, status, expires_at
+         ) VALUES (
+           $1, $2, $3, $4, 1000.00, 800.00, '₱', 'GCash', 'active', now() + interval '2 days'
+         ) RETURNING id`,
+        [unpaidResId, orgA, facA, seller]
+      )
+    ).rows[0].id;
+    const browseRows = await asRole(db, 'anon', null, () =>
+      db.query<{ listing_id: string }>(`SELECT listing_id FROM public.browse_rebook_listings(NULL, NULL, $1)`, [facA])
+    );
+    assert.equal(
+      browseRows.rows.some((r) => r.listing_id === rawUnpaidListingId),
+      false,
+      'Unverified booking listing must never appear in public browse'
+    );
+    await db.query(`DELETE FROM public.rebook_listings WHERE id = $1`, [rawUnpaidListingId]);
+
+    // Clean up lReval and restore baseline policy
     await asRole(db, 'authenticated', seller, () =>
       db.query(`SELECT public.cancel_rebook_listing($1, 'Test cleanup')`, [lReval])
     );
@@ -1226,6 +1289,146 @@ async function run() {
     );
     assert.ok(notifCount >= 4, `expected >= 4 rebook notifications, got ${notifCount}`);
     assert.ok(courtB && facB);
+  });
+
+  await check('Atomic legacy QR retrieval & manual-ref RPCs lock reservations FOR UPDATE and block round-trip leaks', async () => {
+    // 1) Confirm both atomic RPCs are SECURITY DEFINER with pinned search_path and lock reservations FOR UPDATE.
+    const fnRows = await db.query<{ proname: string; prosecdef: boolean; prosrc: string; proconfig: string[] | null }>(
+      `SELECT proname, prosecdef, prosrc, proconfig
+       FROM pg_proc
+       WHERE pronamespace = 'public'::regnamespace
+         AND proname IN ('get_legacy_booking_pass_for_reservation', 'check_booking_manual_ref_eligibility')`
+    );
+    assert.equal(fnRows.rows.length, 2);
+    for (const fn of fnRows.rows) {
+      assert.equal(fn.prosecdef, true, `${fn.proname} must be SECURITY DEFINER`);
+      assert.ok((fn.proconfig || []).some((c) => c.startsWith('search_path=')), `${fn.proname} must pin search_path`);
+      assert.match(fn.prosrc, /FROM\s+public\.reservations[\s\S]*?FOR\s+UPDATE/i, `${fn.proname} must lock reservations FOR UPDATE`);
+    }
+
+    // 2) Confirm anon & authenticated cannot invoke either service_role-only RPC.
+    await expectError(
+      'authenticated cannot call get_legacy_booking_pass_for_reservation',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.get_legacy_booking_pass_for_reservation($1)`, [bReval.reservation_id])
+        ),
+      /permission denied/i
+    );
+    await expectError(
+      'anon cannot call check_booking_manual_ref_eligibility',
+      () =>
+        asRole(db, 'anon', null, () =>
+          db.query(`SELECT public.check_booking_manual_ref_eligibility($1, $2)`, [facA, bReval.reference_code])
+        ),
+      /permission denied/i
+    );
+
+    // 3) Untransferred verified booking returns active LCQ1_ pass & allows manual_ref.
+    const untransferredPass = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { success: boolean; pass_token: string; status: string } }>(
+        `SELECT public.get_legacy_booking_pass_for_reservation($1) AS res`,
+        [bReval.reservation_id]
+      )
+    );
+    assert.equal(untransferredPass.rows[0].res.success, true);
+    assert.ok(untransferredPass.rows[0].res.pass_token.startsWith('LCQ1_'));
+
+    const untransferredRef = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { exists: boolean; requires_qr: boolean; code: string } }>(
+        `SELECT public.check_booking_manual_ref_eligibility($1, $2) AS res`,
+        [facA, bReval.reference_code]
+      )
+    );
+    assert.equal(untransferredRef.rows[0].res.exists, true);
+    assert.equal(untransferredRef.rows[0].res.requires_qr, false);
+    assert.equal(untransferredRef.rows[0].res.code, 'ok');
+
+    // Cross-facility lookup returns not_found (no tenant leakage).
+    const wrongFacRef = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { exists: boolean; requires_qr: boolean; code: string } }>(
+        `SELECT public.check_booking_manual_ref_eligibility($1, $2) AS res`,
+        [facB, bReval.reference_code]
+      )
+    );
+    assert.equal(wrongFacRef.rows[0].res.exists, false);
+    assert.equal(wrongFacRef.rows[0].res.code, 'not_found');
+
+    // 4) Transferred booking (bResale) is blocked atomically.
+    const xferPass = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { success: boolean; transferred: boolean; code: string; pass_token: string | null; status: string } }>(
+        `SELECT public.get_legacy_booking_pass_for_reservation($1) AS res`,
+        [bResale.reservation_id]
+      )
+    );
+    assert.equal(xferPass.rows[0].res.success, false);
+    assert.equal(xferPass.rows[0].res.transferred, true);
+    assert.equal(xferPass.rows[0].res.pass_token, null);
+    assert.equal(xferPass.rows[0].res.status, 'transferred');
+
+    const xferRef = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { exists: boolean; requires_qr: boolean; code: string } }>(
+        `SELECT public.check_booking_manual_ref_eligibility($1, $2) AS res`,
+        [facA, bResale.reference_code]
+      )
+    );
+    assert.equal(xferRef.rows[0].res.exists, true);
+    assert.equal(xferRef.rows[0].res.requires_qr, true);
+    assert.equal(xferRef.rows[0].res.code, 'rebook_qr_required');
+
+    // 5) Round-trip transfer (seller -> buyer -> seller) with allow_retransfer=true
+    //    MUST STILL block legacy QR retrieval and manual_ref check-in atomically!
+    const t1 = (
+      await asRole(db, 'authenticated', seller, () =>
+        db.query<{ res: { transfer_token: string } }>(
+          `SELECT public.create_direct_rebook_transfer($1, NULL, 0) AS res`,
+          [bReval.reservation_id]
+        )
+      )
+    ).rows[0].res.transfer_token;
+    await asRole(db, 'authenticated', buyer, () =>
+      db.query(`SELECT public.accept_rebook_transfer(NULL, $1)`, [t1])
+    );
+    const t2 = (
+      await asRole(db, 'authenticated', buyer, () =>
+        db.query<{ res: { transfer_token: string } }>(
+          `SELECT public.create_direct_rebook_transfer($1, NULL, 0) AS res`,
+          [bReval.reservation_id]
+        )
+      )
+    ).rows[0].res.transfer_token;
+    await asRole(db, 'authenticated', seller, () =>
+      db.query(`SELECT public.accept_rebook_transfer(NULL, $1)`, [t2])
+    );
+
+    const rtPass = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { success: boolean; transferred: boolean; pass_token: string | null; status: string } }>(
+        `SELECT public.get_legacy_booking_pass_for_reservation($1) AS res`,
+        [bReval.reservation_id]
+      )
+    );
+    assert.equal(rtPass.rows[0].res.success, false);
+    assert.equal(rtPass.rows[0].res.transferred, true);
+    assert.equal(rtPass.rows[0].res.pass_token, null);
+    assert.equal(rtPass.rows[0].res.status, 'transferred');
+
+    const rtRef = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { exists: boolean; requires_qr: boolean; code: string } }>(
+        `SELECT public.check_booking_manual_ref_eligibility($1, $2) AS res`,
+        [facA, bReval.reference_code]
+      )
+    );
+    assert.equal(rtRef.rows[0].res.requires_qr, true);
+    assert.equal(rtRef.rows[0].res.code, 'rebook_qr_required');
+
+    const rtConfirm = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { success: boolean; code: string } }>(
+        `SELECT public.confirm_booking_checkin($1, $2, NULL, $3) AS res`,
+        [facA, staffA, bReval.reference_code]
+      )
+    );
+    assert.equal(rtConfirm.rows[0].res.success, false);
+    assert.equal(rtConfirm.rows[0].res.code, 'rebook_qr_required');
   });
 
   await db.close();

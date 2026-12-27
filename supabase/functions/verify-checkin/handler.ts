@@ -617,29 +617,25 @@ export async function handleVerifyCheckinRequest(
 
   let requiresRotatedQr = false;
   if (lookupMethod === 'manual_ref') {
-    requiresRotatedQr = Boolean(
-      reservation.entitlement_user_id && reservation.entitlement_user_id !== reservation.user_id
-    );
-    if (!requiresRotatedQr) {
-      try {
-        const { data: transferEvt, error: transferErr } = await deps.supabaseAdmin
-          .from('rebook_audit_events')
-          .select('id')
-          .eq('reservation_id', reservation.id)
-          .eq('event_type', 'entitlement_transferred')
-          .limit(1)
-          .maybeSingle();
-        if (transferErr) {
-          const errCode = String((transferErr as { code?: string }).code || '');
-          if (errCode !== '42P01' && errCode !== 'PGRST205') {
-            requiresRotatedQr = true;
-          }
-        } else if (transferEvt) {
-          requiresRotatedQr = true;
+    try {
+      const { data: elig, error: eligErr } = await deps.supabaseAdmin.rpc(
+        'check_booking_manual_ref_eligibility',
+        {
+          p_facility_id: facility.id,
+          p_reference_code: reservation.reference_code,
         }
-      } catch {
+      );
+      if (
+        eligErr ||
+        !elig ||
+        elig.requires_qr === true ||
+        elig.code === 'rebook_qr_required' ||
+        elig.exists !== true
+      ) {
         requiresRotatedQr = true;
       }
+    } catch {
+      requiresRotatedQr = true;
     }
   }
 

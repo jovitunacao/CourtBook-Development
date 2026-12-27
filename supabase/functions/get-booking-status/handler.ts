@@ -688,36 +688,8 @@ export async function handleGetBookingStatusRequest(
       calculatedStatus = 'pending';
     }
 
-    // 11B. Issue / retrieve opaque cryptographic QR pass ONLY for authoritatively verified,
-    //      confirmed bookings that have NOT been transferred via Rebook.
-    const isEntitlementMoved = Boolean(
-      reservation.entitlement_user_id &&
-        reservation.entitlement_user_id !== reservation.user_id
-    );
-    let hasRebookTransfer = isEntitlementMoved;
-    if (verified && calculatedStatus === 'confirmed' && !hasRebookTransfer) {
-      try {
-        const { data: transferEvt, error: transferErr } = await deps.supabaseAdmin
-          .from('rebook_audit_events')
-          .select('id')
-          .eq('reservation_id', reservation.id)
-          .eq('event_type', 'entitlement_transferred')
-          .limit(1)
-          .maybeSingle();
-        if (transferErr) {
-          const code = String((transferErr as { code?: string }).code || '');
-          // Ignore only when migration 019 is not yet installed; fail closed on unexpected DB errors.
-          if (code !== '42P01' && code !== 'PGRST205') {
-            hasRebookTransfer = true;
-          }
-        } else if (transferEvt) {
-          hasRebookTransfer = true;
-        }
-      } catch {
-        hasRebookTransfer = true;
-      }
-    }
-
+    // 11B. Atomically verify booking has NOT been transferred via Rebook and retrieve/issue
+    //      opaque cryptographic QR pass under a single DB FOR UPDATE lock on reservations.
     let qrPassToken: string | null = null;
     let passStatus: string | null = null;
     let checkedInAt: string | null = reservation.checked_in_at
@@ -725,25 +697,34 @@ export async function handleGetBookingStatusRequest(
       : null;
 
     if (verified && calculatedStatus === 'confirmed') {
-      if (hasRebookTransfer) {
-        qrPassToken = null;
-        passStatus = 'transferred';
-      } else {
-        try {
-          const { data: passRes, error: passErr } = await deps.supabaseAdmin.rpc(
-            'issue_booking_pass_for_reservation',
-            { p_reservation_id: reservation.id }
-          );
-          if (!passErr && passRes && passRes.success === true && typeof passRes.pass_token === 'string') {
-            qrPassToken = passRes.pass_token;
-            passStatus = String(passRes.status || 'active');
-            if (passRes.checked_in_at) {
-              checkedInAt = String(passRes.checked_in_at);
-            }
+      try {
+        const { data: passRes, error: passErr } = await deps.supabaseAdmin.rpc(
+          'get_legacy_booking_pass_for_reservation',
+          { p_reservation_id: reservation.id }
+        );
+        if (passErr) {
+          console.error('[get-booking-status] Atomic QR pass lookup failed closed:', passErr);
+        } else if (
+          passRes &&
+          (passRes.transferred === true ||
+            passRes.code === 'transferred' ||
+            passRes.status === 'transferred')
+        ) {
+          qrPassToken = null;
+          passStatus = 'transferred';
+        } else if (
+          passRes &&
+          passRes.success === true &&
+          typeof passRes.pass_token === 'string'
+        ) {
+          qrPassToken = passRes.pass_token;
+          passStatus = String(passRes.status || 'active');
+          if (passRes.checked_in_at) {
+            checkedInAt = String(passRes.checked_in_at);
           }
-        } catch (passEx) {
-          console.error('[get-booking-status] Non-fatal QR pass lookup warning:', passEx);
         }
+      } catch (passEx) {
+        console.error('[get-booking-status] Non-fatal QR pass lookup warning:', passEx);
       }
     }
 

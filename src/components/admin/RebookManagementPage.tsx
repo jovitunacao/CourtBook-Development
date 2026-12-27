@@ -197,16 +197,13 @@ export const RebookManagementPage: React.FC = () => {
                   />
                   <span>Allow re-transferring transferred slots</span>
                 </label>
-                <label className="flex items-center gap-2.5 font-semibold text-[#051332]">
+                <label className="flex items-center gap-2.5 font-semibold text-slate-600">
                   <input
                     type="checkbox"
-                    disabled={!canEdit}
-                    checked={policy.require_verified_payment}
-                    onChange={(e) =>
-                      setPolicy({ ...policy, require_verified_payment: e.target.checked })
-                    }
+                    disabled
+                    checked
                   />
-                  <span>Require verified captured payment</span>
+                  <span>Require verified captured payment (always enforced)</span>
                 </label>
               </div>
 

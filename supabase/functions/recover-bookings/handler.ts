@@ -536,51 +536,30 @@ export async function handleRecoverBookingsRequest(
       let checkedInAt: string | null = r.checked_in_at ? String(r.checked_in_at) : null;
 
       if (verified) {
-        const isEntitlementMoved = Boolean(
-          r.entitlement_user_id && r.entitlement_user_id !== r.user_id
-        );
-        let hasRebookTransfer = isEntitlementMoved;
-        if (!hasRebookTransfer) {
-          try {
-            const { data: transferEvt, error: transferErr } = await deps.supabaseAdmin
-              .from('rebook_audit_events')
-              .select('id')
-              .eq('reservation_id', r.id)
-              .eq('event_type', 'entitlement_transferred')
-              .limit(1)
-              .maybeSingle();
-            if (transferErr) {
-              const code = String((transferErr as { code?: string }).code || '');
-              if (code !== '42P01' && code !== 'PGRST205') {
-                hasRebookTransfer = true;
-              }
-            } else if (transferEvt) {
-              hasRebookTransfer = true;
+        try {
+          const { data: passData, error: passErr } = await deps.supabaseAdmin.rpc(
+            'get_legacy_booking_pass_for_reservation',
+            { p_reservation_id: r.id }
+          );
+          if (passErr) {
+            console.error('[recover-bookings] Atomic QR pass lookup failed closed:', passErr.message);
+          } else if (
+            passData &&
+            (passData.transferred === true ||
+              passData.code === 'transferred' ||
+              passData.status === 'transferred')
+          ) {
+            qrPassToken = null;
+            passStatus = 'transferred';
+          } else if (passData?.success && typeof passData.pass_token === 'string') {
+            qrPassToken = passData.pass_token;
+            passStatus = String(passData.status || 'active');
+            if (passData.checked_in_at) {
+              checkedInAt = String(passData.checked_in_at);
             }
-          } catch {
-            hasRebookTransfer = true;
           }
-        }
-
-        if (hasRebookTransfer) {
-          qrPassToken = null;
-          passStatus = 'transferred';
-        } else {
-          try {
-            const { data: passData } = await deps.supabaseAdmin.rpc(
-              'issue_booking_pass_for_reservation',
-              { p_reservation_id: r.id }
-            );
-            if (passData?.success && typeof passData.pass_token === 'string') {
-              qrPassToken = passData.pass_token;
-              passStatus = String(passData.status || 'active');
-              if (passData.checked_in_at) {
-                checkedInAt = String(passData.checked_in_at);
-              }
-            }
-          } catch {
-            // Non-fatal fallback
-          }
+        } catch {
+          // Fail closed without exposing any QR credential
         }
       }
 

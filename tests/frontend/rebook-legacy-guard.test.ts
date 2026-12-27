@@ -1,8 +1,9 @@
 // ==============================================================================
 // LockACourt — Rebook Legacy Booking Lookup & Check-In Guard Tests
-// Verifies former holders cannot retrieve rotated QR passes via legacy
-// get-booking-status or recover-bookings endpoints, and cannot bypass rotated
-// QR passes using manual reference codes in verify-checkin.
+// Verifies legacy endpoints delegate transfer-check + QR retrieval atomically
+// to get_legacy_booking_pass_for_reservation, verify-checkin delegates manual_ref
+// checks atomically to check_booking_manual_ref_eligibility, and all paths fail
+// closed on RPC errors or transferred bookings.
 // ==============================================================================
 
 import assert from 'node:assert/strict';
@@ -84,7 +85,7 @@ const ORG_A = 'org-aaaa-4111-8111-111111111111';
 const FAC_A = '11111111-aaaa-4111-8111-111111111111';
 const COURT_A = '33333333-cccc-4333-8333-333333333333';
 const RES_XFER = '44444444-dddd-4444-8444-444444444444';
-const RES_ROUNDTRIP = '44444444-dddd-4444-8444-555555555555';
+const RES_OK = '44444444-dddd-4444-8444-555555555555';
 const SELLER = '88888888-1111-4111-8111-111111111111';
 const BUYER = '99999999-2222-4222-8222-222222222222';
 const STAFF = '66666666-ffff-4666-8666-666666666666';
@@ -115,12 +116,12 @@ function baseTables() {
         updated_at: '2026-12-04T00:05:00Z',
       },
       {
-        id: RES_ROUNDTRIP,
+        id: RES_OK,
         facility_id: FAC_A,
         court_id: COURT_A,
         user_id: SELLER,
         entitlement_user_id: SELLER,
-        reference_code: 'CB-RT00019',
+        reference_code: 'CB-OK00019',
         customer_name: 'Seller Name',
         customer_email: 'seller@example.com',
         customer_phone: '09171234567',
@@ -162,20 +163,20 @@ function baseTables() {
         },
       },
       {
-        id: 'pay-rt',
-        reservation_id: RES_ROUNDTRIP,
+        id: 'pay-ok',
+        reservation_id: RES_OK,
         organization_id: ORG_A,
         facility_id: FAC_A,
         status: 'captured',
         expected_amount: 1050,
         captured_amount: 1050,
         provider_name: 'hitpay',
-        provider_payment_id: 'chg_rt',
-        checkout_session_id: 'req_rt',
+        provider_payment_id: 'chg_ok',
+        checkout_session_id: 'req_ok',
         captured_at: '2026-12-04T00:05:00Z',
         verified_capture_evidence: {
           webhook_event_id: WH_UUID,
-          provider_event_id: 'evt_rt',
+          provider_event_id: 'evt_ok',
           captured_at: '2026-12-04T00:05:00Z',
         },
       },
@@ -204,26 +205,19 @@ function baseTables() {
         },
       },
       {
-        id: 'tx-rt',
-        reference_id: RES_ROUNDTRIP,
+        id: 'tx-ok',
+        reference_id: RES_OK,
         transaction_type: 'booking_settlement',
         organization_id: ORG_A,
         facility_id: FAC_A,
         metadata: {
           webhook_event_id: WH_UUID,
-          provider_payment_id: 'chg_rt',
-          checkout_session_id: 'req_rt',
+          provider_payment_id: 'chg_ok',
+          checkout_session_id: 'req_ok',
         },
       },
     ],
     reservation_equipment_items: [],
-    rebook_audit_events: [
-      {
-        id: 'evt-rb-rt',
-        reservation_id: RES_ROUNDTRIP,
-        event_type: 'entitlement_transferred',
-      },
-    ],
     booking_passes: [
       {
         id: 'bp-xfer',
@@ -243,19 +237,37 @@ function baseTables() {
 
 let passed = 0;
 
-// 1. get-booking-status masks QR pass and never calls issue_booking_pass_for_reservation
+// 1. get-booking-status uses atomic RPC exclusively and fails closed on transfer & error
 {
   const tables = baseTables();
-  let passRpcCalls = 0;
+  const rpcCalls: string[] = [];
+  const tableReads: string[] = [];
+  let failRpc = false;
   const mockAdmin: any = {
-    from: (t: string) => makeQueryChain((tables as Record<string, any[]>)[t] || []),
-    rpc: async (fn: string) => {
+    from: (t: string) => {
+      tableReads.push(t);
+      return makeQueryChain((tables as Record<string, any[]>)[t] || []);
+    },
+    rpc: async (fn: string, params?: Record<string, unknown>) => {
+      rpcCalls.push(fn);
       if (fn === 'check_and_increment_rate_limit') return { data: { allowed: true }, error: null };
-      if (fn === 'issue_booking_pass_for_reservation') {
-        passRpcCalls++;
+      if (fn === 'get_legacy_booking_pass_for_reservation') {
+        if (failRpc) return { data: null, error: { message: 'db timeout' } };
+        if (params?.p_reservation_id === RES_XFER) {
+          return {
+            data: {
+              success: false,
+              transferred: true,
+              code: 'transferred',
+              status: 'transferred',
+              pass_token: null,
+            },
+            error: null,
+          };
+        }
         return { data: { success: true, pass_token: ROTATED_QR, status: 'active' }, error: null };
       }
-      return { data: { success: false }, error: null };
+      throw new Error(`Unexpected RPC call: ${fn}`);
     },
   };
 
@@ -272,55 +284,73 @@ let passed = 0;
   assert.equal(body.verified, true);
   assert.equal(body.qr_pass_token, null);
   assert.equal(body.pass_status, 'transferred');
-  assert.equal(passRpcCalls, 0);
+  assert.equal(rpcCalls.includes('get_legacy_booking_pass_for_reservation'), true);
+  assert.equal(rpcCalls.includes('issue_booking_pass_for_reservation'), false);
+  assert.equal(tableReads.includes('rebook_audit_events'), false);
   passed++;
-  console.log(`  PASS ${passed}: get-booking-status suppresses rotated QR pass for transferred booking`);
+  console.log(`  PASS ${passed}: get-booking-status calls atomic RPC and never leaks rotated QR`);
 
-  // Round-trip transfer (A -> B -> A) also caught via rebook_audit_events
+  failRpc = true;
   tables.provider_webhook_events = [
     {
       id: WH_UUID,
       provider_name: 'hitpay',
-      provider_event_id: 'evt_rt',
+      provider_event_id: 'evt_ok',
       event_type: 'payment_request.completed',
       signature_verification_status: 'verified',
       processing_state: 'processed',
     },
   ];
-  const resRt = await handleGetBookingStatusRequest(
+  const errRes = await handleGetBookingStatusRequest(
     new Request('https://lockacourt.com/functions/v1/get-booking-status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reference_code: 'CB-RT00019', contact: 'seller@example.com' }),
+      body: JSON.stringify({ reference_code: 'CB-OK00019', contact: 'seller@example.com' }),
     }),
     { supabaseAdmin: mockAdmin, lookupSecret: 'test-secret-019' }
   );
-  assert.equal(resRt.status, 200);
-  const bodyRt = await resRt.json();
-  assert.equal(bodyRt.qr_pass_token, null);
-  assert.equal(bodyRt.pass_status, 'transferred');
-  assert.equal(passRpcCalls, 0);
+  assert.equal(errRes.status, 200);
+  const errBody = await errRes.json();
+  assert.equal(errBody.qr_pass_token, null);
   passed++;
-  console.log(`  PASS ${passed}: get-booking-status suppresses QR pass for round-trip transferred booking`);
+  console.log(`  PASS ${passed}: get-booking-status fails closed when atomic RPC errors`);
 }
 
-// 2. recover-bookings masks QR pass and never calls issue_booking_pass_for_reservation
+// 2. recover-bookings uses atomic RPC exclusively and fails closed on transfer & error
 {
   const tables: Record<string, any[]> = {
     ...baseTables(),
     booking_recovery_otps: [],
   };
-  let passRpcCalls = 0;
+  const rpcCalls: string[] = [];
+  const tableReads: string[] = [];
+  let failRpc = false;
   let capturedOtp = '';
   const mockAdmin: any = {
-    from: (t: string) => makeQueryChain(tables[t] || []),
-    rpc: async (fn: string) => {
+    from: (t: string) => {
+      tableReads.push(t);
+      return makeQueryChain(tables[t] || []);
+    },
+    rpc: async (fn: string, params?: Record<string, unknown>) => {
+      rpcCalls.push(fn);
       if (fn === 'check_and_increment_rate_limit') return { data: { allowed: true }, error: null };
-      if (fn === 'issue_booking_pass_for_reservation') {
-        passRpcCalls++;
+      if (fn === 'get_legacy_booking_pass_for_reservation') {
+        if (failRpc) return { data: null, error: { message: 'db timeout' } };
+        if (params?.p_reservation_id === RES_XFER) {
+          return {
+            data: {
+              success: false,
+              transferred: true,
+              code: 'transferred',
+              status: 'transferred',
+              pass_token: null,
+            },
+            error: null,
+          };
+        }
         return { data: { success: true, pass_token: ROTATED_QR, status: 'active' }, error: null };
       }
-      return { data: { success: false }, error: null };
+      throw new Error(`Unexpected RPC call: ${fn}`);
     },
   };
 
@@ -369,25 +399,64 @@ let passed = 0;
   assert.equal(xfer.verified, true);
   assert.equal(xfer.qr_pass_token, null);
   assert.equal(xfer.pass_status, 'transferred');
-  assert.equal(passRpcCalls, 0);
+  assert.equal(rpcCalls.includes('get_legacy_booking_pass_for_reservation'), true);
+  assert.equal(rpcCalls.includes('issue_booking_pass_for_reservation'), false);
+  assert.equal(tableReads.includes('rebook_audit_events'), false);
   passed++;
-  console.log(`  PASS ${passed}: recover-bookings suppresses rotated QR pass for transferred booking`);
+  console.log(`  PASS ${passed}: recover-bookings calls atomic RPC and never leaks rotated QR`);
+
+  failRpc = true;
+  capturedOtp = '';
+  await handleRecoverBookingsRequest(
+    new Request('https://lockacourt.com/functions/v1/recover-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'request_otp', email: 'seller@example.com' }),
+    }),
+    { ...deps, nowMs: () => Date.parse('2026-12-04T12:05:00Z') }
+  );
+  const errRes = await handleRecoverBookingsRequest(
+    new Request('https://lockacourt.com/functions/v1/recover-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'verify_otp', email: 'seller@example.com', otp: capturedOtp }),
+    }),
+    { ...deps, nowMs: () => Date.parse('2026-12-04T12:05:00Z') }
+  );
+  assert.equal(errRes.status, 200);
+  const errBody = await errRes.json();
+  assert.equal(errBody.bookings.every((b: any) => b.qr_pass_token === null), true);
+  passed++;
+  console.log(`  PASS ${passed}: recover-bookings fails closed when atomic RPC errors`);
 }
 
-// 3. verify-checkin blocks manual_ref on transferred booking but allows current holder's rotated QR
+// 3. verify-checkin uses atomic check_booking_manual_ref_eligibility for manual_ref
 {
   const tables = baseTables();
+  const tableReads: string[] = [];
+  let failEligRpc = false;
   const mockAdmin: any = {
     auth: {
       getUser: async () => ({ data: { user: { id: STAFF, email: 'staff@example.com' } }, error: null }),
     },
     from: (t: string) => {
+      tableReads.push(t);
       if (t === 'booking_checkin_audit_events') {
         return { insert: async () => ({ error: null }) };
       }
       return makeQueryChain((tables as Record<string, any[]>)[t] || []);
     },
-    rpc: async () => ({ data: { allowed: true }, error: null }),
+    rpc: async (fn: string, params?: Record<string, unknown>) => {
+      if (fn === 'check_and_increment_rate_limit') return { data: { allowed: true }, error: null };
+      if (fn === 'check_booking_manual_ref_eligibility') {
+        if (failEligRpc) return { data: null, error: { message: 'db error' } };
+        if (params?.p_reference_code === 'CB-XFER019') {
+          return { data: { exists: true, requires_qr: true, code: 'rebook_qr_required' }, error: null };
+        }
+        return { data: { exists: true, requires_qr: false, code: 'ok' }, error: null };
+      }
+      throw new Error(`Unexpected RPC call: ${fn}`);
+    },
   };
 
   const manualRes = await handleVerifyCheckinRequest(
@@ -406,9 +475,51 @@ let passed = 0;
   const manualBody = await manualRes.json();
   assert.equal(manualBody.valid_for_checkin, false);
   assert.equal(manualBody.code, 'rebook_qr_required');
+  assert.equal(tableReads.includes('rebook_audit_events'), false);
   passed++;
-  console.log(`  PASS ${passed}: verify-checkin blocks manual reference code on transferred booking`);
+  console.log(`  PASS ${passed}: verify-checkin blocks manual_ref atomically on transferred booking`);
 
+  failEligRpc = true;
+  tables.provider_webhook_events = [
+    {
+      id: WH_UUID,
+      provider_name: 'hitpay',
+      provider_event_id: 'evt_ok',
+      event_type: 'payment_request.completed',
+      signature_verification_status: 'verified',
+      processing_state: 'processed',
+    },
+  ];
+  const failRes = await handleVerifyCheckinRequest(
+    new Request('https://lockacourt.com/functions/v1/verify-checkin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer staff-jwt' },
+      body: JSON.stringify({
+        action: 'verify',
+        facility_id: FAC_A,
+        reference_code: 'CB-OK00019',
+      }),
+    }),
+    { supabaseAdmin: mockAdmin, env: {} }
+  );
+  assert.equal(failRes.status, 200);
+  const failBody = await failRes.json();
+  assert.equal(failBody.valid_for_checkin, false);
+  assert.equal(failBody.code, 'rebook_qr_required');
+  passed++;
+  console.log(`  PASS ${passed}: verify-checkin fails closed when eligibility RPC errors`);
+
+  failEligRpc = false;
+  tables.provider_webhook_events = [
+    {
+      id: WH_UUID,
+      provider_name: 'hitpay',
+      provider_event_id: 'evt_xfer',
+      event_type: 'payment_request.completed',
+      signature_verification_status: 'verified',
+      processing_state: 'processed',
+    },
+  ];
   const qrRes = await handleVerifyCheckinRequest(
     new Request('https://lockacourt.com/functions/v1/verify-checkin', {
       method: 'POST',

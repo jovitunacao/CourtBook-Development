@@ -129,11 +129,30 @@ CREATE TABLE IF NOT EXISTS public.facility_rebook_policies (
     max_resale_markup_percent NUMERIC(5, 2) NOT NULL DEFAULT 0.00
         CHECK (max_resale_markup_percent BETWEEN 0.00 AND 100.00),
     allow_retransfer BOOLEAN NOT NULL DEFAULT FALSE,
-    require_verified_payment BOOLEAN NOT NULL DEFAULT TRUE,
+    require_verified_payment BOOLEAN NOT NULL DEFAULT TRUE
+        CHECK (require_verified_payment = TRUE),
     updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Ensure pre-existing installations also enforce verified captured payment unconditionally.
+UPDATE public.facility_rebook_policies
+SET require_verified_payment = TRUE, updated_at = now()
+WHERE require_verified_payment IS DISTINCT FROM TRUE;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.facility_rebook_policies'::regclass
+          AND conname = 'chk_facility_rebook_policies_require_verified_payment'
+    ) THEN
+        ALTER TABLE public.facility_rebook_policies
+            ADD CONSTRAINT chk_facility_rebook_policies_require_verified_payment
+            CHECK (require_verified_payment = TRUE);
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_facility_rebook_policies_org
     ON public.facility_rebook_policies (organization_id);
@@ -396,7 +415,7 @@ BEGIN
         COALESCE(p.cutoff_minutes_before_start, 120) AS cutoff_minutes_before_start,
         COALESCE(p.max_resale_markup_percent, 0.00)::NUMERIC(5, 2) AS max_resale_markup_percent,
         COALESCE(p.allow_retransfer, FALSE) AS allow_retransfer,
-        COALESCE(p.require_verified_payment, TRUE) AS require_verified_payment
+        TRUE AS require_verified_payment
     FROM public.facilities f
     LEFT JOIN public.facility_rebook_policies p ON p.facility_id = f.id
     WHERE f.id = p_facility_id;
@@ -407,7 +426,7 @@ REVOKE ALL ON FUNCTION public._rebook_get_effective_policy(UUID) FROM PUBLIC, an
 
 CREATE OR REPLACE FUNCTION public._rebook_assert_payment_eligible(
     p_reservation_id UUID,
-    p_require_verified BOOLEAN
+    p_require_verified BOOLEAN DEFAULT TRUE
 )
 RETURNS VOID
 LANGUAGE plpgsql
@@ -428,8 +447,8 @@ BEGIN
         RAISE EXCEPTION 'Payment status (%) is not eligible for booking transfer.', v_pay_status;
     END IF;
 
-    IF p_require_verified IS TRUE
-       AND NOT public._is_reservation_authoritatively_confirmed(p_reservation_id) THEN
+    -- Verified captured payment is mandatory for Rebook regardless of venue policy or caller flag.
+    IF NOT public._is_reservation_authoritatively_confirmed(p_reservation_id) THEN
         RAISE EXCEPTION 'Only bookings with verified captured payment are eligible for Rebook.';
     END IF;
 END;
@@ -587,7 +606,7 @@ BEGIN
             v_policy.cutoff_minutes_before_start;
     END IF;
 
-    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, TRUE);
 
     SELECT id, status INTO v_pass
     FROM public.booking_passes
@@ -739,8 +758,8 @@ BEGIN
             v_policy.max_resale_markup_percent || '% markup', v_max_price;
     END IF;
 
-    -- Revalidate payment eligibility at completion time (even if require_verified_payment is toggled off).
-    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
+    -- Revalidate payment eligibility at completion time (verified captured payment is always mandatory).
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, TRUE);
 
     -- Move entitlement ONLY; original payer (user_id), price, payments, and ledger remain untouched.
     UPDATE public.reservations
@@ -1617,6 +1636,10 @@ BEGIN
         RAISE EXCEPTION 'Maximum resale markup must be between 0%% and 100%%.';
     END IF;
 
+    IF p_require_verified_payment IS FALSE THEN
+        RAISE EXCEPTION 'Verified captured payment is mandatory for LockACourt Rebook and cannot be disabled.';
+    END IF;
+
     INSERT INTO public.facility_rebook_policies (
         facility_id,
         organization_id,
@@ -1638,7 +1661,7 @@ BEGIN
         p_cutoff_minutes_before_start,
         round(p_max_resale_markup_percent, 2),
         COALESCE(p_allow_retransfer, FALSE),
-        COALESCE(p_require_verified_payment, TRUE),
+        TRUE,
         v_uid,
         now()
     )
@@ -1649,7 +1672,7 @@ BEGIN
         cutoff_minutes_before_start = EXCLUDED.cutoff_minutes_before_start,
         max_resale_markup_percent = EXCLUDED.max_resale_markup_percent,
         allow_retransfer = EXCLUDED.allow_retransfer,
-        require_verified_payment = EXCLUDED.require_verified_payment,
+        require_verified_payment = TRUE,
         updated_by = v_uid,
         updated_at = now()
     RETURNING * INTO v_row;
@@ -1876,10 +1899,7 @@ BEGIN
       AND f.is_demo = FALSE
       AND COALESCE(p.rebook_enabled, FALSE) = TRUE
       AND COALESCE(p.resale_enabled, FALSE) = TRUE
-      AND (
-          COALESCE(p.require_verified_payment, TRUE) = FALSE
-          OR public._is_reservation_authoritatively_confirmed(r.id)
-      )
+      AND public._is_reservation_authoritatively_confirmed(r.id)
       AND (v_uid IS NULL OR NOT public.are_players_blocked(v_uid, l.seller_user_id))
       AND (p_facility_id IS NULL OR l.facility_id = p_facility_id)
       AND (p_sport_type IS NULL OR trim(p_sport_type) = '' OR lower(c.sport_type) = lower(trim(p_sport_type)))
@@ -1976,7 +1996,7 @@ BEGIN
         RAISE EXCEPTION 'The underlying reservation is no longer eligible.';
     END IF;
 
-    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, TRUE);
 
     UPDATE public.rebook_listings
     SET buyer_user_id = v_uid,
@@ -2691,7 +2711,7 @@ BEGIN
         RAISE EXCEPTION 'This transfer invite has passed the venue''s Rebook cutoff window.';
     END IF;
 
-    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, TRUE);
 
     IF v_transfer.asking_price = 0 THEN
         v_xfer := public._rebook_execute_entitlement_transfer(
@@ -3393,5 +3413,145 @@ CREATE TRIGGER trg_cancel_rebook_on_payment_status
     AFTER UPDATE OF status ON public.payments
     FOR EACH ROW
     EXECUTE FUNCTION public.fn_cancel_rebook_on_payment_status();
+
+-- ==============================================================================
+-- 13. Atomic Legacy QR Retrieval & Manual-Ref Check-In Eligibility RPCs
+--     Both acquire FOR UPDATE on public.reservations (matching transfer and
+--     confirm_booking_checkin lock order) so concurrent transfers cannot leak
+--     rotated QR passes or allow manual reference-code bypass.
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.get_legacy_booking_pass_for_reservation(
+    p_reservation_id UUID
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions, pg_temp
+AS $$
+DECLARE
+    v_res RECORD;
+    v_is_transferred BOOLEAN := FALSE;
+BEGIN
+    IF p_reservation_id IS NULL THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'issued', false,
+            'transferred', false,
+            'code', 'invalid_reservation_id',
+            'pass_token', NULL,
+            'error', 'Reservation ID is required.'
+        );
+    END IF;
+
+    -- Lock reservation row before checking transfer state and reading/issuing pass.
+    SELECT id, user_id, entitlement_user_id
+    INTO v_res
+    FROM public.reservations
+    WHERE id = p_reservation_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'issued', false,
+            'transferred', false,
+            'code', 'not_found',
+            'pass_token', NULL,
+            'error', 'Reservation not found.'
+        );
+    END IF;
+
+    v_is_transferred := (
+        (v_res.entitlement_user_id IS NOT NULL AND v_res.entitlement_user_id IS DISTINCT FROM v_res.user_id)
+        OR EXISTS (
+            SELECT 1
+            FROM public.rebook_audit_events e
+            WHERE e.reservation_id = v_res.id
+              AND e.event_type = 'entitlement_transferred'
+        )
+    );
+
+    IF v_is_transferred THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'issued', false,
+            'transferred', true,
+            'code', 'transferred',
+            'status', 'transferred',
+            'pass_token', NULL,
+            'error', 'This booking was transferred via Rebook. The current holder must use their account QR pass.'
+        );
+    END IF;
+
+    RETURN public.issue_booking_pass_for_reservation(v_res.id);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_legacy_booking_pass_for_reservation(UUID)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_legacy_booking_pass_for_reservation(UUID)
+    TO service_role;
+
+CREATE OR REPLACE FUNCTION public.check_booking_manual_ref_eligibility(
+    p_facility_id UUID,
+    p_reference_code TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_clean_ref TEXT := NULLIF(upper(trim(COALESCE(p_reference_code, ''))), '');
+    v_res RECORD;
+    v_requires_qr BOOLEAN := FALSE;
+BEGIN
+    IF p_facility_id IS NULL OR v_clean_ref IS NULL THEN
+        RETURN jsonb_build_object(
+            'exists', false,
+            'requires_qr', false,
+            'code', 'not_found'
+        );
+    END IF;
+
+    -- Lock matching reservation row strictly within the caller's facility boundary.
+    SELECT id, user_id, entitlement_user_id
+    INTO v_res
+    FROM public.reservations
+    WHERE facility_id = p_facility_id
+      AND reference_code = v_clean_ref
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'exists', false,
+            'requires_qr', false,
+            'code', 'not_found'
+        );
+    END IF;
+
+    v_requires_qr := (
+        (v_res.entitlement_user_id IS NOT NULL AND v_res.entitlement_user_id IS DISTINCT FROM v_res.user_id)
+        OR EXISTS (
+            SELECT 1
+            FROM public.rebook_audit_events e
+            WHERE e.reservation_id = v_res.id
+              AND e.event_type = 'entitlement_transferred'
+        )
+    );
+
+    RETURN jsonb_build_object(
+        'exists', true,
+        'requires_qr', v_requires_qr,
+        'code', CASE WHEN v_requires_qr THEN 'rebook_qr_required' ELSE 'ok' END
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.check_booking_manual_ref_eligibility(UUID, TEXT)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_booking_manual_ref_eligibility(UUID, TEXT)
+    TO service_role;
 
 COMMIT;
