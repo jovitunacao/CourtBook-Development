@@ -434,7 +434,7 @@ export async function handleVerifyCheckinRequest(
     const { data: foundRes } = await deps.supabaseAdmin
       .from('reservations')
       .select(
-        'id, facility_id, court_id, reference_code, customer_name, booking_date, time_slot_label, duration_minutes, price, currency, status, hold_expires_at, checked_in_at, checked_in_by'
+        'id, facility_id, court_id, user_id, entitlement_user_id, reference_code, customer_name, booking_date, time_slot_label, duration_minutes, price, currency, status, hold_expires_at, checked_in_at, checked_in_by'
       )
       .eq('id', foundPass.reservation_id)
       .maybeSingle();
@@ -443,7 +443,7 @@ export async function handleVerifyCheckinRequest(
     const { data: foundRes, error: resErr } = await deps.supabaseAdmin
       .from('reservations')
       .select(
-        'id, facility_id, court_id, reference_code, customer_name, booking_date, time_slot_label, duration_minutes, price, currency, status, hold_expires_at, checked_in_at, checked_in_by'
+        'id, facility_id, court_id, user_id, entitlement_user_id, reference_code, customer_name, booking_date, time_slot_label, duration_minutes, price, currency, status, hold_expires_at, checked_in_at, checked_in_by'
       )
       .eq('reference_code', referenceCode)
       .maybeSingle();
@@ -615,11 +615,42 @@ export async function handleVerifyCheckinRequest(
   const checkedInAt = reservation.checked_in_at || passRow?.checked_in_at || null;
   const isAlreadyCheckedIn = Boolean(checkedInAt) || passRow?.status === 'checked_in';
 
+  let requiresRotatedQr = false;
+  if (lookupMethod === 'manual_ref') {
+    requiresRotatedQr = Boolean(
+      reservation.entitlement_user_id && reservation.entitlement_user_id !== reservation.user_id
+    );
+    if (!requiresRotatedQr) {
+      try {
+        const { data: transferEvt, error: transferErr } = await deps.supabaseAdmin
+          .from('rebook_audit_events')
+          .select('id')
+          .eq('reservation_id', reservation.id)
+          .eq('event_type', 'entitlement_transferred')
+          .limit(1)
+          .maybeSingle();
+        if (transferErr) {
+          const errCode = String((transferErr as { code?: string }).code || '');
+          if (errCode !== '42P01' && errCode !== 'PGRST205') {
+            requiresRotatedQr = true;
+          }
+        } else if (transferEvt) {
+          requiresRotatedQr = true;
+        }
+      } catch {
+        requiresRotatedQr = true;
+      }
+    }
+  }
+
   let code = 'ready_for_checkin';
   let validForCheckin = false;
   let message = 'Payment verified. Ready for staff check-in confirmation.';
 
-  if (rawResStatus === 'cancelled' || rawResStatus === 'declined') {
+  if (requiresRotatedQr) {
+    code = 'rebook_qr_required';
+    message = 'This booking was transferred via Rebook. Scan the current holder’s rotated QR pass to check in.';
+  } else if (rawResStatus === 'cancelled' || rawResStatus === 'declined') {
     code = 'reservation_cancelled';
     message = 'This reservation was cancelled and cannot be checked in.';
   } else if (rawResStatus === 'expired') {

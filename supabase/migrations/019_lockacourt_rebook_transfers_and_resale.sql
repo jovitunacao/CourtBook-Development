@@ -1,27 +1,37 @@
 -- ==============================================================================
 -- LockaCourt — Database Schema Migration
--- Migration: 017_lockacourt_rebook_transfers_and_resale.sql
+-- Migration: 019_lockacourt_rebook_transfers_and_resale.sql
 -- Module: LockACourt Rebook (Direct Booking Transfers & P2P Resale Listings)
+--
+-- MIGRATION NUMBERING:
+--   - 017 is reserved for booking discount settlement.
+--   - 018 is reserved for the pending audit fix.
+--   - 019 introduces LockACourt Rebook (strictly additive & disabled by default).
 --
 -- DESIGN & SECURITY INVARIANTS:
 --   - Strictly forward-only, additive, and idempotent.
 --   - Does NOT touch HitPay, payment capture/settlement RPCs, webhook events,
---     commission logic, or historical migrations 001..016.
+--     commission logic, or historical migrations 001..018.
+--   - Server-side DEFAULT DISABLED: `facility_rebook_policies` defaults
+--     `rebook_enabled`, `transfers_enabled`, and `resale_enabled` to FALSE.
+--     No venue allows transfers or resales until an owner/admin opts in.
 --   - External player-to-player payment model ONLY: LockACourt never holds,
 --     escrows, or processes resale funds.
 --   - Original payment records (`payments`, `financial_transactions`,
 --     `reservations.user_id`, `reservations.price`) are NEVER mutated.
 --   - Only `reservations.entitlement_user_id` moves to the verified buyer/recipient.
---   - QR Security: On atomic transfer completion, the old `booking_passes` token
---     is invalidated and rotated in-place (preserving UNIQUE(reservation_id)) to
---     a fresh CSPRNG `LCQ1_` opaque token + SHA-256 hash. Both revocation and
---     re-issuance are logged in `booking_checkin_audit_events` (hash prefixes
---     only, never raw tokens). Former holders no longer receive `qr_pass_token`
---     from `get_my_player_bookings()`.
---   - Tenant Isolation: Facility Rebook policies and audit logs are strictly
---     scoped via `public.is_facility_staff()`. Public resale browsing exposes
---     zero PII, zero reference codes, zero reservation IDs, and zero private
---     external payment instructions.
+--   - Completion-time revalidation: venue active/non-demo status, policy flags
+--     (`rebook_enabled`, `resale_enabled`/`transfers_enabled`, `allow_retransfer`),
+--     cutoff window, resale price cap, and payment eligibility are ALL rechecked
+--     under `FOR UPDATE` locks immediately before entitlement moves.
+--   - QR Security & Legacy Lookup Defense: On atomic transfer completion, the old
+--     `booking_passes` token is invalidated and rotated in-place (preserving
+--     UNIQUE(reservation_id)) to a fresh CSPRNG `LCQ1_` opaque token + SHA-256 hash.
+--     Former holders no longer receive `qr_pass_token` from
+--     `get_my_player_bookings()`, legacy guest lookup/recovery endpoints mask
+--     transferred bookings, and `confirm_booking_checkin()` rejects manual
+--     reference check-in for transferred bookings so old credentials cannot be
+--     reused.
 -- ==============================================================================
 
 BEGIN;
@@ -36,34 +46,34 @@ SET LOCAL statement_timeout = '60s';
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'reservations') THEN
-        RAISE EXCEPTION 'Migration 017 aborted: public.reservations is missing.';
+        RAISE EXCEPTION 'Migration 019 aborted: public.reservations is missing.';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'booking_passes') THEN
-        RAISE EXCEPTION 'Migration 017 aborted: public.booking_passes is missing.';
+        RAISE EXCEPTION 'Migration 019 aborted: public.booking_passes is missing.';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'notifications') THEN
-        RAISE EXCEPTION 'Migration 017 aborted: public.notifications is missing.';
+        RAISE EXCEPTION 'Migration 019 aborted: public.notifications is missing.';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_proc
         WHERE pronamespace = 'public'::regnamespace
           AND proname = '_is_reservation_authoritatively_confirmed'
     ) THEN
-        RAISE EXCEPTION 'Migration 017 aborted: public._is_reservation_authoritatively_confirmed is missing.';
+        RAISE EXCEPTION 'Migration 019 aborted: public._is_reservation_authoritatively_confirmed is missing.';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_proc
         WHERE pronamespace = 'public'::regnamespace
           AND proname = 'are_players_blocked'
     ) THEN
-        RAISE EXCEPTION 'Migration 017 aborted: public.are_players_blocked is missing.';
+        RAISE EXCEPTION 'Migration 019 aborted: public.are_players_blocked is missing.';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_proc
         WHERE pronamespace = 'public'::regnamespace
           AND proname = 'is_facility_staff'
     ) THEN
-        RAISE EXCEPTION 'Migration 017 aborted: public.is_facility_staff is missing.';
+        RAISE EXCEPTION 'Migration 019 aborted: public.is_facility_staff is missing.';
     END IF;
 END $$;
 
@@ -105,15 +115,15 @@ BEGIN
 END $$;
 
 -- ==============================================================================
--- 2. Facility Rebook Policies (Owner/Admin Configurable Controls)
+-- 2. Facility Rebook Policies (Server-Side DISABLED by Default)
 -- ==============================================================================
 
 CREATE TABLE IF NOT EXISTS public.facility_rebook_policies (
     facility_id UUID PRIMARY KEY REFERENCES public.facilities(id) ON DELETE CASCADE,
     organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
-    rebook_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    transfers_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    resale_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    rebook_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    transfers_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    resale_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     cutoff_minutes_before_start INT NOT NULL DEFAULT 120
         CHECK (cutoff_minutes_before_start BETWEEN 15 AND 10080),
     max_resale_markup_percent NUMERIC(5, 2) NOT NULL DEFAULT 0.00
@@ -206,8 +216,6 @@ CREATE INDEX IF NOT EXISTS idx_rebook_listings_buyer
 
 ALTER TABLE public.rebook_listings ENABLE ROW LEVEL SECURITY;
 
--- All reads/writes go through SECURITY DEFINER RPCs so private fields
--- (external_payment_note, reservation_id, buyer/seller IDs) never leak.
 REVOKE ALL ON TABLE public.rebook_listings FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.rebook_listings TO service_role;
 
@@ -259,7 +267,6 @@ CREATE TABLE IF NOT EXISTS public.rebook_transfers (
     )
 );
 
--- At most one active/open direct transfer per reservation.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rebook_transfers_open_reservation
     ON public.rebook_transfers (reservation_id)
     WHERE status IN ('pending', 'awaiting_payment', 'payment_marked_sent');
@@ -281,7 +288,7 @@ GRANT ALL ON TABLE public.rebook_transfers TO service_role;
 
 -- ==============================================================================
 -- 5. Append-Only Immutable Audit Ledger (public.rebook_audit_events)
---    Stores hash prefixes/hashes only — NEVER raw QR tokens or transfer tokens.
+--    Stores hash prefixes ONLY — NEVER raw QR tokens or transfer tokens.
 -- ==============================================================================
 
 CREATE TABLE IF NOT EXISTS public.rebook_audit_events (
@@ -357,9 +364,10 @@ CREATE POLICY rebook_audit_events_staff_select
     USING (public.is_facility_staff(facility_id));
 
 -- ==============================================================================
--- 6. Internal Helpers (Revoked from PUBLIC, anon, authenticated)
+-- 6. Internal Helpers (Revoked from PUBLIC, anon, authenticated, service_role)
 -- ==============================================================================
 
+-- Defaults strictly to FALSE when no facility_rebook_policies row exists.
 CREATE OR REPLACE FUNCTION public._rebook_get_effective_policy(p_facility_id UUID)
 RETURNS TABLE (
     facility_id UUID,
@@ -382,9 +390,9 @@ BEGIN
     SELECT
         f.id AS facility_id,
         f.organization_id,
-        COALESCE(p.rebook_enabled, TRUE) AS rebook_enabled,
-        COALESCE(p.transfers_enabled, TRUE) AS transfers_enabled,
-        COALESCE(p.resale_enabled, TRUE) AS resale_enabled,
+        COALESCE(p.rebook_enabled, FALSE) AS rebook_enabled,
+        COALESCE(p.transfers_enabled, FALSE) AS transfers_enabled,
+        COALESCE(p.resale_enabled, FALSE) AS resale_enabled,
         COALESCE(p.cutoff_minutes_before_start, 120) AS cutoff_minutes_before_start,
         COALESCE(p.max_resale_markup_percent, 0.00)::NUMERIC(5, 2) AS max_resale_markup_percent,
         COALESCE(p.allow_retransfer, FALSE) AS allow_retransfer,
@@ -396,6 +404,38 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public._rebook_get_effective_policy(UUID) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public._rebook_assert_payment_eligible(
+    p_reservation_id UUID,
+    p_require_verified BOOLEAN
+)
+RETURNS VOID
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_pay_status TEXT;
+BEGIN
+    SELECT status INTO v_pay_status
+    FROM public.payments
+    WHERE reservation_id = p_reservation_id
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    IF v_pay_status IN ('cancelled', 'refunded', 'partially_refunded', 'disputed', 'failed') THEN
+        RAISE EXCEPTION 'Payment status (%) is not eligible for booking transfer.', v_pay_status;
+    END IF;
+
+    IF p_require_verified IS TRUE
+       AND NOT public._is_reservation_authoritatively_confirmed(p_reservation_id) THEN
+        RAISE EXCEPTION 'Only bookings with verified captured payment are eligible for Rebook.';
+    END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public._rebook_assert_payment_eligible(UUID, BOOLEAN) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public._insert_rebook_notification(
     p_recipient_user_id UUID,
@@ -547,10 +587,7 @@ BEGIN
             v_policy.cutoff_minutes_before_start;
     END IF;
 
-    IF v_policy.require_verified_payment IS TRUE
-       AND NOT public._is_reservation_authoritatively_confirmed(v_res.id) THEN
-        RAISE EXCEPTION 'Only bookings with verified captured payment are eligible for Rebook.';
-    END IF;
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
 
     SELECT id, status INTO v_pass
     FROM public.booking_passes
@@ -594,6 +631,8 @@ $$;
 REVOKE ALL ON FUNCTION public._rebook_validate_reservation_eligible(UUID, UUID, TEXT)
     FROM PUBLIC, anon, authenticated, service_role;
 
+-- Atomically revalidates venue policy, cutoff, price cap, payment eligibility,
+-- and rotates the opaque LCQ1_ QR pass BEFORE committing entitlement transfer.
 CREATE OR REPLACE FUNCTION public._rebook_execute_entitlement_transfer(
     p_reservation_id UUID,
     p_old_holder_user_id UUID,
@@ -601,7 +640,8 @@ CREATE OR REPLACE FUNCTION public._rebook_execute_entitlement_transfer(
     p_source_type TEXT, -- 'listing' or 'transfer'
     p_listing_id UUID,
     p_transfer_id UUID,
-    p_actor_user_id UUID
+    p_actor_user_id UUID,
+    p_asking_price NUMERIC DEFAULT 0
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -614,6 +654,8 @@ DECLARE
     v_policy RECORD;
     v_pass RECORD;
     v_current_holder UUID;
+    v_cutoff_at TIMESTAMPTZ;
+    v_max_price NUMERIC(10, 2);
     v_raw_b64 TEXT;
     v_new_token TEXT;
     v_new_hash TEXT;
@@ -651,8 +693,28 @@ BEGIN
         RAISE EXCEPTION 'Venue is no longer eligible for booking transfers.';
     END IF;
 
+    -- Revalidate live venue policy at completion time!
     SELECT * INTO v_policy
     FROM public._rebook_get_effective_policy(v_fac.id);
+
+    IF v_policy.rebook_enabled IS NOT TRUE THEN
+        RAISE EXCEPTION 'This venue has disabled LockACourt Rebook; transfer cannot be completed.';
+    END IF;
+
+    IF p_source_type = 'listing' AND v_policy.resale_enabled IS NOT TRUE THEN
+        RAISE EXCEPTION 'This venue has disabled booking resale listings; transfer cannot be completed.';
+    END IF;
+
+    IF p_source_type = 'transfer' AND v_policy.transfers_enabled IS NOT TRUE THEN
+        RAISE EXCEPTION 'This venue has disabled direct booking transfers; transfer cannot be completed.';
+    END IF;
+
+    IF v_policy.allow_retransfer IS NOT TRUE
+       AND v_res.entitlement_user_id IS NOT NULL
+       AND v_res.user_id IS NOT NULL
+       AND v_res.entitlement_user_id != v_res.user_id THEN
+        RAISE EXCEPTION 'This venue does not allow re-transferring a booking that was already transferred.';
+    END IF;
 
     v_current_holder := COALESCE(v_res.entitlement_user_id, v_res.user_id);
     IF v_current_holder IS NULL OR v_current_holder != p_old_holder_user_id THEN
@@ -663,14 +725,22 @@ BEGIN
         RAISE EXCEPTION 'Reservation is no longer confirmed and unchecked-in.';
     END IF;
 
-    IF now() >= v_res.start_time THEN
-        RAISE EXCEPTION 'Reservation start time has already passed.';
+    -- Revalidate live venue cutoff window at completion time!
+    v_cutoff_at := v_res.start_time - make_interval(mins => v_policy.cutoff_minutes_before_start);
+    IF now() >= v_cutoff_at THEN
+        RAISE EXCEPTION 'This booking is past the venue''s Rebook cutoff window (% minutes before start).',
+            v_policy.cutoff_minutes_before_start;
     END IF;
 
-    IF v_policy.require_verified_payment IS TRUE
-       AND NOT public._is_reservation_authoritatively_confirmed(v_res.id) THEN
-        RAISE EXCEPTION 'Payment is no longer verified; transfer aborted.';
+    -- Revalidate asking price against current venue markup cap!
+    v_max_price := round(v_res.price * (1 + v_policy.max_resale_markup_percent / 100.0), 2);
+    IF COALESCE(p_asking_price, 0) > v_max_price THEN
+        RAISE EXCEPTION 'Transfer amount exceeds the current venue limit (%). Maximum allowed: %.',
+            v_policy.max_resale_markup_percent || '% markup', v_max_price;
     END IF;
+
+    -- Revalidate payment eligibility at completion time (even if require_verified_payment is toggled off).
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
 
     -- Move entitlement ONLY; original payer (user_id), price, payments, and ledger remain untouched.
     UPDATE public.reservations
@@ -706,7 +776,6 @@ BEGIN
         v_old_hash_prefix := left(v_pass.token_hash, 12);
         v_pass_id := v_pass.id;
 
-        -- Audit revocation of previous token BEFORE replacing it.
         INSERT INTO public.booking_checkin_audit_events (
             organization_id,
             facility_id,
@@ -867,6 +936,7 @@ BEGIN
 
     UPDATE public.rebook_transfers
     SET status = 'cancelled',
+        transfer_token_hash = NULL,
         status_reason = 'superseded_by_completed_transfer',
         cancelled_at = now(),
         updated_at = now()
@@ -878,7 +948,7 @@ BEGIN
         p_old_holder_user_id,
         'rebook_transfer_completed',
         'Booking transfer completed',
-        format('Your booking at %s (%s) has been transferred. Your previous QR pass has been invalidated.', v_fac.name, v_res.booking_date),
+        format('Your booking at %s (%s) has been transferred. Your previous QR pass and reference code can no longer be used for check-in.', v_fac.name, v_res.booking_date),
         'View Bookings',
         '/player/bookings',
         v_fac.organization_id,
@@ -911,11 +981,405 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public._rebook_execute_entitlement_transfer(UUID, UUID, UUID, TEXT, UUID, UUID, UUID)
+REVOKE ALL ON FUNCTION public._rebook_execute_entitlement_transfer(UUID, UUID, UUID, TEXT, UUID, UUID, UUID, NUMERIC)
     FROM PUBLIC, anon, authenticated, service_role;
 
 -- ==============================================================================
--- 7. Update get_my_player_bookings() to Mask QR Pass for Transferred-Out Holders
+-- 7. Harden confirm_booking_checkin() Against Old Reference Code Reuse
+--    Transferred bookings MUST check in with the current holder's rotated QR pass.
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.confirm_booking_checkin(
+    p_facility_id UUID,
+    p_actor_user_id UUID,
+    p_qr_token TEXT DEFAULT NULL,
+    p_reference_code TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions, pg_temp
+AS $$
+DECLARE
+    v_clean_qr TEXT := NULLIF(trim(COALESCE(p_qr_token, '')), '');
+    v_clean_ref TEXT := NULLIF(upper(trim(COALESCE(p_reference_code, ''))), '');
+    v_lookup_method TEXT;
+    v_token_hash TEXT;
+    v_target_fac RECORD;
+    v_is_authorized BOOLEAN := false;
+    v_pass RECORD;
+    v_res RECORD;
+    v_pay RECORD;
+    v_issue_res JSONB;
+    v_now TIMESTAMPTZ := now();
+BEGIN
+    IF p_facility_id IS NULL OR p_actor_user_id IS NULL THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'unauthorized',
+            'error', 'Facility ID and authenticated staff user are required.'
+        );
+    END IF;
+
+    SELECT id, organization_id, name
+    INTO v_target_fac
+    FROM public.facilities
+    WHERE id = p_facility_id;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'facility_not_found',
+            'error', 'Target facility not found.'
+        );
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.organization_members om
+        WHERE om.organization_id = v_target_fac.organization_id
+          AND om.user_id = p_actor_user_id
+          AND om.role = ANY (ARRAY['owner', 'admin', 'staff'])
+    ) INTO v_is_authorized;
+
+    IF NOT v_is_authorized THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, action, lookup_method, outcome_code, actor_user_id, reference_code
+        ) VALUES (
+            v_target_fac.organization_id,
+            v_target_fac.id,
+            'checkin_rejected',
+            CASE WHEN v_clean_qr IS NOT NULL THEN 'qr' ELSE 'manual_ref' END,
+            'unauthorized_staff',
+            p_actor_user_id,
+            v_clean_ref
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'unauthorized',
+            'error', 'You are not authorized to check in guests for this facility.'
+        );
+    END IF;
+
+    IF v_clean_qr IS NULL AND v_clean_ref IS NULL THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'missing_credential',
+            'error', 'A QR pass credential or booking reference code is required.'
+        );
+    END IF;
+
+    IF v_clean_qr IS NOT NULL THEN
+        v_lookup_method := 'qr';
+        v_token_hash := encode(digest(convert_to(v_clean_qr, 'UTF8'), 'sha256'), 'hex');
+
+        SELECT *
+        INTO v_pass
+        FROM public.booking_passes
+        WHERE token_hash = v_token_hash
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            INSERT INTO public.booking_checkin_audit_events (
+                organization_id, facility_id, action, lookup_method, outcome_code, actor_user_id
+            ) VALUES (
+                v_target_fac.organization_id,
+                v_target_fac.id,
+                'checkin_rejected',
+                'qr',
+                'invalid_qr_credential',
+                p_actor_user_id
+            );
+            RETURN jsonb_build_object(
+                'success', false,
+                'code', 'invalid_qr_credential',
+                'error', 'Invalid or unrecognized booking QR pass.'
+            );
+        END IF;
+
+        SELECT *
+        INTO v_res
+        FROM public.reservations
+        WHERE id = v_pass.reservation_id
+        FOR UPDATE;
+    ELSE
+        v_lookup_method := 'manual_ref';
+        SELECT *
+        INTO v_res
+        FROM public.reservations
+        WHERE reference_code = v_clean_ref
+        FOR UPDATE;
+
+        IF FOUND THEN
+            SELECT *
+            INTO v_pass
+            FROM public.booking_passes
+            WHERE reservation_id = v_res.id
+            FOR UPDATE;
+        END IF;
+    END IF;
+
+    IF v_res.id IS NULL THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reference_code, action, lookup_method, outcome_code, actor_user_id
+        ) VALUES (
+            v_target_fac.organization_id,
+            v_target_fac.id,
+            v_clean_ref,
+            'checkin_rejected',
+            v_lookup_method,
+            'not_found',
+            p_actor_user_id
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'not_found',
+            'error', 'Booking not found.'
+        );
+    END IF;
+
+    IF v_res.facility_id != v_target_fac.id THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, action, lookup_method, outcome_code, actor_user_id, metadata
+        ) VALUES (
+            v_target_fac.organization_id,
+            v_target_fac.id,
+            'checkin_rejected',
+            v_lookup_method,
+            'wrong_facility',
+            p_actor_user_id,
+            jsonb_build_object('note', 'Cross-facility booking rejected')
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'wrong_facility',
+            'error', 'This booking belongs to a different facility and cannot be checked in here.'
+        );
+    END IF;
+
+    -- Block manual reference-code check-in on transferred bookings so former holders
+    -- cannot check in using the old reference code.
+    IF v_lookup_method = 'manual_ref' AND (
+        (v_res.entitlement_user_id IS NOT NULL AND v_res.entitlement_user_id IS DISTINCT FROM v_res.user_id)
+        OR EXISTS (
+            SELECT 1 FROM public.rebook_audit_events e
+            WHERE e.reservation_id = v_res.id
+              AND e.event_type = 'entitlement_transferred'
+        )
+    ) THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id, metadata
+        ) VALUES (
+            v_target_fac.organization_id, v_target_fac.id, v_res.id, v_pass.id, v_res.reference_code,
+            'checkin_rejected', v_lookup_method, 'rebook_qr_required', p_actor_user_id,
+            jsonb_build_object('note', 'Transferred booking requires rotated QR credential')
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'rebook_qr_required',
+            'reference_code', v_res.reference_code,
+            'error', 'This booking was transferred via Rebook. Scan the current holder''s rotated QR pass to check in.'
+        );
+    END IF;
+
+    SELECT *
+    INTO v_pay
+    FROM public.payments
+    WHERE reservation_id = v_res.id
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    IF v_res.status IN ('cancelled', 'declined') THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id
+        ) VALUES (
+            v_target_fac.organization_id, v_target_fac.id, v_res.id, v_pass.id, v_res.reference_code,
+            'checkin_rejected', v_lookup_method, 'reservation_cancelled', p_actor_user_id
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'reservation_cancelled',
+            'reference_code', v_res.reference_code,
+            'reservation_status', v_res.status,
+            'error', 'This reservation has been cancelled and cannot be checked in.'
+        );
+    END IF;
+
+    IF v_res.status = 'expired' THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id
+        ) VALUES (
+            v_target_fac.organization_id, v_target_fac.id, v_res.id, v_pass.id, v_res.reference_code,
+            'checkin_rejected', v_lookup_method, 'reservation_expired', p_actor_user_id
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'reservation_expired',
+            'reference_code', v_res.reference_code,
+            'reservation_status', v_res.status,
+            'error', 'This reservation has expired and cannot be checked in.'
+        );
+    END IF;
+
+    IF v_pay.id IS NOT NULL AND v_pay.status IN ('refunded', 'partially_refunded', 'disputed', 'cancelled') THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id
+        ) VALUES (
+            v_target_fac.organization_id, v_target_fac.id, v_res.id, v_pass.id, v_res.reference_code,
+            'checkin_rejected', v_lookup_method, 'payment_' || v_pay.status, p_actor_user_id
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'payment_refunded_or_cancelled',
+            'reference_code', v_res.reference_code,
+            'payment_status', v_pay.status,
+            'error', 'Payment for this booking was refunded or cancelled. Check-in is not allowed.'
+        );
+    END IF;
+
+    IF v_pass.id IS NOT NULL AND v_pass.status = 'revoked' THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id
+        ) VALUES (
+            v_target_fac.organization_id, v_target_fac.id, v_res.id, v_pass.id, v_res.reference_code,
+            'checkin_rejected', v_lookup_method, 'pass_revoked', p_actor_user_id
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'pass_revoked',
+            'reference_code', v_res.reference_code,
+            'error', 'This digital booking pass has been revoked.'
+        );
+    END IF;
+
+    IF NOT public._is_reservation_authoritatively_confirmed(v_res.id) THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id
+        ) VALUES (
+            v_target_fac.organization_id, v_target_fac.id, v_res.id, v_pass.id, v_res.reference_code,
+            'checkin_rejected', v_lookup_method, 'payment_not_verified', p_actor_user_id
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'payment_not_verified',
+            'reference_code', v_res.reference_code,
+            'reservation_status', v_res.status,
+            'payment_status', COALESCE(v_pay.status, 'pending'),
+            'error', 'Payment is not authoritatively verified. Only confirmed, paid bookings can be checked in.'
+        );
+    END IF;
+
+    IF v_res.checked_in_at IS NOT NULL OR (v_pass.id IS NOT NULL AND v_pass.status = 'checked_in') THEN
+        INSERT INTO public.booking_checkin_audit_events (
+            organization_id, facility_id, reservation_id, booking_pass_id, reference_code,
+            action, lookup_method, outcome_code, actor_user_id, metadata
+        ) VALUES (
+            v_target_fac.organization_id,
+            v_target_fac.id,
+            v_res.id,
+            v_pass.id,
+            v_res.reference_code,
+            'checkin_rejected',
+            v_lookup_method,
+            'already_checked_in',
+            p_actor_user_id,
+            jsonb_build_object('original_checked_in_at', COALESCE(v_res.checked_in_at, v_pass.checked_in_at))
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'already_checked_in',
+            'reference_code', v_res.reference_code,
+            'reservation_id', v_res.id,
+            'checked_in_at', COALESCE(v_res.checked_in_at, v_pass.checked_in_at),
+            'checked_in_by', COALESCE(v_res.checked_in_by, v_pass.checked_in_by),
+            'error', 'This booking has already been checked in.'
+        );
+    END IF;
+
+    IF v_pass.id IS NULL THEN
+        v_issue_res := public.issue_booking_pass_for_reservation(v_res.id);
+        SELECT *
+        INTO v_pass
+        FROM public.booking_passes
+        WHERE reservation_id = v_res.id
+        FOR UPDATE;
+    END IF;
+
+    UPDATE public.reservations
+    SET checked_in_at = v_now,
+        checked_in_by = p_actor_user_id,
+        updated_at = v_now
+    WHERE id = v_res.id
+      AND checked_in_at IS NULL;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'code', 'already_checked_in',
+            'reference_code', v_res.reference_code,
+            'error', 'This booking was already checked in.'
+        );
+    END IF;
+
+    IF v_pass.id IS NOT NULL THEN
+        UPDATE public.booking_passes
+        SET status = 'checked_in',
+            checked_in_at = v_now,
+            checked_in_by = p_actor_user_id,
+            updated_at = v_now
+        WHERE id = v_pass.id
+          AND status = 'active';
+    END IF;
+
+    INSERT INTO public.booking_checkin_audit_events (
+        organization_id,
+        facility_id,
+        reservation_id,
+        booking_pass_id,
+        reference_code,
+        action,
+        lookup_method,
+        outcome_code,
+        actor_user_id,
+        metadata
+    ) VALUES (
+        v_target_fac.organization_id,
+        v_target_fac.id,
+        v_res.id,
+        v_pass.id,
+        v_res.reference_code,
+        'checkin_confirmed',
+        v_lookup_method,
+        'checked_in',
+        p_actor_user_id,
+        jsonb_build_object('checked_in_at', v_now)
+    );
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'code', 'checked_in',
+        'reservation_id', v_res.id,
+        'reference_code', v_res.reference_code,
+        'pass_id', v_pass.id,
+        'checked_in_at', v_now,
+        'checked_in_by', p_actor_user_id
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.confirm_booking_checkin(UUID, UUID, TEXT, TEXT)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_booking_checkin(UUID, UUID, TEXT, TEXT)
+    TO service_role;
+
+-- ==============================================================================
+-- 8. Update get_my_player_bookings() to Mask QR Pass for Transferred-Out Holders
 --    Exact same RETURNS TABLE signature as migration 011.
 -- ==============================================================================
 
@@ -972,7 +1436,6 @@ BEGIN
         f.currency,
         r.status,
         r.checked_in_at,
-        -- Strictly mask the rotated QR pass from original payers who transferred entitlement away.
         CASE
             WHEN COALESCE(r.entitlement_user_id, r.user_id) = v_uid THEN bp.pass_token
             ELSE NULL
@@ -993,7 +1456,6 @@ $$;
 REVOKE ALL ON FUNCTION public.get_my_player_bookings() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_my_player_bookings() TO authenticated;
 
--- Companion RPC providing holder/transfer status per booking without breaking 011 signature.
 CREATE OR REPLACE FUNCTION public.get_my_rebook_booking_states()
 RETURNS TABLE (
     reservation_id UUID,
@@ -1031,9 +1493,9 @@ BEGIN
         (r.user_id = v_uid) AS is_original_payer,
         (r.user_id = v_uid AND r.entitlement_user_id IS NOT NULL AND r.entitlement_user_id != v_uid) AS is_transferred_out,
         (r.entitlement_user_id = v_uid AND r.user_id IS DISTINCT FROM v_uid) AS is_transferred_in,
-        COALESCE(p.rebook_enabled, TRUE) AS rebook_enabled,
-        COALESCE(p.transfers_enabled, TRUE) AS transfers_enabled,
-        COALESCE(p.resale_enabled, TRUE) AS resale_enabled,
+        COALESCE(p.rebook_enabled, FALSE) AS rebook_enabled,
+        COALESCE(p.transfers_enabled, FALSE) AS transfers_enabled,
+        COALESCE(p.resale_enabled, FALSE) AS resale_enabled,
         COALESCE(p.cutoff_minutes_before_start, 120) AS cutoff_minutes_before_start,
         COALESCE(p.max_resale_markup_percent, 0.00)::NUMERIC AS max_resale_markup_percent,
         COALESCE(p.allow_retransfer, FALSE) AS allow_retransfer,
@@ -1065,7 +1527,7 @@ REVOKE ALL ON FUNCTION public.get_my_rebook_booking_states() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_my_rebook_booking_states() TO authenticated;
 
 -- ==============================================================================
--- 8. Facility Policy RPCs (Owner/Admin Write, Staff Read)
+-- 9. Facility Policy RPCs (Owner/Admin Write, Staff Read)
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.get_facility_rebook_policy(p_facility_id UUID)
@@ -1170,9 +1632,9 @@ BEGIN
     ) VALUES (
         v_fac.id,
         v_fac.organization_id,
-        COALESCE(p_rebook_enabled, TRUE),
-        COALESCE(p_transfers_enabled, TRUE),
-        COALESCE(p_resale_enabled, TRUE),
+        COALESCE(p_rebook_enabled, FALSE),
+        COALESCE(p_transfers_enabled, FALSE),
+        COALESCE(p_resale_enabled, FALSE),
         p_cutoff_minutes_before_start,
         round(p_max_resale_markup_percent, 2),
         COALESCE(p_allow_retransfer, FALSE),
@@ -1234,7 +1696,7 @@ GRANT EXECUTE ON FUNCTION public.upsert_facility_rebook_policy(UUID, BOOLEAN, BO
     TO authenticated;
 
 -- ==============================================================================
--- 9. Public/Player Resale Listing RPCs (External P2P Payments ONLY)
+-- 10. Public/Player Resale Listing RPCs (External P2P Payments ONLY)
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.create_rebook_listing(
@@ -1339,8 +1801,6 @@ $$;
 REVOKE ALL ON FUNCTION public.create_rebook_listing(UUID, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_rebook_listing(UUID, NUMERIC, TEXT, TEXT, TEXT) TO authenticated;
 
--- Public-safe marketplace projection: ZERO PII, ZERO reference_code, ZERO reservation_id,
--- ZERO external_payment_note (revealed only after buyer claims!).
 CREATE OR REPLACE FUNCTION public.browse_rebook_listings(
     p_sport_type TEXT DEFAULT NULL,
     p_search TEXT DEFAULT NULL,
@@ -1411,11 +1871,15 @@ BEGIN
       AND l.expires_at > now()
       AND r.status = 'confirmed'
       AND r.checked_in_at IS NULL
-      AND r.start_time > now()
+      AND r.start_time > now() + make_interval(mins => COALESCE(p.cutoff_minutes_before_start, 120))
       AND f.is_active = TRUE
       AND f.is_demo = FALSE
-      AND COALESCE(p.rebook_enabled, TRUE) = TRUE
-      AND COALESCE(p.resale_enabled, TRUE) = TRUE
+      AND COALESCE(p.rebook_enabled, FALSE) = TRUE
+      AND COALESCE(p.resale_enabled, FALSE) = TRUE
+      AND (
+          COALESCE(p.require_verified_payment, TRUE) = FALSE
+          OR public._is_reservation_authoritatively_confirmed(r.id)
+      )
       AND (v_uid IS NULL OR NOT public.are_players_blocked(v_uid, l.seller_user_id))
       AND (p_facility_id IS NULL OR l.facility_id = p_facility_id)
       AND (p_sport_type IS NULL OR trim(p_sport_type) = '' OR lower(c.sport_type) = lower(trim(p_sport_type)))
@@ -1444,6 +1908,8 @@ DECLARE
     v_listing RECORD;
     v_res RECORD;
     v_fac RECORD;
+    v_policy RECORD;
+    v_cutoff_at TIMESTAMPTZ;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'Please sign in to claim a resale listing.';
@@ -1466,25 +1932,41 @@ BEGIN
         RAISE EXCEPTION 'This listing is no longer available to claim.';
     END IF;
 
-    IF now() >= v_listing.expires_at THEN
+    IF public.are_players_blocked(v_listing.seller_user_id, v_uid) THEN
+        RAISE EXCEPTION 'You cannot interact with this listing.';
+    END IF;
+
+    SELECT * INTO v_res
+    FROM public.reservations
+    WHERE id = v_listing.reservation_id
+    FOR UPDATE;
+
+    SELECT id, name, is_active, is_demo INTO v_fac
+    FROM public.facilities
+    WHERE id = v_listing.facility_id;
+
+    IF NOT FOUND OR v_fac.is_active IS NOT TRUE OR v_fac.is_demo IS TRUE THEN
+        RAISE EXCEPTION 'This venue is no longer eligible for resale listings.';
+    END IF;
+
+    SELECT * INTO v_policy
+    FROM public._rebook_get_effective_policy(v_fac.id);
+
+    IF v_policy.rebook_enabled IS NOT TRUE OR v_policy.resale_enabled IS NOT TRUE THEN
+        RAISE EXCEPTION 'This venue has disabled booking resale listings.';
+    END IF;
+
+    v_cutoff_at := v_res.start_time - make_interval(mins => v_policy.cutoff_minutes_before_start);
+    IF now() >= v_listing.expires_at OR now() >= v_cutoff_at THEN
         UPDATE public.rebook_listings
         SET status = 'expired',
             status_reason = 'past_cutoff_window',
             updated_at = now()
         WHERE id = v_listing.id;
-        RAISE EXCEPTION 'This listing has expired.';
+        RAISE EXCEPTION 'This listing has passed the venue''s Rebook cutoff window.';
     END IF;
 
-    IF public.are_players_blocked(v_listing.seller_user_id, v_uid) THEN
-        RAISE EXCEPTION 'You cannot interact with this listing.';
-    END IF;
-
-    SELECT id, status, checked_in_at, start_time, booking_date INTO v_res
-    FROM public.reservations
-    WHERE id = v_listing.reservation_id
-    FOR UPDATE;
-
-    IF NOT FOUND OR v_res.status != 'confirmed' OR v_res.checked_in_at IS NOT NULL OR now() >= v_res.start_time THEN
+    IF NOT FOUND OR v_res.status != 'confirmed' OR v_res.checked_in_at IS NOT NULL THEN
         UPDATE public.rebook_listings
         SET status = 'cancelled',
             status_reason = 'reservation_no_longer_eligible',
@@ -1494,7 +1976,7 @@ BEGIN
         RAISE EXCEPTION 'The underlying reservation is no longer eligible.';
     END IF;
 
-    SELECT name INTO v_fac FROM public.facilities WHERE id = v_listing.facility_id;
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
 
     UPDATE public.rebook_listings
     SET buyer_user_id = v_uid,
@@ -1682,7 +2164,8 @@ BEGIN
         'listing',
         v_listing.id,
         NULL,
-        v_uid
+        v_uid,
+        v_listing.asking_price
     );
 
     UPDATE public.rebook_listings
@@ -1970,7 +2453,7 @@ REVOKE ALL ON FUNCTION public.cancel_rebook_listing(UUID, TEXT) FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.cancel_rebook_listing(UUID, TEXT) TO authenticated;
 
 -- ==============================================================================
--- 10. Direct Booking Transfer RPCs (Token Link OR Explicit Recipient Account)
+-- 11. Direct Booking Transfer RPCs (Token Link OR Explicit Recipient Account)
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.create_direct_rebook_transfer(
@@ -2022,7 +2505,6 @@ BEGIN
             RAISE EXCEPTION 'Transfer blocked due to player safety restrictions.';
         END IF;
     ELSE
-        -- Generate single-use CSPRNG link token; store SHA-256 hash ONLY.
         v_raw_b64 := replace(
             replace(
                 replace(
@@ -2117,7 +2599,6 @@ BEGIN
         'asking_price', v_transfer.asking_price,
         'currency', v_transfer.currency,
         'expires_at', v_transfer.expires_at,
-        -- Returned ONCE to sender for link-based transfers; only SHA-256 hash is stored in DB.
         'transfer_token', v_plain_token
     );
 END;
@@ -2139,6 +2620,10 @@ DECLARE
     v_uid UUID := auth.uid();
     v_token_hash TEXT;
     v_transfer RECORD;
+    v_res RECORD;
+    v_fac RECORD;
+    v_policy RECORD;
+    v_cutoff_at TIMESTAMPTZ;
     v_xfer JSONB;
 BEGIN
     IF v_uid IS NULL THEN
@@ -2179,20 +2664,35 @@ BEGIN
         RAISE EXCEPTION 'This transfer invite is no longer pending.';
     END IF;
 
-    IF now() >= v_transfer.expires_at THEN
-        UPDATE public.rebook_transfers
-        SET status = 'expired',
-            status_reason = 'past_cutoff_window',
-            updated_at = now()
-        WHERE id = v_transfer.id;
-        RAISE EXCEPTION 'This transfer invite has expired.';
-    END IF;
-
     IF public.are_players_blocked(v_transfer.sender_user_id, v_uid) THEN
         RAISE EXCEPTION 'Transfer blocked due to player safety restrictions.';
     END IF;
 
-    -- Free/gift transfer completes atomically right away (with QR rotation!).
+    -- Revalidate venue policy, cutoff, and payment eligibility on accept.
+    SELECT * INTO v_res FROM public.reservations WHERE id = v_transfer.reservation_id FOR UPDATE;
+    SELECT id, is_active, is_demo INTO v_fac FROM public.facilities WHERE id = v_transfer.facility_id;
+    IF NOT FOUND OR v_fac.is_active IS NOT TRUE OR v_fac.is_demo IS TRUE THEN
+        RAISE EXCEPTION 'This venue is no longer eligible for booking transfers.';
+    END IF;
+
+    SELECT * INTO v_policy FROM public._rebook_get_effective_policy(v_fac.id);
+    IF v_policy.rebook_enabled IS NOT TRUE OR v_policy.transfers_enabled IS NOT TRUE THEN
+        RAISE EXCEPTION 'This venue has disabled direct booking transfers.';
+    END IF;
+
+    v_cutoff_at := v_res.start_time - make_interval(mins => v_policy.cutoff_minutes_before_start);
+    IF now() >= v_transfer.expires_at OR now() >= v_cutoff_at THEN
+        UPDATE public.rebook_transfers
+        SET status = 'expired',
+            transfer_token_hash = NULL,
+            status_reason = 'past_cutoff_window',
+            updated_at = now()
+        WHERE id = v_transfer.id;
+        RAISE EXCEPTION 'This transfer invite has passed the venue''s Rebook cutoff window.';
+    END IF;
+
+    PERFORM public._rebook_assert_payment_eligible(v_res.id, v_policy.require_verified_payment);
+
     IF v_transfer.asking_price = 0 THEN
         v_xfer := public._rebook_execute_entitlement_transfer(
             v_transfer.reservation_id,
@@ -2201,7 +2701,8 @@ BEGIN
             'transfer',
             NULL,
             v_transfer.id,
-            v_uid
+            v_uid,
+            0
         );
 
         UPDATE public.rebook_transfers
@@ -2244,7 +2745,6 @@ BEGIN
         );
     END IF;
 
-    -- Paid P2P transfer moves to awaiting_payment and invalidates the shareable token.
     UPDATE public.rebook_transfers
     SET recipient_user_id = v_uid,
         transfer_token_hash = NULL,
@@ -2408,7 +2908,8 @@ BEGIN
         'transfer',
         NULL,
         v_transfer.id,
-        v_uid
+        v_uid,
+        v_transfer.asking_price
     );
 
     UPDATE public.rebook_transfers
@@ -2542,7 +3043,7 @@ REVOKE ALL ON FUNCTION public.cancel_rebook_transfer(UUID, TEXT) FROM PUBLIC, an
 GRANT EXECUTE ON FUNCTION public.cancel_rebook_transfer(UUID, TEXT) TO authenticated;
 
 -- ==============================================================================
--- 11. Player Activity Snapshot & Facility Admin Audit / Moderation RPCs
+-- 12. Player Activity Snapshot & Facility Admin Audit / Moderation RPCs
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.get_my_rebook_activity()
@@ -2818,7 +3319,7 @@ REVOKE ALL ON FUNCTION public.admin_block_rebook_listing(UUID, TEXT) FROM PUBLIC
 GRANT EXECUTE ON FUNCTION public.admin_block_rebook_listing(UUID, TEXT) TO authenticated;
 
 -- ==============================================================================
--- 12. Automatic Cancel Triggers on Reservation Cancel / Payment Refund
+-- 13. Automatic Cancel Triggers on Reservation Cancel / Payment Refund
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.fn_cancel_rebook_on_reservation_status()

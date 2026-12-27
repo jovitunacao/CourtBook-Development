@@ -28,7 +28,7 @@
     "test:014": "tsx tests/supabase/run-014-validation-gate.ts",
     "test:015": "tsx tests/supabase/run-015-validation-gate.ts",
     "test:016": "tsx tests/supabase/run-016-validation-gate.ts",
-    "test:017": "tsx tests/supabase/run-017-validation-gate.ts",
+    "test:019": "tsx tests/supabase/run-019-validation-gate.ts",
     "test:hitpay": "tsx tests/payments/hitpay-integration.test.ts",
     "test:reliability": "tsx tests/payments/hitpay-reliability.test.ts",
     "test:open-play-paid": "tsx tests/payments/open-play-paid-registration.test.ts",
