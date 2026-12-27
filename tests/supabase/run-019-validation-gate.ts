@@ -1431,6 +1431,157 @@ async function run() {
     assert.equal(rtConfirm.rows[0].res.code, 'rebook_qr_required');
   });
 
+  await check('Reservation-first lock order and post-lock QR hash recheck enforced across check-in and Rebook', async () => {
+    const fnRows = await db.query<{ proname: string; prosrc: string }>(
+      `SELECT proname, prosrc
+       FROM pg_proc
+       WHERE pronamespace = 'public'::regnamespace
+         AND proname IN (
+           'confirm_booking_checkin',
+           '_rebook_execute_entitlement_transfer',
+           '_rebook_validate_reservation_eligible'
+         )`
+    );
+    assert.equal(fnRows.rows.length, 3);
+
+    for (const fn of fnRows.rows) {
+      const resLockIdx = fn.prosrc.search(/FROM\s+public\.reservations\b[^;]*?FOR\s+UPDATE/i);
+      const passLockIdx = fn.prosrc.search(/FROM\s+public\.booking_passes\b[^;]*?FOR\s+UPDATE/i);
+      assert.ok(resLockIdx >= 0, `${fn.proname} must lock public.reservations FOR UPDATE`);
+      assert.ok(passLockIdx >= 0, `${fn.proname} must lock public.booking_passes FOR UPDATE`);
+      assert.ok(
+        resLockIdx < passLockIdx,
+        `${fn.proname} must lock public.reservations BEFORE public.booking_passes`
+      );
+    }
+
+    const checkinSrc = fnRows.rows.find((r) => r.proname === 'confirm_booking_checkin')!.prosrc;
+    const passLockPos = checkinSrc.search(/FROM\s+public\.booking_passes\b[^;]*?FOR\s+UPDATE/i);
+    const recheckPos = checkinSrc.indexOf('v_pass.token_hash IS DISTINCT FROM v_token_hash');
+    assert.ok(
+      recheckPos > passLockPos,
+      'confirm_booking_checkin must recheck v_pass.token_hash immediately after locking booking_passes'
+    );
+    // Ensure QR path does NOT lock booking_passes before reservations.
+    const qrBranch = checkinSrc.slice(
+      checkinSrc.indexOf('IF v_clean_qr IS NOT NULL THEN'),
+      checkinSrc.indexOf('ELSE', checkinSrc.indexOf('IF v_clean_qr IS NOT NULL THEN'))
+    );
+    assert.match(qrBranch, /FROM\s+public\.booking_passes\s+WHERE\s+token_hash\s*=\s*v_token_hash;/i);
+    assert.equal(
+      /WHERE\s+token_hash\s*=\s*v_token_hash\s+FOR\s+UPDATE/i.test(qrBranch),
+      false,
+      'QR branch must NOT lock booking_passes during initial token_hash lookup'
+    );
+  });
+
+  await check('Account-deletion FK anonymization succeeds in rebook_audit_events while preserving immutability', async () => {
+    const deletedUser = crypto.randomUUID();
+    await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, 'deleted@lockacourt.test')`, [
+      deletedUser,
+    ]);
+
+    const auditId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO public.rebook_audit_events (
+           organization_id, facility_id, actor_user_id, event_type,
+           old_holder_user_id, new_holder_user_id,
+           old_token_hash_prefix, new_token_hash_prefix, metadata
+         ) VALUES (
+           $1, $2, $3, 'entitlement_transferred',
+           $3, $3,
+           'abcdef123456', '654321fedcba', '{"source_type":"transfer"}'::jsonb
+         ) RETURNING id`,
+        [orgA, facA, deletedUser]
+      )
+    ).rows[0].id;
+
+    // 1) Direct UPDATE to NULL out user FK is STILL blocked (even as superuser).
+    await expectError(
+      'direct UPDATE cannot anonymize actor_user_id',
+      () =>
+        db.query(`UPDATE public.rebook_audit_events SET actor_user_id = NULL WHERE id = $1`, [
+          auditId,
+        ]),
+      /append-only/i
+    );
+
+    // 2) Direct UPDATE to tamper with metadata is STILL blocked.
+    await expectError(
+      'direct UPDATE cannot modify metadata',
+      () =>
+        db.query(`UPDATE public.rebook_audit_events SET metadata = '{}'::jsonb WHERE id = $1`, [
+          auditId,
+        ]),
+      /append-only/i
+    );
+
+    // 3) Direct DELETE is STILL blocked.
+    await expectError(
+      'direct DELETE cannot remove audit row',
+      () => db.query(`DELETE FROM public.rebook_audit_events WHERE id = $1`, [auditId]),
+      /append-only/i
+    );
+
+    // 4) Nested trigger attempting to anonymize a STILL-EXISTING user MUST be blocked.
+    const activeAuditId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO public.rebook_audit_events (
+           organization_id, facility_id, actor_user_id, event_type, metadata
+         ) VALUES ($1, $2, $3, 'policy_updated', '{"keep":true}'::jsonb)
+         RETURNING id`,
+        [orgA, facA, ownerA]
+      )
+    ).rows[0].id;
+
+    await db.exec(`
+      CREATE TEMP TABLE _tmp_trigger_probe (target_id UUID);
+      CREATE OR REPLACE FUNCTION pg_temp.try_spoof_anonymize() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN
+        UPDATE public.rebook_audit_events SET actor_user_id = NULL WHERE id = NEW.target_id;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER trg_probe AFTER INSERT ON _tmp_trigger_probe
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.try_spoof_anonymize();
+    `);
+    await expectError(
+      'nested trigger cannot anonymize still-existing user',
+      () => db.query(`INSERT INTO _tmp_trigger_probe VALUES ($1)`, [activeAuditId]),
+      /append-only/i
+    );
+    await db.exec(`DROP TABLE _tmp_trigger_probe;`);
+
+    // 5) Genuine account deletion (DELETE FROM auth.users) succeeds via ON DELETE SET NULL!
+    await db.query(`DELETE FROM auth.users WHERE id = $1`, [deletedUser]);
+
+    const after = (
+      await db.query<{
+        actor_user_id: string | null;
+        old_holder_user_id: string | null;
+        new_holder_user_id: string | null;
+        event_type: string;
+        old_token_hash_prefix: string;
+        new_token_hash_prefix: string;
+        metadata: Record<string, unknown>;
+      }>(
+        `SELECT actor_user_id, old_holder_user_id, new_holder_user_id,
+                event_type, old_token_hash_prefix, new_token_hash_prefix, metadata
+         FROM public.rebook_audit_events WHERE id = $1`,
+        [auditId]
+      )
+    ).rows[0];
+
+    assert.ok(after, 'Audit row must remain preserved after account deletion');
+    assert.equal(after.actor_user_id, null);
+    assert.equal(after.old_holder_user_id, null);
+    assert.equal(after.new_holder_user_id, null);
+    assert.equal(after.event_type, 'entitlement_transferred');
+    assert.equal(after.old_token_hash_prefix, 'abcdef123456');
+    assert.equal(after.new_token_hash_prefix, '654321fedcba');
+    assert.deepEqual(after.metadata, { source_type: 'transfer' });
+  });
+
   await db.close();
   console.log(`\nMigration 019 validation gate PASSED (${passed}/${passed} checks).`);
 }

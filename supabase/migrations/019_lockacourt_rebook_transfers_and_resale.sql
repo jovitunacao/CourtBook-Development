@@ -357,9 +357,53 @@ CREATE OR REPLACE FUNCTION public.fn_protect_rebook_audit_immutability()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = public, auth, pg_temp
 AS $$
+DECLARE
+    v_actor_anonymized BOOLEAN := FALSE;
+    v_old_holder_anonymized BOOLEAN := FALSE;
+    v_new_holder_anonymized BOOLEAN := FALSE;
 BEGIN
+    IF TG_OP = 'UPDATE' AND pg_trigger_depth() > 1 THEN
+        -- All non-user audit columns must remain strictly unchanged.
+        IF NEW.id IS NOT DISTINCT FROM OLD.id
+           AND NEW.organization_id IS NOT DISTINCT FROM OLD.organization_id
+           AND NEW.facility_id IS NOT DISTINCT FROM OLD.facility_id
+           AND NEW.reservation_id IS NOT DISTINCT FROM OLD.reservation_id
+           AND NEW.listing_id IS NOT DISTINCT FROM OLD.listing_id
+           AND NEW.transfer_id IS NOT DISTINCT FROM OLD.transfer_id
+           AND NEW.event_type IS NOT DISTINCT FROM OLD.event_type
+           AND NEW.old_token_hash_prefix IS NOT DISTINCT FROM OLD.old_token_hash_prefix
+           AND NEW.new_token_hash_prefix IS NOT DISTINCT FROM OLD.new_token_hash_prefix
+           AND NEW.metadata IS NOT DISTINCT FROM OLD.metadata
+           AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
+
+            -- Only allow NULLing user FKs whose referenced auth.users row was deleted.
+            v_actor_anonymized := (
+                OLD.actor_user_id IS NOT NULL
+                AND NEW.actor_user_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = OLD.actor_user_id)
+            );
+            v_old_holder_anonymized := (
+                OLD.old_holder_user_id IS NOT NULL
+                AND NEW.old_holder_user_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = OLD.old_holder_user_id)
+            );
+            v_new_holder_anonymized := (
+                OLD.new_holder_user_id IS NOT NULL
+                AND NEW.new_holder_user_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = OLD.new_holder_user_id)
+            );
+
+            IF (v_actor_anonymized OR NEW.actor_user_id IS NOT DISTINCT FROM OLD.actor_user_id)
+               AND (v_old_holder_anonymized OR NEW.old_holder_user_id IS NOT DISTINCT FROM OLD.old_holder_user_id)
+               AND (v_new_holder_anonymized OR NEW.new_holder_user_id IS NOT DISTINCT FROM OLD.new_holder_user_id)
+               AND (v_actor_anonymized OR v_old_holder_anonymized OR v_new_holder_anonymized) THEN
+                RETURN NEW;
+            END IF;
+        END IF;
+    END IF;
+
     RAISE EXCEPTION 'rebook_audit_events is append-only and cannot be modified or deleted.';
 END;
 $$;
@@ -1024,6 +1068,7 @@ DECLARE
     v_clean_ref TEXT := NULLIF(upper(trim(COALESCE(p_reference_code, ''))), '');
     v_lookup_method TEXT;
     v_token_hash TEXT;
+    v_candidate_res_id UUID;
     v_target_fac RECORD;
     v_is_authorized BOOLEAN := false;
     v_pass RECORD;
@@ -1092,10 +1137,36 @@ BEGIN
         v_lookup_method := 'qr';
         v_token_hash := encode(digest(convert_to(v_clean_qr, 'UTF8'), 'sha256'), 'hex');
 
-        SELECT *
-        INTO v_pass
+        -- Step 1: Unlocked lookup to discover reservation_id so we ALWAYS lock
+        -- reservations BEFORE booking_passes (matching Rebook transfer lock order).
+        SELECT reservation_id
+        INTO v_candidate_res_id
         FROM public.booking_passes
-        WHERE token_hash = v_token_hash
+        WHERE token_hash = v_token_hash;
+
+        IF v_candidate_res_id IS NULL THEN
+            INSERT INTO public.booking_checkin_audit_events (
+                organization_id, facility_id, action, lookup_method, outcome_code, actor_user_id
+            ) VALUES (
+                v_target_fac.organization_id,
+                v_target_fac.id,
+                'checkin_rejected',
+                'qr',
+                'invalid_qr_credential',
+                p_actor_user_id
+            );
+            RETURN jsonb_build_object(
+                'success', false,
+                'code', 'invalid_qr_credential',
+                'error', 'Invalid or unrecognized booking QR pass.'
+            );
+        END IF;
+
+        -- Step 2: Lock reservation FIRST.
+        SELECT *
+        INTO v_res
+        FROM public.reservations
+        WHERE id = v_candidate_res_id
         FOR UPDATE;
 
         IF NOT FOUND THEN
@@ -1116,11 +1187,31 @@ BEGIN
             );
         END IF;
 
+        -- Step 3: Lock booking_passes SECOND and RECHECK token_hash under lock
+        -- in case a concurrent Rebook transfer rotated the QR credential.
         SELECT *
-        INTO v_res
-        FROM public.reservations
-        WHERE id = v_pass.reservation_id
+        INTO v_pass
+        FROM public.booking_passes
+        WHERE reservation_id = v_res.id
         FOR UPDATE;
+
+        IF NOT FOUND OR v_pass.token_hash IS DISTINCT FROM v_token_hash THEN
+            INSERT INTO public.booking_checkin_audit_events (
+                organization_id, facility_id, action, lookup_method, outcome_code, actor_user_id
+            ) VALUES (
+                v_target_fac.organization_id,
+                v_target_fac.id,
+                'checkin_rejected',
+                'qr',
+                'invalid_qr_credential',
+                p_actor_user_id
+            );
+            RETURN jsonb_build_object(
+                'success', false,
+                'code', 'invalid_qr_credential',
+                'error', 'Invalid or unrecognized booking QR pass.'
+            );
+        END IF;
     ELSE
         v_lookup_method := 'manual_ref';
         SELECT *
