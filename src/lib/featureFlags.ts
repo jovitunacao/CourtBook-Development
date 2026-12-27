@@ -36,3 +36,7 @@ export function isMembershipBenefitsEnabled(envOverride?: EnvLike): boolean {
 export function isOpenPlayEcosystemEnabled(envOverride?: EnvLike): boolean {
   return readFlag('VITE_OPEN_PLAY_ENABLED', envOverride);
 }
+
+export function isRebookEnabled(envOverride?: EnvLike): boolean {
+  return readFlag('VITE_REBOOK_ENABLED', envOverride);
+}

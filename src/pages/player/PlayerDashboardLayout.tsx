@@ -23,6 +23,7 @@ import {
   QrCode,
   Bell,
   CheckCheck,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
@@ -31,11 +32,13 @@ import {
   isClubsEnabled,
   isCommunityEnabled,
   isOpenPlayEcosystemEnabled,
+  isRebookEnabled,
 } from '../../lib/featureFlags';
 
 export type PlayerSectionId =
   | 'overview'
   | 'bookings'
+  | 'rebook'
   | 'open-play'
   | 'discover-clubs'
   | 'my-clubs'
@@ -47,6 +50,7 @@ export type PlayerSectionId =
 
 export function resolvePlayerSectionFromPath(pathname: string): PlayerSectionId {
   if (pathname.startsWith('/player/bookings')) return 'bookings';
+  if (pathname.startsWith('/player/rebook')) return isRebookEnabled() ? 'rebook' : 'overview';
   if (pathname.startsWith('/player/open-play')) return 'open-play';
   if (pathname.startsWith('/player/discover-clubs')) return 'discover-clubs';
   if (pathname.startsWith('/player/clubs')) return 'my-clubs';
@@ -120,6 +124,7 @@ export const PlayerDashboardLayout: React.FC<PlayerDashboardLayoutProps> = ({
   const showClubs = isClubsEnabled();
   const showOpenPlay = isOpenPlayEcosystemEnabled();
   const showCommunity = isCommunityEnabled();
+  const showRebook = isRebookEnabled();
 
   const navGroups = useMemo(() => {
     const playItems: Array<{
@@ -130,6 +135,9 @@ export const PlayerDashboardLayout: React.FC<PlayerDashboardLayoutProps> = ({
     }> = [
       { id: 'overview', label: 'Overview', path: '/player', icon: LayoutGrid },
       { id: 'bookings', label: 'My Bookings', path: '/player/bookings', icon: CalendarCheck },
+      ...(showRebook
+        ? [{ id: 'rebook' as const, label: 'Rebook & Transfers', path: '/player/rebook', icon: ArrowLeftRight }]
+        : []),
       ...(showOpenPlay
         ? [{ id: 'open-play' as const, label: 'My Open Play', path: '/player/open-play', icon: Trophy }]
         : []),
@@ -169,7 +177,7 @@ export const PlayerDashboardLayout: React.FC<PlayerDashboardLayoutProps> = ({
       ...(clubItems.length > 0 ? [{ title: 'Clubs & Community', items: clubItems }] : []),
       { title: 'Account', items: accountItems },
     ];
-  }, [showClubs, showOpenPlay, showCommunity]);
+  }, [showClubs, showOpenPlay, showCommunity, showRebook]);
 
   const activeTitle = useMemo(() => {
     for (const g of navGroups) {

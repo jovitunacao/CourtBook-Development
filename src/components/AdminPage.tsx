@@ -23,10 +23,13 @@ import { VenueQrScannerPage } from './admin/VenueQrScannerPage';
 import { EquipmentCatalogPage } from './admin/EquipmentCatalogPage';
 import { OpenPlayStaffPage } from './admin/OpenPlayStaffPage';
 import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
-import { isClubsEnabled } from '../lib/featureFlags';
+import { isClubsEnabled, isRebookEnabled } from '../lib/featureFlags';
 
 const ClubsManagementPage = React.lazy(() =>
   import('./admin/ClubsManagementPage').then((m) => ({ default: m.ClubsManagementPage }))
+);
+const RebookManagementPage = React.lazy(() =>
+  import('./admin/RebookManagementPage').then((m) => ({ default: m.RebookManagementPage }))
 );
 const FacilityLandingEditorPage = React.lazy(() =>
   import('./admin/FacilityLandingEditorPage').then((m) => ({
@@ -516,6 +519,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
       {section === 'open-play' && isOpenPlayBuildFlagEnabled() && (
         <OpenPlayStaffPage settings={settings} />
+      )}
+
+      {section === 'rebook' && isRebookEnabled() && (
+        <React.Suspense
+          fallback={
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-xs text-slate-500">
+              Loading Rebook transfers...
+            </div>
+          }
+        >
+          <RebookManagementPage />
+        </React.Suspense>
       )}
 
       {section === 'clubs' && isClubsEnabled() && (

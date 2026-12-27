@@ -42,6 +42,7 @@ import { isOpenPlayBuildFlagEnabled } from './types/openPlay';
 import {
   isClubsEnabled,
   isPlayerAccountsEnabled,
+  isRebookEnabled,
 } from './lib/featureFlags';
 import { fetchPublishedLandingIds } from './lib/courtLandingService';
 import { parseVenueSlugFromHostname } from './lib/venueSubdomain';
@@ -115,6 +116,11 @@ const ScopedNotificationsFallback = React.lazy(() =>
 const PublicCourtLandingPage = React.lazy(() =>
   import('./pages/PublicCourtLandingPage').then((m) => ({
     default: m.PublicCourtLandingPage,
+  }))
+);
+const RebookMarketplacePage = React.lazy(() =>
+  import('./pages/RebookMarketplacePage').then((m) => ({
+    default: m.RebookMarketplacePage,
   }))
 );
 
@@ -373,6 +379,7 @@ function LockaCourtMainContent() {
       scan: 'Scan Booking QR',
       schedule: 'Court Schedule',
       'open-play': 'Open Play',
+      rebook: 'Rebook Transfers & Resale',
       clubs: 'Clubs & Memberships',
       notifications: 'Portal Notifications',
       facilities: 'Facilities & Courts',
@@ -828,6 +835,22 @@ function LockaCourtMainContent() {
           {/* Customer Booking Recovery & Digital Pass Lookup */}
           <Route path="/find-booking" element={<FindBookingPage />} />
 
+          {/* LockACourt Rebook Transfers & Resale Marketplace (Feature Flagged) */}
+          <Route
+            path="/rebook"
+            element={
+              isRebookEnabled() ? (
+                <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading Rebook...</div>}>
+                  <RebookMarketplacePage
+                    onOpenAuthModal={(mode = 'signin', type = 'player') => openAuthModal(mode, type)}
+                  />
+                </Suspense>
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+
           {/* Customer Open Play Browsing & Registration (Feature Flagged) */}
           <Route
             path="/open-play"
@@ -926,6 +949,16 @@ function LockaCourtMainContent() {
             element={
               isOpenPlayBuildFlagEnabled() ? (
                 renderProtectedAdministrativeScreen('open-play')
+              ) : (
+                <Navigate to="/admin" replace />
+              )
+            }
+          />
+          <Route
+            path="/admin/rebook"
+            element={
+              isRebookEnabled() ? (
+                renderProtectedAdministrativeScreen('rebook')
               ) : (
                 <Navigate to="/admin" replace />
               )

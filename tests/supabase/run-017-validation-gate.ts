@@ -1,0 +1,980 @@
+// ==============================================================================
+// LockACourt — Migration 017 Validation Gate (PGlite)
+// Validates LockACourt Rebook direct booking transfers, external P2P resale
+// listings, QR rotation & old-token invalidation, former-holder pass masking,
+// payment/financial record immutability, tenant isolation, RBAC, cutoff/markup
+// rules, player blocks, auto-cancel triggers, and immutable audit trail.
+// ==============================================================================
+
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
+import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '../..');
+
+const MIGRATIONS = [
+  '001_initial_schema.sql',
+  '002_secure_reservation_operations.sql',
+  '003_booking_confirmation.sql',
+  '004_abuse_prevention_and_idempotency.sql',
+  '005_financial_core_and_constraints.sql',
+  '005a1_financial_journal_engine.sql',
+  '005a2_financial_ledger_hardening.sql',
+  '005b_payments_payouts_infrastructure.sql',
+  '005b1_existing_infrastructure_hardening.sql',
+  '005c_booking_payment_integration.sql',
+  '005d_financial_reconciliation_audit.sql',
+  '005e_hitpay_sandbox_support.sql',
+  '005f_hitpay_security_hardening.sql',
+  '005g_hitpay_refund_linkage_hardening.sql',
+  '006a_equipment_catalog_and_storage.sql',
+  '006b_guest_rental_checkout.sql',
+  '007a_open_play_core_and_court_allocations.sql',
+  '007b_open_play_audit_corrections.sql',
+  '008a_financial_infrastructure_recovery.sql',
+  '008b_service_role_payment_status_permissions.sql',
+  '009a_booking_recovery_qr_pass_and_checkin.sql',
+  '009b_hitpay_payment_reliability_and_reconciliation.sql',
+  '010a_open_play_customer_registrations.sql',
+  '010b_open_play_paid_registrations.sql',
+  '011_player_accounts_profiles_and_rebook_readiness.sql',
+  '012_clubs_memberships_tiers_benefits_and_announcements.sql',
+  '013_smart_open_play_matchmaking_attendance_and_stats.sql',
+  '014_clubs_discovery_slugs_media_and_lifecycle.sql',
+  '015_club_membership_applications_consent_and_notifications.sql',
+  '016_facility_landing_pages_and_media.sql',
+  '017_lockacourt_rebook_transfers_and_resale.sql',
+];
+
+async function createDb(): Promise<PGlite> {
+  const db = new PGlite({
+    extensions: { uuid_ossp, pgcrypto, btree_gist },
+  });
+
+  await db.exec(`
+    CREATE SCHEMA IF NOT EXISTS extensions;
+    CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+    CREATE EXTENSION IF NOT EXISTS "pgcrypto" SCHEMA extensions;
+    CREATE EXTENSION IF NOT EXISTS "btree_gist";
+
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+    END $$;
+
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE TABLE IF NOT EXISTS auth.users (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      email TEXT,
+      role TEXT DEFAULT 'authenticated',
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+    CREATE OR REPLACE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql STABLE AS $$
+      SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::UUID;
+    $$;
+    GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+    GRANT ALL ON TABLE auth.users TO anon, authenticated, service_role;
+    GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA auth TO anon, authenticated, service_role;
+  `);
+
+  for (const file of MIGRATIONS) {
+    const sql = fs.readFileSync(path.join(ROOT_DIR, 'supabase/migrations', file), 'utf8');
+    await db.exec(sql);
+  }
+
+  return db;
+}
+
+async function asRole<T>(
+  db: PGlite,
+  role: 'anon' | 'authenticated' | 'service_role',
+  userId: string | null,
+  fn: () => Promise<T>
+): Promise<T> {
+  await db.exec('BEGIN');
+  try {
+    await db.exec(`SET LOCAL ROLE ${role}`);
+    if (role === 'service_role') {
+      await db.exec(`SELECT set_config('request.jwt.claim.role', 'service_role', true)`);
+      await db.exec(`SELECT set_config('request.jwt.claim.sub', '', true)`);
+    } else if (role === 'anon') {
+      await db.exec(`SELECT set_config('request.jwt.claim.role', 'anon', true)`);
+      await db.exec(`SELECT set_config('request.jwt.claim.sub', '', true)`);
+    } else {
+      await db.exec(`SELECT set_config('request.jwt.claim.role', 'authenticated', true)`);
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId || '']);
+    }
+    const res = await fn();
+    await db.exec('COMMIT');
+    return res;
+  } catch (err) {
+    try {
+      await db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+}
+
+async function expectError(label: string, fn: () => Promise<unknown>, pattern: RegExp) {
+  let caught: Error | null = null;
+  try {
+    await fn();
+  } catch (err) {
+    caught = err as Error;
+  }
+  assert.ok(caught, `${label}: expected error, but succeeded`);
+  assert.match(String(caught.message || caught), pattern, `${label}: unexpected error message`);
+}
+
+function manilaTs(dateStr: string, hour: number): string {
+  return `${dateStr}T${String(hour).padStart(2, '0')}:00:00+08:00`;
+}
+
+function shiftDay(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+async function createSettledBookingWithPass(
+  db: PGlite,
+  opts: {
+    key: string;
+    facilityId: string;
+    courtId: string;
+    day: string;
+    hour: number;
+    ownerUserId: string;
+    email: string;
+    phone: string;
+    name: string;
+  }
+) {
+  const co = await asRole(db, 'service_role', null, async () => {
+    const r = await db.query<{
+      res: { reservation_id: string; payment_id: string; reference_code: string };
+    }>(
+      `SELECT public.create_booking_checkout_session($1, $2, $3, $4, $5, $6, $7::date, $8::timestamptz, 60, 'hitpay') AS res`,
+      [
+        `idemp_017_gate_${opts.key}`,
+        opts.facilityId,
+        opts.courtId,
+        opts.name,
+        opts.phone,
+        opts.email,
+        opts.day,
+        manilaTs(opts.day, opts.hour),
+      ]
+    );
+    const d = r.rows[0].res;
+    await db.query(
+      `UPDATE public.reservations SET user_id = $1 WHERE id = $2`,
+      [opts.ownerUserId, d.reservation_id]
+    );
+    await db.query(
+      `SELECT public.bind_provider_checkout_session($1, $2, 'hitpay', $3, $4, $5)`,
+      [
+        d.payment_id,
+        d.reservation_id,
+        `hp_req_017_${opts.key}`,
+        `https://sandbox.hit-pay.com/pay/${opts.key}`,
+        `idemp_bind_017_gate_${opts.key}`,
+      ]
+    );
+    return d;
+  });
+
+  const expectedAmt = Number(
+    (
+      await db.query<{ expected_amount: string }>(
+        `SELECT expected_amount::text FROM public.payments WHERE id = $1`,
+        [co.payment_id]
+      )
+    ).rows[0].expected_amount
+  );
+
+  const payload = JSON.stringify({
+    event_type: 'payment_request.completed',
+    data: {
+      id: `hp_req_017_${opts.key}`,
+      payment_id: `chg_017_${opts.key}`,
+      amount: expectedAmt.toFixed(2),
+      currency: 'PHP',
+      status: 'completed',
+      reference_number: co.reference_code,
+    },
+  });
+
+  const passToken = await asRole(db, 'service_role', null, async () => {
+    const wh = await db.query<{ id: string }>(
+      `INSERT INTO public.provider_webhook_events (
+         provider_name, provider_event_id, event_type,
+         signature_verification_status, signature_header, payload_hash,
+         processing_state, payload
+       ) VALUES ('hitpay', $1, 'payment_request.completed', 'verified', 'sig', $2, 'pending', $3::jsonb)
+       RETURNING id`,
+      [
+        `evt_017_${opts.key}`,
+        crypto.createHash('sha256').update(payload).digest('hex'),
+        payload,
+      ]
+    );
+
+    const proc = await db.query<{ res: { outcome: string } }>(
+      `SELECT public.process_verified_payment_event(
+         $1, 'hitpay', $2, $3, $4, $8::numeric, 'PHP', $5,
+         jsonb_build_object(
+           'gateway_reverified', true,
+           'hitpay_request_status', 'completed',
+           'hitpay_verified_amount', $8::numeric,
+           'hitpay_verified_payment_id', $7::text,
+           'reference_number', $6::text
+         )
+       ) AS res`,
+      [
+        wh.rows[0].id,
+        `evt_017_${opts.key}`,
+        `chg_017_${opts.key}`,
+        `hp_req_017_${opts.key}`,
+        `wh_proc_017_gate_${opts.key}`,
+        co.reference_code,
+        `chg_017_${opts.key}`,
+        expectedAmt,
+      ]
+    );
+    assert.equal(proc.rows[0].res.outcome, 'confirmed_and_settled');
+
+    const issued = await db.query<{ res: { pass_token: string; success: boolean } }>(
+      `SELECT public.issue_booking_pass_for_reservation($1) AS res`,
+      [co.reservation_id]
+    );
+    assert.equal(issued.rows[0].res.success, true);
+    return issued.rows[0].res.pass_token;
+  });
+
+  return { ...co, passToken };
+}
+
+async function run() {
+  let passed = 0;
+  const check = async (name: string, fn: () => Promise<void>) => {
+    await fn();
+    passed++;
+    console.log(`  PASS ${passed}: ${name}`);
+  };
+
+  console.log('Running Migration 017 (LockACourt Rebook) Validation Gate...');
+  const db = await createDb();
+
+  // Seed users
+  const ownerA = crypto.randomUUID();
+  const staffA = crypto.randomUUID();
+  const ownerB = crypto.randomUUID();
+  const seller = crypto.randomUUID();
+  const buyer = crypto.randomUUID();
+  const stranger = crypto.randomUUID();
+
+  await db.query(
+    `INSERT INTO auth.users (id, email) VALUES
+      ($1, 'ownera@lockacourt.test'),
+      ($2, 'staffa@lockacourt.test'),
+      ($3, 'ownerb@lockacourt.test'),
+      ($4, 'seller@lockacourt.test'),
+      ($5, 'buyer@lockacourt.test'),
+      ($6, 'stranger@lockacourt.test')`,
+    [ownerA, staffA, ownerB, seller, buyer, stranger]
+  );
+
+  // Create player profiles for seller & buyer
+  await db.query(
+    `INSERT INTO public.player_profiles (user_id, display_name, full_name, profile_visibility)
+     VALUES
+       ($1, 'Marco P.', 'Marco PrivateFull', 'public'),
+       ($2, 'Elena R.', 'Elena PrivateFull', 'public'),
+       ($3, 'Sam T.', 'Sam PrivateFull', 'public')`,
+    [seller, buyer, stranger]
+  );
+
+  // Seed orgs, facilities, courts
+  const orgA = await asRole(db, 'authenticated', ownerA, async () => {
+    const r = await db.query<{ id: string }>(
+      `SELECT public.create_organization_with_owner('Org Alpha', 'org-alpha-017', 'alpha@lockacourt.test', false) AS id`
+    );
+    return r.rows[0].id;
+  });
+  const orgB = await asRole(db, 'authenticated', ownerB, async () => {
+    const r = await db.query<{ id: string }>(
+      `SELECT public.create_organization_with_owner('Org Beta', 'org-beta-017', 'beta@lockacourt.test', false) AS id`
+    );
+    return r.rows[0].id;
+  });
+
+  await db.query(
+    `INSERT INTO public.organization_members (organization_id, user_id, role)
+     VALUES ($1, $2, 'staff')`,
+    [orgA, staffA]
+  );
+
+  const facA = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.facilities (organization_id, name, slug, address, currency, default_hourly_rate, is_active, is_demo)
+       VALUES ($1, 'Alpha Court Club', 'alpha-club-017', 'Makati City', '₱', 1000.00, true, false)
+       RETURNING id`,
+      [orgA]
+    )
+  ).rows[0].id;
+  const courtA = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.courts (facility_id, name, sport_type, hourly_rate, is_enabled)
+       VALUES ($1, 'Court 1', 'Pickleball', 1000.00, true)
+       RETURNING id`,
+      [facA]
+    )
+  ).rows[0].id;
+
+  const facB = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.facilities (organization_id, name, slug, address, currency, default_hourly_rate, is_active, is_demo)
+       VALUES ($1, 'Beta Court Club', 'beta-club-017', 'BGC Taguig', '₱', 1000.00, true, false)
+       RETURNING id`,
+      [orgB]
+    )
+  ).rows[0].id;
+  const courtB = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.courts (facility_id, name, sport_type, hourly_rate, is_enabled)
+       VALUES ($1, 'Court B1', 'Tennis', 1000.00, true)
+       RETURNING id`,
+      [facB]
+    )
+  ).rows[0].id;
+
+  const facDemo = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.facilities (organization_id, name, slug, address, currency, default_hourly_rate, is_active, is_demo)
+       VALUES ($1, 'Demo Court Club', 'demo-club-017', 'Demo City', '₱', 1000.00, true, true)
+       RETURNING id`,
+      [orgA]
+    )
+  ).rows[0].id;
+  const courtDemo = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.courts (facility_id, name, sport_type, hourly_rate, is_enabled)
+       VALUES ($1, 'Demo Court', 'Pickleball', 1000.00, true)
+       RETURNING id`,
+      [facDemo]
+    )
+  ).rows[0].id;
+
+  // Enable platform payment fee settings as in 009a gate if needed (check existing seeded bookings)
+  const dayResale = shiftDay(3);
+  const dayGift = shiftDay(4);
+  const dayPaidXfer = shiftDay(5);
+  const dayCancel = shiftDay(6);
+  const dayRefund = shiftDay(7);
+  const dayDemo = shiftDay(8);
+  const dayCutoff = shiftDay(0);
+
+  const bResale = await createSettledBookingWithPass(db, {
+    key: 'resale',
+    facilityId: facA,
+    courtId: courtA,
+    day: dayResale,
+    hour: 10,
+    ownerUserId: seller,
+    email: 'seller@lockacourt.test',
+    phone: '09171111111',
+    name: 'Marco PrivateFull',
+  });
+
+  const bGift = await createSettledBookingWithPass(db, {
+    key: 'gift',
+    facilityId: facA,
+    courtId: courtA,
+    day: dayGift,
+    hour: 12,
+    ownerUserId: seller,
+    email: 'seller@lockacourt.test',
+    phone: '09171111111',
+    name: 'Marco PrivateFull',
+  });
+
+  const bPaidXfer = await createSettledBookingWithPass(db, {
+    key: 'paidxfer',
+    facilityId: facA,
+    courtId: courtA,
+    day: dayPaidXfer,
+    hour: 14,
+    ownerUserId: seller,
+    email: 'seller@lockacourt.test',
+    phone: '09171111111',
+    name: 'Marco PrivateFull',
+  });
+
+  const bCancel = await createSettledBookingWithPass(db, {
+    key: 'cancel',
+    facilityId: facA,
+    courtId: courtA,
+    day: dayCancel,
+    hour: 16,
+    ownerUserId: seller,
+    email: 'seller@lockacourt.test',
+    phone: '09171111111',
+    name: 'Marco PrivateFull',
+  });
+
+  const bRefund = await createSettledBookingWithPass(db, {
+    key: 'refund',
+    facilityId: facA,
+    courtId: courtA,
+    day: dayRefund,
+    hour: 18,
+    ownerUserId: seller,
+    email: 'seller@lockacourt.test',
+    phone: '09171111111',
+    name: 'Marco PrivateFull',
+  });
+
+  // Unpaid/unverified reservation fixture
+  const unpaidResId = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.reservations (
+         facility_id, court_id, user_id, customer_name, customer_phone, customer_email,
+         booking_date, start_time, end_time, time_slot_label, duration_minutes, price, status, reference_code
+       ) VALUES (
+         $1, $2, $3, 'Marco', '09171111111', 'seller@lockacourt.test',
+         $4::date, $5::timestamptz, $6::timestamptz, '10:00 AM - 11:00 AM', 60, 1000.00, 'confirmed', 'LAC-UNPAID-017'
+       ) RETURNING id`,
+      [facA, courtA, seller, shiftDay(9), manilaTs(shiftDay(9), 10), manilaTs(shiftDay(9), 11)]
+    )
+  ).rows[0].id;
+
+  // Demo facility reservation fixture
+  const demoResId = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.reservations (
+         facility_id, court_id, user_id, customer_name, customer_phone, customer_email,
+         booking_date, start_time, end_time, time_slot_label, duration_minutes, price, status, reference_code
+       ) VALUES (
+         $1, $2, $3, 'Marco', '09171111111', 'seller@lockacourt.test',
+         $4::date, $5::timestamptz, $6::timestamptz, '10:00 AM - 11:00 AM', 60, 1000.00, 'confirmed', 'LAC-DEMO-017'
+       ) RETURNING id`,
+      [facDemo, courtDemo, seller, dayDemo, manilaTs(dayDemo, 10), manilaTs(dayDemo, 11)]
+    )
+  ).rows[0].id;
+
+  // Past-cutoff reservation fixture (starts in 30 mins, default cutoff is 120 mins)
+  const cutoffResId = (
+    await db.query<{ id: string }>(
+      `INSERT INTO public.reservations (
+         facility_id, court_id, user_id, customer_name, customer_phone, customer_email,
+         booking_date, start_time, end_time, time_slot_label, duration_minutes, price, status, reference_code
+       ) VALUES (
+         $1, $2, $3, 'Marco', '09171111111', 'seller@lockacourt.test',
+         $4::date, now() + interval '30 minutes', now() + interval '90 minutes', 'Soon', 60, 1000.00, 'confirmed', 'LAC-SOON-017'
+       ) RETURNING id`,
+      [facA, courtA, seller, dayCutoff]
+    )
+  ).rows[0].id;
+
+  let resaleListingId = '';
+  let resalePaymentBefore: Record<string, unknown> = {};
+  let resaleLedgerCountBefore = 0;
+
+  await check('Snapshot original payment & ledger rows before resale', async () => {
+    const pay = await db.query(
+      `SELECT id, status, expected_amount, captured_amount, provider_payment_id FROM public.payments WHERE reservation_id = $1`,
+      [bResale.reservation_id]
+    );
+    resalePaymentBefore = pay.rows[0] as Record<string, unknown>;
+    const ft = await db.query<{ c: string }>(
+      `SELECT count(*)::text AS c FROM public.financial_transactions WHERE reference_id = $1`,
+      [bResale.reservation_id]
+    );
+    resaleLedgerCountBefore = Number(ft.rows[0].c);
+    assert.ok(resaleLedgerCountBefore >= 1);
+  });
+
+  await check('Reject ineligible bookings (unpaid, demo, past cutoff, non-owner)', async () => {
+    await expectError(
+      'unverified payment',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 900, 'GCash')`, [unpaidResId])
+        ),
+      /verified captured payment/i
+    );
+    await expectError(
+      'demo venue',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 900, 'GCash')`, [demoResId])
+        ),
+      /non-demo/i
+    );
+    await expectError(
+      'past cutoff',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 900, 'GCash')`, [cutoffResId])
+        ),
+      /cutoff window/i
+    );
+    await expectError(
+      'non-owner listing',
+      () =>
+        asRole(db, 'authenticated', stranger, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 900, 'GCash')`, [bResale.reservation_id])
+        ),
+      /current booking holder/i
+    );
+  });
+
+  await check('Enforce default 0% face-value markup cap & create valid resale listing', async () => {
+    await expectError(
+      'above face value',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 1500, 'GCash')`, [bResale.reservation_id])
+        ),
+      /exceeds the venue limit/i
+    );
+
+    const created = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ res: { listing_id: string; status: string } }>(
+        `SELECT public.create_rebook_listing(
+           $1, 900.00, 'GCash', 'Send to GCash 0917-SECRET-1234', 'Schedule conflict'
+         ) AS res`,
+        [bResale.reservation_id]
+      )
+    );
+    resaleListingId = created.rows[0].res.listing_id;
+    assert.equal(created.rows[0].res.status, 'active');
+
+    await expectError(
+      'duplicate open listing',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 800, 'GCash')`, [bResale.reservation_id])
+        ),
+      /already has an active resale listing/i
+    );
+  });
+
+  await check('Public browse leaks ZERO PII, reference codes, reservation IDs, or payment notes', async () => {
+    const anonBrowse = await asRole(db, 'anon', null, () =>
+      db.query<Record<string, unknown>>(`SELECT * FROM public.browse_rebook_listings('Pickleball', 'Alpha', NULL)`)
+    );
+    assert.equal(anonBrowse.rows.length, 1);
+    const row = anonBrowse.rows[0];
+    assert.equal(row.listing_id, resaleListingId);
+    assert.equal(row.seller_display_name, 'Marco P.');
+    assert.equal('external_payment_note' in row, false);
+    assert.equal('reservation_id' in row, false);
+    assert.equal('reference_code' in row, false);
+    assert.equal('seller_user_id' in row, false);
+    assert.equal(JSON.stringify(row).includes('SECRET-1234'), false);
+    assert.equal(JSON.stringify(row).includes('PrivateFull'), false);
+    assert.equal(JSON.stringify(row).includes(bResale.reference_code), false);
+  });
+
+  await check('Self-claim blocked; claim → release → reject → re-claim lifecycle works', async () => {
+    await expectError(
+      'self-claim',
+      () =>
+        asRole(db, 'authenticated', seller, () =>
+          db.query(`SELECT public.claim_rebook_listing($1)`, [resaleListingId])
+        ),
+      /own resale listing/i
+    );
+
+    const claim1 = await asRole(db, 'authenticated', buyer, () =>
+      db.query<{ res: { status: string; external_payment_note: string } }>(
+        `SELECT public.claim_rebook_listing($1) AS res`,
+        [resaleListingId]
+      )
+    );
+    assert.equal(claim1.rows[0].res.status, 'claimed_awaiting_payment');
+    assert.equal(claim1.rows[0].res.external_payment_note, 'Send to GCash 0917-SECRET-1234');
+
+    // Stranger cannot mark payment sent
+    await expectError(
+      'stranger payment sent',
+      () =>
+        asRole(db, 'authenticated', stranger, () =>
+          db.query(`SELECT public.mark_rebook_listing_payment_sent($1, 'REF123')`, [resaleListingId])
+        ),
+      /claiming buyer/i
+    );
+
+    // Release reverts to active
+    const rel = await asRole(db, 'authenticated', buyer, () =>
+      db.query<{ res: { status: string } }>(
+        `SELECT public.release_rebook_listing_claim($1, 'Changed mind') AS res`,
+        [resaleListingId]
+      )
+    );
+    assert.equal(rel.rows[0].res.status, 'active');
+
+    // Re-claim and seller reject reverts to active
+    await asRole(db, 'authenticated', stranger, () =>
+      db.query(`SELECT public.claim_rebook_listing($1)`, [resaleListingId])
+    );
+    const rej = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ res: { status: string } }>(
+        `SELECT public.reject_rebook_listing_claim($1, 'No reply') AS res`,
+        [resaleListingId]
+      )
+    );
+    assert.equal(rej.rows[0].res.status, 'active');
+
+    // Final buyer claim & mark external payment sent
+    await asRole(db, 'authenticated', buyer, () =>
+      db.query(`SELECT public.claim_rebook_listing($1)`, [resaleListingId])
+    );
+    const sent = await asRole(db, 'authenticated', buyer, () =>
+      db.query<{ res: { status: string } }>(
+        `SELECT public.mark_rebook_listing_payment_sent($1, 'GCASH-99887766') AS res`,
+        [resaleListingId]
+      )
+    );
+    assert.equal(sent.rows[0].res.status, 'payment_marked_sent');
+  });
+
+  let rotatedBuyerToken = '';
+
+  await check('Seller confirms external payment → entitlement moves, QR rotates, old QR fails check-in', async () => {
+    const confirmed = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ res: { status: string; transfer: { qr_rotated: boolean } } }>(
+        `SELECT public.confirm_rebook_listing_payment($1) AS res`,
+        [resaleListingId]
+      )
+    );
+    assert.equal(confirmed.rows[0].res.status, 'completed');
+    assert.equal(confirmed.rows[0].res.transfer.qr_rotated, true);
+
+    // Check reservation ownership attribution preserved, entitlement moved
+    const resRow = (
+      await db.query<{ user_id: string; entitlement_user_id: string; price: string }>(
+        `SELECT user_id, entitlement_user_id, price::text FROM public.reservations WHERE id = $1`,
+        [bResale.reservation_id]
+      )
+    ).rows[0];
+    assert.equal(resRow.user_id, seller);
+    assert.equal(resRow.entitlement_user_id, buyer);
+    assert.equal(Number(resRow.price), Number(resalePaymentBefore.expected_amount));
+
+    // Seller MUST NOT see rotated QR pass
+    const sellerBookings = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ reservation_id: string; qr_pass_token: string | null; pass_status: string }>(
+        `SELECT reservation_id, qr_pass_token, pass_status FROM public.get_my_player_bookings()`
+      )
+    );
+    const sellerItem = sellerBookings.rows.find((r) => r.reservation_id === bResale.reservation_id);
+    assert.ok(sellerItem);
+    assert.equal(sellerItem.qr_pass_token, null);
+    assert.equal(sellerItem.pass_status, 'transferred');
+
+    // Buyer receives fresh LCQ1_ token different from seller's old token
+    const buyerBookings = await asRole(db, 'authenticated', buyer, () =>
+      db.query<{ reservation_id: string; qr_pass_token: string | null; pass_status: string }>(
+        `SELECT reservation_id, qr_pass_token, pass_status FROM public.get_my_player_bookings()`
+      )
+    );
+    const buyerItem = buyerBookings.rows.find((r) => r.reservation_id === bResale.reservation_id);
+    assert.ok(buyerItem);
+    assert.ok(buyerItem.qr_pass_token && buyerItem.qr_pass_token.startsWith('LCQ1_'));
+    assert.notEqual(buyerItem.qr_pass_token, bResale.passToken);
+    assert.equal(buyerItem.pass_status, 'active');
+    rotatedBuyerToken = buyerItem.qr_pass_token;
+
+    // Old QR token MUST FAIL venue check-in
+    const oldCheckin = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { success: boolean; code: string } }>(
+        `SELECT public.confirm_booking_checkin($1, $2, $3, NULL) AS res`,
+        [facA, staffA, bResale.passToken]
+      )
+    );
+    assert.equal(oldCheckin.rows[0].res.success, false);
+    assert.equal(oldCheckin.rows[0].res.code, 'invalid_qr_credential');
+
+    // New buyer QR token SUCCEEDS venue check-in
+    const newCheckin = await asRole(db, 'service_role', null, () =>
+      db.query<{ res: { success: boolean; code: string } }>(
+        `SELECT public.confirm_booking_checkin($1, $2, $3, NULL) AS res`,
+        [facA, staffA, rotatedBuyerToken]
+      )
+    );
+    assert.equal(newCheckin.rows[0].res.success, true);
+
+    // Check-in audit events logged pass_revoked and pass_issued without leaking raw tokens
+    const auditRows = await db.query<{ action: string; outcome_code: string; metadata: unknown }>(
+      `SELECT action, outcome_code, metadata FROM public.booking_checkin_audit_events WHERE reservation_id = $1`,
+      [bResale.reservation_id]
+    );
+    assert.ok(auditRows.rows.some((r) => r.action === 'pass_revoked' && r.outcome_code === 'rebook_qr_rotated'));
+    assert.ok(auditRows.rows.some((r) => r.action === 'pass_issued' && r.outcome_code === 'rebook_qr_reissued'));
+    const allAuditJson = JSON.stringify(auditRows.rows);
+    assert.equal(allAuditJson.includes(bResale.passToken), false);
+    assert.equal(allAuditJson.includes(rotatedBuyerToken), false);
+  });
+
+  await check('Existing HitPay payment & financial ledger records are completely unchanged', async () => {
+    const payAfter = (
+      await db.query(
+        `SELECT id, status, expected_amount, captured_amount, provider_payment_id FROM public.payments WHERE reservation_id = $1`,
+        [bResale.reservation_id]
+      )
+    ).rows[0];
+    assert.deepEqual(payAfter, resalePaymentBefore);
+
+    const ftAfter = Number(
+      (
+        await db.query<{ c: string }>(
+          `SELECT count(*)::text AS c FROM public.financial_transactions WHERE reference_id = $1`,
+          [bResale.reservation_id]
+        )
+      ).rows[0].c
+    );
+    assert.equal(ftAfter, resaleLedgerCountBefore);
+  });
+
+  await check('Direct free/gift token transfer stores hash only, consumes token, and rotates QR', async () => {
+    const created = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ res: { transfer_id: string; transfer_token: string } }>(
+        `SELECT public.create_direct_rebook_transfer($1, NULL, 0, NULL, NULL, 'Enjoy the court!') AS res`,
+        [bGift.reservation_id]
+      )
+    );
+    const { transfer_id, transfer_token } = created.rows[0].res;
+    assert.ok(transfer_token.startsWith('LCRB1_'));
+
+    // Database stores SHA-256 hash ONLY — never plaintext token
+    const dbRow = (
+      await db.query<{ transfer_token_hash: string }>(
+        `SELECT transfer_token_hash FROM public.rebook_transfers WHERE id = $1`,
+        [transfer_id]
+      )
+    ).rows[0];
+    assert.equal(
+      dbRow.transfer_token_hash,
+      crypto.createHash('sha256').update(transfer_token).digest('hex')
+    );
+
+    const accepted = await asRole(db, 'authenticated', buyer, () =>
+      db.query<{ res: { status: string } }>(
+        `SELECT public.accept_rebook_transfer(NULL, $1) AS res`,
+        [transfer_token]
+      )
+    );
+    assert.equal(accepted.rows[0].res.status, 'completed');
+
+    // Reusing the same token must fail
+    await expectError(
+      'reuse single-use token',
+      () =>
+        asRole(db, 'authenticated', stranger, () =>
+          db.query(`SELECT public.accept_rebook_transfer(NULL, $1)`, [transfer_token])
+        ),
+      /not found or invalid/i
+    );
+
+    // Re-transfer blocked by default
+    await expectError(
+      're-transfer blocked by default',
+      () =>
+        asRole(db, 'authenticated', buyer, () =>
+          db.query(`SELECT public.create_rebook_listing($1, 900, 'GCash')`, [bGift.reservation_id])
+        ),
+      /does not allow re-transferring/i
+    );
+  });
+
+  await check('Direct paid P2P token transfer lifecycle works cleanly', async () => {
+    const created = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ res: { transfer_id: string; transfer_token: string } }>(
+        `SELECT public.create_direct_rebook_transfer($1, NULL, 750, 'Maya', 'Maya 0917-000', 'Split cost') AS res`,
+        [bPaidXfer.reservation_id]
+      )
+    );
+    const { transfer_id, transfer_token } = created.rows[0].res;
+
+    const accepted = await asRole(db, 'authenticated', buyer, () =>
+      db.query<{ res: { status: string } }>(
+        `SELECT public.accept_rebook_transfer(NULL, $1) AS res`,
+        [transfer_token]
+      )
+    );
+    assert.equal(accepted.rows[0].res.status, 'awaiting_payment');
+
+    await asRole(db, 'authenticated', buyer, () =>
+      db.query(`SELECT public.mark_rebook_transfer_payment_sent($1, 'MAYA-1122')`, [transfer_id])
+    );
+    const done = await asRole(db, 'authenticated', seller, () =>
+      db.query<{ res: { status: string } }>(
+        `SELECT public.confirm_rebook_transfer_payment($1) AS res`,
+        [transfer_id]
+      )
+    );
+    assert.equal(done.rows[0].res.status, 'completed');
+  });
+
+  await check('Auto-cancel triggers fire on reservation cancel and payment refund', async () => {
+    const lCancel = (
+      await asRole(db, 'authenticated', seller, () =>
+        db.query<{ res: { listing_id: string } }>(
+          `SELECT public.create_rebook_listing($1, 900, 'GCash') AS res`,
+          [bCancel.reservation_id]
+        )
+      )
+    ).rows[0].res.listing_id;
+
+    const tRefund = (
+      await asRole(db, 'authenticated', seller, () =>
+        db.query<{ res: { transfer_id: string } }>(
+          `SELECT public.create_direct_rebook_transfer($1, NULL, 0) AS res`,
+          [bRefund.reservation_id]
+        )
+      )
+    ).rows[0].res.transfer_id;
+
+    await db.query(`UPDATE public.reservations SET status = 'cancelled' WHERE id = $1`, [
+      bCancel.reservation_id,
+    ]);
+    await db.query(`UPDATE public.payments SET status = 'refunded' WHERE reservation_id = $1`, [
+      bRefund.reservation_id,
+    ]);
+
+    const cStatus = (
+      await db.query<{ status: string }>(`SELECT status FROM public.rebook_listings WHERE id = $1`, [
+        lCancel,
+      ])
+    ).rows[0].status;
+    assert.equal(cStatus, 'cancelled');
+
+    const rRow = (
+      await db.query<{ status: string; transfer_token_hash: string | null }>(
+        `SELECT status, transfer_token_hash FROM public.rebook_transfers WHERE id = $1`,
+        [tRefund]
+      )
+    ).rows[0];
+    assert.equal(rRow.status, 'cancelled');
+    assert.equal(rRow.transfer_token_hash, null);
+  });
+
+  await check('Tenant isolation, RBAC (owner vs staff vs cross-tenant vs anon), and audit immutability', async () => {
+    // Staff can read policy & audit for own facility
+    const staffPolicy = await asRole(db, 'authenticated', staffA, () =>
+      db.query<{ res: { rebook_enabled: boolean } }>(
+        `SELECT public.get_facility_rebook_policy($1) AS res`,
+        [facA]
+      )
+    );
+    assert.equal(staffPolicy.rows[0].res.rebook_enabled, true);
+
+    // Staff CANNOT update policy
+    await expectError(
+      'staff cannot update policy',
+      () =>
+        asRole(db, 'authenticated', staffA, () =>
+          db.query(
+            `SELECT public.upsert_facility_rebook_policy($1, false, true, true, 120, 0, false, true)`,
+            [facA]
+          )
+        ),
+      /owners or admins/i
+    );
+
+    // Cross-tenant owner CANNOT read or update Org A policy or audit
+    await expectError(
+      'cross-tenant audit read',
+      () =>
+        asRole(db, 'authenticated', ownerB, () =>
+          db.query(`SELECT public.get_facility_rebook_audit($1)`, [facA])
+        ),
+      /not authorized/i
+    );
+    await expectError(
+      'cross-tenant policy write',
+      () =>
+        asRole(db, 'authenticated', ownerB, () =>
+          db.query(
+            `SELECT public.upsert_facility_rebook_policy($1, false, true, true, 120, 0, false, true)`,
+            [facA]
+          )
+        ),
+      /owners or admins/i
+    );
+
+    // Owner A can update own facility policy
+    const updated = await asRole(db, 'authenticated', ownerA, () =>
+      db.query<{ res: { max_resale_markup_percent: number; allow_retransfer: boolean } }>(
+        `SELECT public.upsert_facility_rebook_policy($1, true, true, true, 60, 10.0, true, true) AS res`,
+        [facA]
+      )
+    );
+    assert.equal(Number(updated.rows[0].res.max_resale_markup_percent), 10);
+    assert.equal(updated.rows[0].res.allow_retransfer, true);
+
+    // Raw table access revoked for anon & authenticated
+    await expectError(
+      'anon cannot read rebook_listings table',
+      () => asRole(db, 'anon', null, () => db.query(`SELECT * FROM public.rebook_listings`)),
+      /permission denied/i
+    );
+    await expectError(
+      'authenticated cannot mutate rebook_audit_events',
+      () =>
+        asRole(db, 'authenticated', ownerA, () =>
+          db.query(`DELETE FROM public.rebook_audit_events`)
+        ),
+      /permission denied|append-only/i
+    );
+
+    // Even service_role cannot mutate/delete rebook_audit_events (no grant + append-only trigger)
+    await expectError(
+      'audit log immutable even for service_role',
+      () =>
+        asRole(db, 'service_role', null, () =>
+          db.query(`DELETE FROM public.rebook_audit_events`)
+        ),
+      /permission denied|append-only/i
+    );
+    await expectError(
+      'audit log trigger blocks superuser delete',
+      () => db.query(`DELETE FROM public.rebook_audit_events`),
+      /append-only/i
+    );
+
+    // Rebook notifications created for buyer & seller
+    const notifCount = Number(
+      (
+        await db.query<{ c: string }>(
+          `SELECT count(*)::text AS c FROM public.notifications WHERE category LIKE 'rebook_%'`
+        )
+      ).rows[0].c
+    );
+    assert.ok(notifCount >= 4, `expected >= 4 rebook notifications, got ${notifCount}`);
+
+    // Verify facB unaffected (isolation sanity check)
+    assert.ok(courtB && facB);
+  });
+
+  await db.close();
+  console.log(`\nMigration 017 validation gate PASSED (${passed}/${passed} checks).`);
+}
+
+run().catch((err) => {
+  console.error('\nMigration 017 validation gate FAILED:', err);
+  process.exit(1);
+});

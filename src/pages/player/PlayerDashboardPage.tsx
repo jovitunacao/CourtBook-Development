@@ -26,6 +26,8 @@ import {
   Megaphone,
   Calendar,
   ArrowRight,
+  ArrowLeftRight,
+  Tag,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../../context/SupabaseAuthContext';
 import { useCustomerBooking } from '../../context/CustomerBookingContext';
@@ -57,12 +59,21 @@ import {
   withdrawClubMembershipRequest,
 } from '../../lib/clubsService';
 import { MembershipConsentModal } from '../../components/clubs/MembershipConsentModal';
+import { RebookActionModal, type RebookActionMode } from '../../components/rebook/RebookActionModal';
+import { RebookMarketplacePage } from '../RebookMarketplacePage';
+import {
+  fetchMyRebookBookingStates,
+  formatRebookStatusLabel,
+  isBookingEligibleForRebookClient,
+} from '../../lib/rebookService';
+import type { RebookBookingState } from '../../types/rebook';
 import { fetchMyOpenPlayRegistrations } from '../../lib/openPlayCustomerService';
 import { formatManilaDate, formatManilaDateTime, formatPhpPrice } from '../../lib/openPlayService';
 import {
   isClubsEnabled,
   isCommunityEnabled,
   isOpenPlayEcosystemEnabled,
+  isRebookEnabled,
 } from '../../lib/featureFlags';
 import type {
   ActivityListingRecord,
@@ -102,11 +113,17 @@ export const PlayerDashboardPage: React.FC = () => {
   const clubsEnabled = isClubsEnabled();
   const communityEnabled = isCommunityEnabled();
   const openPlayEnabled = isOpenPlayEcosystemEnabled();
+  const rebookEnabled = isRebookEnabled();
 
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [bookings, setBookings] = useState<PlayerBookingSummary[]>([]);
+  const [rebookStates, setRebookStates] = useState<Record<string, RebookBookingState>>({});
+  const [rebookModalTarget, setRebookModalTarget] = useState<{
+    booking: PlayerBookingSummary;
+    mode: RebookActionMode;
+  } | null>(null);
   const [openPlayRegs, setOpenPlayRegs] = useState<CustomerOpenPlayRegistration[]>([]);
   const [sportStats, setSportStats] = useState<PlayerSportStatSummary[]>([]);
   const [matchHistory, setMatchHistory] = useState<PlayerMatchHistoryEntry[]>([]);
@@ -231,9 +248,12 @@ export const PlayerDashboardPage: React.FC = () => {
     setLoading(true);
     setClubsDiscoverError(null);
     try {
-      const [bRes, sRes, opRes, clubsMemRes, pubClubsRes, feedRes, discRes, connRes, actRes] =
+      const [bRes, rbRes, sRes, opRes, clubsMemRes, pubClubsRes, feedRes, discRes, connRes, actRes] =
         await Promise.all([
           fetchMyPlayerBookings(),
+          rebookEnabled
+            ? fetchMyRebookBookingStates()
+            : Promise.resolve({ statesByReservation: {}, error: null }),
           fetchMyPlayerStatsAndHistory(),
           openPlayEnabled ? fetchMyOpenPlayRegistrations() : Promise.resolve({ registrations: [] }),
           clubsEnabled
@@ -256,6 +276,7 @@ export const PlayerDashboardPage: React.FC = () => {
         ]);
 
       setBookings(bRes.bookings);
+      setRebookStates(rbRes.statesByReservation);
       setSportStats(sRes.sportStats);
       setMatchHistory(sRes.matchHistory);
       setOpenPlayRegs(opRes.registrations);
@@ -276,7 +297,7 @@ export const PlayerDashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [user, openPlayEnabled, clubsEnabled, communityEnabled, discoverSportFilter, discoverCityFilter]);
+  }, [user, openPlayEnabled, clubsEnabled, communityEnabled, rebookEnabled, discoverSportFilter, discoverCityFilter]);
 
   useEffect(() => {
     void loadAll();
@@ -736,7 +757,15 @@ export const PlayerDashboardPage: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-3">
-              {bookings.map((b) => (
+              {bookings.map((b) => {
+                const rbState = rebookStates[b.reservation_id];
+                const eligibility = rebookEnabled
+                  ? isBookingEligibleForRebookClient(b, rbState)
+                  : { eligible: false, reason: null };
+                const isTransferredOut =
+                  rbState?.is_transferred_out || b.pass_status === 'transferred';
+
+                return (
                 <article
                   key={b.reservation_id}
                   className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -746,6 +775,34 @@ export const PlayerDashboardPage: React.FC = () => {
                       <span className="font-mono text-[#051332]">{b.reference_code}</span>
                       <span className="text-slate-300">·</span>
                       <span className="uppercase text-[#155DFB]">{b.status}</span>
+                      {isTransferredOut && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-slate-500">Transferred Out (QR Revoked)</span>
+                        </>
+                      )}
+                      {rbState?.is_transferred_in && !isTransferredOut && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-emerald-700">Received via Rebook</span>
+                        </>
+                      )}
+                      {rbState?.active_listing_status && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-amber-700">
+                            Resale: {formatRebookStatusLabel(rbState.active_listing_status)}
+                          </span>
+                        </>
+                      )}
+                      {rbState?.active_transfer_status && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-amber-700">
+                            Transfer: {formatRebookStatusLabel(rbState.active_transfer_status)}
+                          </span>
+                        </>
+                      )}
                       {b.checked_in_at && (
                         <>
                           <span className="text-slate-300">·</span>
@@ -763,7 +820,7 @@ export const PlayerDashboardPage: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {b.qr_pass_token && (
+                    {b.qr_pass_token && !isTransferredOut && (
                       <button
                         type="button"
                         onClick={() =>
@@ -780,6 +837,34 @@ export const PlayerDashboardPage: React.FC = () => {
                         <span>View QR Pass</span>
                       </button>
                     )}
+                    {rebookEnabled && eligibility.eligible && (
+                      <>
+                        {(!rbState || rbState.transfers_enabled) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRebookModalTarget({ booking: b, mode: 'transfer' })
+                            }
+                            className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-[#155DFB] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                            <span>Transfer</span>
+                          </button>
+                        )}
+                        {(!rbState || rbState.resale_enabled) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRebookModalTarget({ booking: b, mode: 'resale' })
+                            }
+                            className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Tag className="w-3.5 h-3.5" />
+                            <span>List for Resale</span>
+                          </button>
+                        )}
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleRebookSlot(b)}
@@ -790,10 +875,16 @@ export const PlayerDashboardPage: React.FC = () => {
                     </button>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
+      )}
+
+      {/* REBOOK & TRANSFERS */}
+      {section === 'rebook' && rebookEnabled && (
+        <RebookMarketplacePage embedded={true} />
       )}
 
       {/* OPEN PLAY */}
@@ -2008,6 +2099,18 @@ export const PlayerDashboardPage: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+      {rebookModalTarget && (
+        <RebookActionModal
+          booking={rebookModalTarget.booking}
+          bookingState={rebookStates[rebookModalTarget.booking.reservation_id]}
+          initialMode={rebookModalTarget.mode}
+          onClose={() => setRebookModalTarget(null)}
+          onCompleted={(msg) => {
+            showToast('success', msg);
+            void loadAll();
+          }}
+        />
       )}
     </div>
   );

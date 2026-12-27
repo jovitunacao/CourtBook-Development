@@ -4,11 +4,12 @@ import { Menu, X, LogOut, LayoutDashboard, ArrowRight, User } from 'lucide-react
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
 import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
-import { isClubsEnabled, isPlayerAccountsEnabled } from '../lib/featureFlags';
+import { isClubsEnabled, isPlayerAccountsEnabled, isRebookEnabled } from '../lib/featureFlags';
 
 type NavbarTab =
   | 'home'
   | 'booking'
+  | 'rebook'
   | 'open-play'
   | 'clubs'
   | 'find-booking'
@@ -40,10 +41,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   const showOpenPlay = isOpenPlayBuildFlagEnabled();
   const showClubs = isClubsEnabled();
   const showPlayerAccounts = isPlayerAccountsEnabled();
+  const showRebook = isRebookEnabled();
 
   const currentTab: NavbarTab =
     propCurrentTab ||
-    (location.pathname.startsWith('/open-play')
+    (location.pathname.startsWith('/rebook')
+      ? 'rebook'
+      : location.pathname.startsWith('/open-play')
       ? 'open-play'
       : location.pathname.startsWith('/clubs')
       ? 'clubs'
@@ -90,6 +94,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'booking') {
       navigate('/book/sport');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'rebook') {
+      navigate('/rebook');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'open-play') {
       navigate('/open-play');
@@ -188,6 +195,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               Book a Court
             </button>
+            {showRebook && (
+              <button
+                type="button"
+                data-testid="navbar-rebook-link"
+                onClick={() => handleNav('rebook')}
+                className={`py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  currentTab === 'rebook'
+                    ? 'text-white border-[#38BDF8]'
+                    : 'text-slate-300 border-transparent hover:text-white hover:border-white/35'
+                }`}
+              >
+                Rebook
+              </button>
+            )}
             {showOpenPlay && (
               <button
                 type="button"

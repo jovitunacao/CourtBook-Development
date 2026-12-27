@@ -206,6 +206,10 @@ export type DbNotificationCategory =
   | 'club_membership_declined'
   | 'club_membership_withdrawn'
   | 'club_membership_joined'
+  | 'rebook_listing_claimed'
+  | 'rebook_transfer_requested'
+  | 'rebook_transfer_completed'
+  | 'rebook_transfer_cancelled'
   | 'system';
 
 export interface DbNotificationRecord {

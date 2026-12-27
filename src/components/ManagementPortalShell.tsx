@@ -30,6 +30,7 @@ import {
   Trophy,
   Award,
   Globe,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { useSupabaseAuth } from '../context/SupabaseAuthContext';
 import { BrandLogo } from './BrandLogo';
@@ -39,7 +40,7 @@ import {
 } from '../lib/dashboardAnalytics';
 import { DEFAULT_FACILITY_SETTINGS } from '../types/booking';
 import { isOpenPlayBuildFlagEnabled } from '../types/openPlay';
-import { isClubsEnabled } from '../lib/featureFlags';
+import { isClubsEnabled, isRebookEnabled } from '../lib/featureFlags';
 
 export type PortalModuleId =
   | 'overview'
@@ -47,6 +48,7 @@ export type PortalModuleId =
   | 'scan'
   | 'schedule'
   | 'open-play'
+  | 'rebook'
   | 'clubs'
   | 'notifications'
   | 'facilities'
@@ -72,6 +74,7 @@ export function resolvePortalModuleFromPath(
   if (pathname.startsWith('/admin/scan')) return 'scan';
   if (pathname.startsWith('/admin/schedule')) return 'schedule';
   if (pathname.startsWith('/admin/open-play')) return openPlayEnabled ? 'open-play' : 'overview';
+  if (pathname.startsWith('/admin/rebook')) return isRebookEnabled() ? 'rebook' : 'overview';
   if (pathname.startsWith('/admin/clubs')) return clubsEnabled ? 'clubs' : 'overview';
   if (pathname.startsWith('/admin/notifications')) return 'notifications';
   if (pathname.startsWith('/admin/landing-page')) return 'landing-page';
@@ -331,6 +334,9 @@ export const ManagementPortalNav: React.FC<ManagementPortalNavProps> = ({ childr
         { id: 'schedule', label: 'Court Schedule', path: '/admin/schedule', icon: Calendar },
         ...(isOpenPlayBuildFlagEnabled()
           ? [{ id: 'open-play' as const, label: 'Open Play', path: '/admin/open-play', icon: Trophy }]
+          : []),
+        ...(isRebookEnabled()
+          ? [{ id: 'rebook' as const, label: 'Rebook Transfers', path: '/admin/rebook', icon: ArrowLeftRight }]
           : []),
         ...(isClubsEnabled()
           ? [
