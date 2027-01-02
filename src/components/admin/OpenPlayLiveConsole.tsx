@@ -27,6 +27,7 @@ import {
 import {
   computeAutoNextMatchSuggestion,
   suggestNextDoublesMatch,
+  type AutoSuggestAfterCompletionResult,
   type MatchSuggestion,
 } from '../../lib/matchmakingEngine';
 import { formatManilaDateTime, formatManilaTime } from '../../lib/openPlayService';
@@ -59,6 +60,7 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
   const [hasManualOverride, setHasManualOverride] = useState(false);
   const hasManualOverrideRef = useRef(false);
   const selectedCourtIdRef = useRef('');
+  const loadSeqRef = useRef(0);
   const [startingMatch, setStartingMatch] = useState(false);
 
   const setManualOverride = useCallback((value: boolean) => {
@@ -88,33 +90,86 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
     setTimeout(() => setNotice((p) => (p?.text === text ? null : p)), 4500);
   }, []);
 
-  const loadBoard = useCallback(async (): Promise<OpenPlayLiveBoardSnapshot | null> => {
-    const res = await fetchOpenPlayLiveBoard(sessionId);
-    if (res.error) {
-      showMsg('error', res.error);
-      setLoading(false);
-      return null;
-    }
-    if (res.board) {
-      setBoard(res.board);
-      const firstCourtId = res.board.courts[0]?.id ?? '';
-      if (firstCourtId) {
-        setSelectedCourtId((prev) => prev || firstCourtId);
+  const loadBoard = useCallback(
+    async (options?: {
+      completedCourtId?: string | null;
+    }): Promise<{
+      board: OpenPlayLiveBoardSnapshot;
+      autoResult: AutoSuggestAfterCompletionResult;
+    } | null> => {
+      const seq = ++loadSeqRef.current;
+      const res = await fetchOpenPlayLiveBoard(sessionId);
+      if (seq !== loadSeqRef.current) {
+        return null;
+      }
+      if (res.error) {
+        showMsg('error', res.error);
+        setLoading(false);
+        return null;
+      }
+      if (res.board) {
+        setBoard(res.board);
+        const autoResult = computeAutoNextMatchSuggestion({
+          autoMatchmakingEnabled: res.board.session.auto_matchmaking_enabled,
+          sessionStatus: res.board.session.status,
+          hasManualOverride: hasManualOverrideRef.current,
+          rotationMode: res.board.session.rotation_mode,
+          courts: res.board.courts,
+          participants: res.board.participants,
+          matches: res.board.matches,
+          completedCourtId: options?.completedCourtId,
+          preferredCourtId: selectedCourtIdRef.current,
+          winnersStayConsecutiveLimit: res.board.session.winners_stay_consecutive_limit ?? 2,
+        });
+
+        if (autoResult.suggestion) {
+          const sug = autoResult.suggestion;
+          selectedCourtIdRef.current = sug.courtId;
+          setSelectedCourtId(sug.courtId);
+          setSuggestion(sug);
+          setTeamAIds([sug.teamA[0]?.user_id || '', sug.teamA[1]?.user_id || '']);
+          setTeamBIds([sug.teamB[0]?.user_id || '', sug.teamB[1]?.user_id || '']);
+        } else {
+          const firstCourtId = res.board.courts[0]?.id ?? '';
+          if (firstCourtId && !selectedCourtIdRef.current) {
+            selectedCourtIdRef.current = firstCourtId;
+            setSelectedCourtId(firstCourtId);
+          }
+          if (autoResult.reason !== 'manual_override') {
+            setSuggestion(null);
+            setTeamAIds(['', '']);
+            setTeamBIds(['', '']);
+          }
+        }
+
+        setLoading(false);
+        return { board: res.board, autoResult };
       }
       setLoading(false);
-      return res.board;
-    }
-    setLoading(false);
-    return null;
-  }, [sessionId, showMsg]);
+      return null;
+    },
+    [sessionId, showMsg]
+  );
 
   useEffect(() => {
+    setBoard(null);
+    setLoading(true);
+    selectedCourtIdRef.current = '';
+    setSelectedCourtId('');
+    setManualOverride(false);
+    setSuggestion(null);
+    setTeamAIds(['', '']);
+    setTeamBIds(['', '']);
+
     void loadBoard();
     const unsub = subscribeToOpenPlaySessionRealtime(sessionId, () => {
       void loadBoard();
     });
-    return () => unsub();
-  }, [sessionId, loadBoard]);
+    return () => {
+      loadSeqRef.current += 1;
+      unsub();
+    };
+  }, [sessionId, loadBoard, setManualOverride]);
 
   const busyCourtIds = useMemo(() => {
     const set = new Set<string>();
@@ -145,11 +200,15 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
 
   const handleSuggestMatch = () => {
     if (!board) return;
-    const courtId = selectedCourtId || board.courts.find((c) => !busyCourtIds.has(c.id))?.id || board.courts[0]?.id;
+    const courtId =
+      (selectedCourtId && !busyCourtIds.has(selectedCourtId) ? selectedCourtId : null) ||
+      board.courts.find((c) => !busyCourtIds.has(c.id))?.id ||
+      board.courts[0]?.id;
     if (!courtId) {
       showMsg('error', 'No courts assigned to this Open Play session.');
       return;
     }
+    selectedCourtIdRef.current = courtId;
     setSelectedCourtId(courtId);
     const sug = suggestNextDoublesMatch({
       rotationMode: board.session.rotation_mode,
@@ -219,33 +278,17 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
       return;
     }
 
-    const refreshedBoard = await loadBoard();
-    if (!refreshedBoard) {
+    const refreshed = await loadBoard({ completedCourtId: m.court_id });
+    if (!refreshed) {
       showMsg('success', `Match #${m.match_number} completed (${a}–${b}). Player stats updated.`);
       return;
     }
 
-    const autoResult = computeAutoNextMatchSuggestion({
-      autoMatchmakingEnabled: refreshedBoard.session.auto_matchmaking_enabled,
-      hasManualOverride: hasManualOverrideRef.current,
-      rotationMode: refreshedBoard.session.rotation_mode,
-      courts: refreshedBoard.courts,
-      participants: refreshedBoard.participants,
-      matches: refreshedBoard.matches,
-      completedCourtId: m.court_id,
-      preferredCourtId: selectedCourtIdRef.current,
-      winnersStayConsecutiveLimit: refreshedBoard.session.winners_stay_consecutive_limit ?? 2,
-    });
-
+    const { autoResult } = refreshed;
     if (autoResult.suggestion) {
-      const sug = autoResult.suggestion;
-      setSelectedCourtId(sug.courtId);
-      setSuggestion(sug);
-      setTeamAIds([sug.teamA[0]?.user_id || '', sug.teamA[1]?.user_id || '']);
-      setTeamBIds([sug.teamB[0]?.user_id || '', sug.teamB[1]?.user_id || '']);
       showMsg(
         'success',
-        `Match #${m.match_number} completed (${a}–${b}). Next matchup suggested on ${sug.courtName}.`
+        `Match #${m.match_number} completed (${a}–${b}). Next matchup suggested on ${autoResult.suggestion.courtName}.`
       );
     } else if (autoResult.reason === 'manual_override') {
       showMsg(
@@ -548,6 +591,7 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
                 {[0, 1].map((idx) => (
                   <select
                     key={`a-${idx}`}
+                    data-testid={`team-a-player-${idx}`}
                     value={teamAIds[idx]}
                     onChange={(e) => {
                       const next = [...teamAIds] as [string, string];
@@ -574,6 +618,7 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
                 {[0, 1].map((idx) => (
                   <select
                     key={`b-${idx}`}
+                    data-testid={`team-b-player-${idx}`}
                     value={teamBIds[idx]}
                     onChange={(e) => {
                       const next = [...teamBIds] as [string, string];

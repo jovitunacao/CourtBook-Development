@@ -513,7 +513,7 @@ async function main() {
     assert.equal(manualPreserved.reason, 'manual_override');
     assert.equal(manualPreserved.suggestion, null);
 
-    // 10c. Session auto_matchmaking_enabled === false disables auto-suggestion
+    // 10c. Session auto_matchmaking_enabled === false or inactive session status disables auto-suggestion
     const disabled = computeAutoNextMatchSuggestion({
       autoMatchmakingEnabled: false,
       hasManualOverride: false,
@@ -525,6 +525,19 @@ async function main() {
     });
     assert.equal(disabled.reason, 'disabled');
     assert.equal(disabled.suggestion, null);
+
+    const completedSession = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'completed',
+      hasManualOverride: false,
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: participantsAfterCompletion,
+      matches: [completedMatch],
+      completedCourtId: 'c1',
+    });
+    assert.equal(completedSession.reason, 'disabled');
+    assert.equal(completedSession.suggestion, null);
 
     // 10d. Fewer than 4 waiting/checked-in players (resting player is NOT auto-drafted)
     const threeWaitingOneResting: OpenPlayLiveParticipant[] = [
@@ -569,13 +582,14 @@ async function main() {
     assert.equal(noCourt.reason, 'no_free_court');
     assert.equal(noCourt.suggestion, null);
 
-    // 10f. OpenPlayLiveConsole wiring contract
+    // 10f. OpenPlayLiveConsole unified wiring contract (initial load + post-match completion)
     const consoleSrc = fs.readFileSync(
       path.join(ROOT_DIR, 'src/components/admin/OpenPlayLiveConsole.tsx'),
       'utf8'
     );
     assert.equal(consoleSrc.includes('computeAutoNextMatchSuggestion'), true);
-    assert.equal(consoleSrc.includes('const refreshedBoard = await loadBoard();'), true);
+    assert.equal(consoleSrc.includes('sessionStatus: res.board.session.status'), true);
+    assert.equal(consoleSrc.includes('const refreshed = await loadBoard({ completedCourtId: m.court_id });'), true);
     assert.equal(consoleSrc.includes('hasManualOverride: hasManualOverrideRef.current'), true);
     assert.equal(consoleSrc.includes('setManualOverride(true)'), true);
     assert.equal(consoleSrc.includes('setManualOverride(false)'), true);

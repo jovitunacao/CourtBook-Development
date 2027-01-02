@@ -41,6 +41,7 @@
     "test:dashboard": "tsx tests/frontend/owner-dashboard-analytics.test.ts",
     "test:equipment": "tsx tests/frontend/equipment-catalog.test.ts",
     "test:open-play": "tsx tests/frontend/open-play-staff.test.ts",
+    "test:open-play-auto": "tsx tests/browser/open-play-auto-matchmaking-regression.ts",
     "test:open-play-customer": "tsx tests/frontend/open-play-customer.test.ts",
     "test:ecosystem": "tsx tests/frontend/player-clubs-matchmaking.test.ts",
     "test:auth-routing": "tsx tests/frontend/auth-routing.test.ts",

@@ -501,6 +501,7 @@ export type AutoSuggestReason =
 
 export interface AutoSuggestAfterCompletionOptions {
   autoMatchmakingEnabled?: boolean;
+  sessionStatus?: string | null;
   hasManualOverride?: boolean;
   rotationMode: OpenPlayRotationMode;
   courts: Array<{ id: string; name: string }>;
@@ -518,8 +519,9 @@ export interface AutoSuggestAfterCompletionResult {
 }
 
 /**
- * Computes the next matchup suggestion immediately after a match completes.
- * Strictly respects manual overrides, the session auto_matchmaking_enabled flag,
+ * Computes the next matchup suggestion automatically on initial load, board refresh,
+ * or immediately after a match completes.
+ * Strictly respects manual overrides, session status, the auto_matchmaking_enabled flag,
  * court availability, and requires at least 4 eligible waiting/checked-in players.
  */
 export function computeAutoNextMatchSuggestion(
@@ -528,6 +530,7 @@ export function computeAutoNextMatchSuggestion(
 ): AutoSuggestAfterCompletionResult {
   const {
     autoMatchmakingEnabled = true,
+    sessionStatus,
     hasManualOverride = false,
     rotationMode,
     courts,
@@ -543,7 +546,10 @@ export function computeAutoNextMatchSuggestion(
     return { suggestion: null, reason: 'manual_override' };
   }
 
-  if (autoMatchmakingEnabled === false) {
+  if (
+    autoMatchmakingEnabled === false ||
+    (sessionStatus && sessionStatus !== 'published' && sessionStatus !== 'in_progress')
+  ) {
     return { suggestion: null, reason: 'disabled' };
   }
 
