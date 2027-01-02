@@ -19,6 +19,7 @@ import {
   getBusyCourtIds,
   getBusyPlayerIds,
   getEligibleAvailablePlayers,
+  suggestAutomaticNextMatch,
   suggestNextDoublesMatch,
 } from '../../src/lib/matchmakingEngine';
 import {
@@ -30,7 +31,7 @@ import {
   resolveClubMediaUrl,
   slugifyClubName,
 } from '../../src/lib/clubsService';
-import type { OpenPlayLiveParticipant, OpenPlayMatchRecord, PlayerProfile } from '../../src/types/ecosystem';
+import type { OpenPlayLiveBoardSnapshot, OpenPlayLiveParticipant, OpenPlayMatchRecord, PlayerProfile } from '../../src/types/ecosystem';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -186,6 +187,43 @@ async function main() {
     const avgB =
       (sug.teamB[0].verified_rating! + sug.teamB[1].verified_rating!) / 2;
     assert.equal(avgA, avgB, 'Smart balanced should balance team average skill ratings');
+  });
+
+  await test('Automatic suggestions respect session settings, select free courts and refresh after a completed match', () => {
+    const board: OpenPlayLiveBoardSnapshot = {
+      session: {
+        id: 's1', facility_id: 'f1', facility_name: 'QA', title: 'Balanced QA',
+        sport_type: 'Pickleball', status: 'in_progress', rotation_mode: 'smart_balanced',
+        winners_stay_consecutive_limit: 2, start_time: '2026-12-10T09:00:00Z',
+        end_time: '2026-12-10T12:00:00Z', access_scope: 'public', club_id: null,
+        min_skill_level: null, max_skill_level: null, auto_matchmaking_enabled: true,
+      },
+      courts: [{ id: 'c1', name: 'Court 1' }, { id: 'c2', name: 'Court 2' }],
+      participants: ['u1', 'u2', 'u3', 'u4'].map((id) => makeParticipant(id, id)),
+      matches: [],
+    };
+    const now = Date.parse('2026-12-10T10:00:00Z');
+    const first = suggestAutomaticNextMatch(board, 'c2', now);
+    assert.equal(first?.courtId, 'c2');
+    assert.equal(new Set([...first!.teamA, ...first!.teamB].map((p) => p.user_id)).size, 4);
+    board.session.auto_matchmaking_enabled = false;
+    assert.equal(suggestAutomaticNextMatch(board, 'c2', now), null);
+    board.session.auto_matchmaking_enabled = true;
+    board.session.status = 'completed';
+    assert.equal(suggestAutomaticNextMatch(board, 'c2', now), null);
+    board.session.status = 'in_progress';
+    board.matches = [{
+      id: 'm1', session_id: 's1', court_id: 'c2', court_name: 'Court 2',
+      round_number: 1, match_number: 1, rotation_mode: 'smart_balanced', status: 'in_progress',
+      team_a_score: null, team_b_score: null, winning_side: null, version: 1,
+      started_at: '2026-12-10T09:30:00Z', completed_at: null, corrected_at: null, participants: [],
+    }];
+    assert.equal(suggestAutomaticNextMatch(board, 'c2', now)?.courtId, 'c1');
+    board.participants[3].attendance_status = 'playing';
+    assert.equal(suggestAutomaticNextMatch(board, 'c2', now), null);
+    board.matches[0].status = 'completed';
+    board.participants[3].attendance_status = 'waiting';
+    assert.equal(suggestAutomaticNextMatch(board, 'c2', now)?.courtId, 'c2');
   });
 
   await test('4. Winners Stay respects consecutive win limit & King of the Court rotates properly', () => {

@@ -24,7 +24,7 @@ import {
   subscribeToOpenPlaySessionRealtime,
   updateOpenPlayAttendanceStatus,
 } from '../../lib/openPlayLiveService';
-import { suggestNextDoublesMatch, type MatchSuggestion } from '../../lib/matchmakingEngine';
+import { suggestAutomaticNextMatch, suggestNextDoublesMatch, type MatchSuggestion } from '../../lib/matchmakingEngine';
 import { formatManilaDateTime, formatManilaTime } from '../../lib/openPlayService';
 import { getRotationModeLabel } from '../../types/openPlay';
 import type { AttendanceStatus, OpenPlayLiveBoardSnapshot, OpenPlayMatchRecord } from '../../types/ecosystem';
@@ -53,6 +53,7 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
   const [teamAIds, setTeamAIds] = useState<[string, string]>(['', '']);
   const [teamBIds, setTeamBIds] = useState<[string, string]>(['', '']);
   const [startingMatch, setStartingMatch] = useState(false);
+  const [manualTeams, setManualTeams] = useState(false);
 
   // Live Score Entry Map
   const [scoreInputs, setScoreInputs] = useState<Record<string, { a: string; b: string }>>({});
@@ -120,6 +121,27 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
     [board]
   );
 
+  const applySuggestion = useCallback((next: MatchSuggestion) => {
+    setSelectedCourtId(next.courtId);
+    setSuggestion(next);
+    setTeamAIds([next.teamA[0]?.user_id || '', next.teamA[1]?.user_id || '']);
+    setTeamBIds([next.teamB[0]?.user_id || '', next.teamB[1]?.user_id || '']);
+  }, []);
+
+  useEffect(() => {
+    // Recalculate after check-in, score completion, or a remote match update.
+    // Explicit team overrides remain with the organizer until a match starts.
+    if (!board?.session.auto_matchmaking_enabled || startingMatch || manualTeams) return;
+    const next = suggestAutomaticNextMatch(board, selectedCourtId);
+    if (next) {
+      applySuggestion(next);
+    } else {
+      setSuggestion(null);
+      setTeamAIds(['', '']);
+      setTeamBIds(['', '']);
+    }
+  }, [board, selectedCourtId, startingMatch, manualTeams, applySuggestion]);
+
   const handleSuggestMatch = () => {
     if (!board) return;
     const courtId = selectedCourtId || board.courts.find((c) => !busyCourtIds.has(c.id))?.id || board.courts[0]?.id;
@@ -140,9 +162,8 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
       showMsg('error', 'Need at least 4 checked-in / waiting players off-court to suggest a doubles match.');
       return;
     }
-    setSuggestion(sug);
-    setTeamAIds([sug.teamA[0]?.user_id || '', sug.teamA[1]?.user_id || '']);
-    setTeamBIds([sug.teamB[0]?.user_id || '', sug.teamB[1]?.user_id || '']);
+    setManualTeams(false);
+    applySuggestion(sug);
   };
 
   const handleStartMatch = async () => {
@@ -164,6 +185,7 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
       if (!res.success) {
         showMsg('error', res.error || 'Could not start match.');
       } else {
+        setManualTeams(false);
         setSuggestion(null);
         setTeamAIds(['', '']);
         setTeamBIds(['', '']);
@@ -482,6 +504,8 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
                     onChange={(e) => {
                       const next = [...teamAIds] as [string, string];
                       next[idx] = e.target.value;
+                      setManualTeams(true);
+                      setSuggestion(null);
                       setTeamAIds(next);
                     }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
@@ -506,6 +530,8 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
                     onChange={(e) => {
                       const next = [...teamBIds] as [string, string];
                       next[idx] = e.target.value;
+                      setManualTeams(true);
+                      setSuggestion(null);
                       setTeamBIds(next);
                     }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"

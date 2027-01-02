@@ -4,7 +4,7 @@
 // modes while strictly guaranteeing zero duplicate active players or busy courts.
 // ==============================================================================
 
-import type { OpenPlayLiveParticipant, OpenPlayMatchRecord, SelfSkillLevel } from '../types/ecosystem';
+import type { OpenPlayLiveBoardSnapshot, OpenPlayLiveParticipant, OpenPlayMatchRecord, SelfSkillLevel } from '../types/ecosystem';
 import type { OpenPlayRotationMode } from '../types/openPlay';
 
 export interface MatchSuggestion {
@@ -250,6 +250,29 @@ function pickOptimalTeamSplit(
     totalScore: Number(bestComposite.toFixed(4)),
     ...bestDetails,
   };
+}
+
+/** Recommend the next match only when automatic matchmaking is enabled. */
+export function suggestAutomaticNextMatch(
+  board: OpenPlayLiveBoardSnapshot,
+  preferredCourtId: string,
+  nowMs: number = Date.now()
+): MatchSuggestion | null {
+  if (!board.session.auto_matchmaking_enabled ||
+      !['published', 'in_progress'].includes(board.session.status)) return null;
+
+  const busyCourts = getBusyCourtIds(board.matches);
+  const preferredCourt = board.courts.find((court) =>
+    court.id === preferredCourtId && !busyCourts.has(court.id)
+  );
+  return suggestNextDoublesMatch({
+    rotationMode: board.session.rotation_mode,
+    courts: board.courts,
+    targetCourtId: preferredCourt?.id,
+    participants: board.participants,
+    matches: board.matches,
+    winnersStayConsecutiveLimit: board.session.winners_stay_consecutive_limit ?? 2,
+  }, nowMs);
 }
 
 /**
