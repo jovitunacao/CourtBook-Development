@@ -127,6 +127,117 @@ export function getEligibleAvailablePlayers(
 }
 
 /**
+ * Strict automatic matchmaking eligibility:
+ * - Includes ONLY checked_in and waiting participants.
+ * - Excludes resting, registered, withdrawn, no_show, playing, and anyone assigned
+ *   to a scheduled or in_progress match (plus any explicitly reserved player IDs).
+ * - Deduplicates by user_id to protect against malformed snapshots.
+ */
+export function getAutoEligibleWaitingPlayers(
+  participants: OpenPlayLiveParticipant[],
+  matches: OpenPlayMatchRecord[],
+  excludedUserIds?: ReadonlySet<string>
+): OpenPlayLiveParticipant[] {
+  const busyPlayers = getBusyPlayerIds(matches);
+  const seen = new Set<string>();
+  const result: OpenPlayLiveParticipant[] = [];
+  for (const p of participants) {
+    if (seen.has(p.user_id)) continue;
+    if (p.attendance_status !== 'checked_in' && p.attendance_status !== 'waiting') continue;
+    if (busyPlayers.has(p.user_id)) continue;
+    if (excludedUserIds?.has(p.user_id)) continue;
+    seen.add(p.user_id);
+    result.push(p);
+  }
+  return result;
+}
+
+/**
+ * Returns the timestamp (ms) when a waiting player last became eligible to play.
+ * Falls back from last_played_at -> checked_in_at -> nowMs.
+ */
+export function getEffectiveWaitStartMs(p: OpenPlayLiveParticipant, nowMs: number = Date.now()): number {
+  const raw = p.last_played_at || p.checked_in_at;
+  if (!raw) return nowMs;
+  const parsed = Date.parse(raw);
+  return Number.isNaN(parsed) ? nowMs : parsed;
+}
+
+/**
+ * Deterministic fairness comparator for waiting players:
+ * 1. Non-resting before resting (when resting is present in manual pools)
+ * 2. Fewer games played
+ * 3. Longer wait time (earlier last_played_at / checked_in_at)
+ * 4. Earlier queue_position
+ * 5. Lexicographical user_id tie-breaker
+ */
+export function compareWaitingPriority(
+  a: OpenPlayLiveParticipant,
+  b: OpenPlayLiveParticipant,
+  nowMs: number = Date.now()
+): number {
+  const restA = a.attendance_status === 'resting' ? 1 : 0;
+  const restB = b.attendance_status === 'resting' ? 1 : 0;
+  if (restA !== restB) return restA - restB;
+  if (a.games_played !== b.games_played) return a.games_played - b.games_played;
+  const ta = getEffectiveWaitStartMs(a, nowMs);
+  const tb = getEffectiveWaitStartMs(b, nowMs);
+  if (ta !== tb) return ta - tb;
+  const qa = a.queue_position ?? 999999;
+  const qb = b.queue_position ?? 999999;
+  if (qa !== qb) return qa - qb;
+  return a.user_id.localeCompare(b.user_id);
+}
+
+function areFixedPartners(a: OpenPlayLiveParticipant, b: OpenPlayLiveParticipant): boolean {
+  return a.fixed_partner_user_id === b.user_id || b.fixed_partner_user_id === a.user_id;
+}
+
+/**
+ * Groups available players into fixed-partner pairs where both partners are present
+ * and mutually or one-way linked, plus remaining solo players.
+ */
+function buildFixedPartnerUnits(
+  ranked: OpenPlayLiveParticipant[]
+): {
+  pairs: Array<[OpenPlayLiveParticipant, OpenPlayLiveParticipant]>;
+  solos: OpenPlayLiveParticipant[];
+} {
+  const used = new Set<string>();
+  const pairs: Array<[OpenPlayLiveParticipant, OpenPlayLiveParticipant]> = [];
+  const solos: OpenPlayLiveParticipant[] = [];
+  const byId = new Map(ranked.map((p) => [p.user_id, p]));
+
+  // First pass: mutual fixed-partner links take precedence
+  for (const p of ranked) {
+    if (used.has(p.user_id) || !p.fixed_partner_user_id) continue;
+    const partner = byId.get(p.fixed_partner_user_id);
+    if (partner && !used.has(partner.user_id) && partner.fixed_partner_user_id === p.user_id) {
+      pairs.push([p, partner]);
+      used.add(p.user_id);
+      used.add(partner.user_id);
+    }
+  }
+
+  // Second pass: one-way valid fixed-partner links where both players are available
+  for (const p of ranked) {
+    if (used.has(p.user_id) || !p.fixed_partner_user_id) continue;
+    const partner = byId.get(p.fixed_partner_user_id);
+    if (partner && !used.has(partner.user_id)) {
+      pairs.push([p, partner]);
+      used.add(p.user_id);
+      used.add(partner.user_id);
+    }
+  }
+
+  for (const p of ranked) {
+    if (!used.has(p.user_id)) solos.push(p);
+  }
+
+  return { pairs, solos };
+}
+
+/**
  * Computes all 3 possible 2v2 pairings of a 4-player group and picks the best team split.
  */
 function pickOptimalTeamSplit(
@@ -316,16 +427,7 @@ export function suggestNextDoublesMatch(
 
   // Mode 1: Strict Queue / Four-In-Four-Out / Paddle Rack -> oldest waiting 4 players
   if (rotationMode === 'four_in_four_out' || rotationMode === 'paddle_rack') {
-    const queueOrdered = [...available].sort((a, b) => {
-      const restA = a.attendance_status === 'resting' ? 1 : 0;
-      const restB = b.attendance_status === 'resting' ? 1 : 0;
-      if (restA !== restB) return restA - restB;
-      if (a.games_played !== b.games_played) return a.games_played - b.games_played;
-      const ta = a.last_played_at ? Date.parse(a.last_played_at) : 0;
-      const tb = b.last_played_at ? Date.parse(b.last_played_at) : 0;
-      if (ta !== tb) return ta - tb;
-      return (a.queue_position ?? 999) - (b.queue_position ?? 999);
-    });
+    const queueOrdered = [...available].sort((a, b) => compareWaitingPriority(a, b, nowMs));
     const four = queueOrdered.slice(0, 4);
     const split = pickOptimalTeamSplit(four, rotationMode, graphs, maxGamesInPool, maxWaitMs, nowMs);
     return {
@@ -397,10 +499,7 @@ export function suggestNextDoublesMatch(
       const stayingIds = new Set(stayingWinners.map((w) => w.user_id));
       const challengersPool = [...available]
         .filter((p) => !stayingIds.has(p.user_id))
-        .sort((a, b) => {
-          if (a.games_played !== b.games_played) return a.games_played - b.games_played;
-          return (a.queue_position ?? 999) - (b.queue_position ?? 999);
-        });
+        .sort((a, b) => compareWaitingPriority(a, b, nowMs));
       if (challengersPool.length >= 2) {
         const challengers = challengersPool.slice(0, 2);
         return {
@@ -427,20 +526,60 @@ export function suggestNextDoublesMatch(
   }
 
   // Mode 4: Smart Balanced / Hybrid Smart Match / Skill-Based / Social / Fixed Partners
-  // Rank candidates primarily by wait time & fewest games played so top candidate pool stays fair,
-  // then evaluate combinations of the top 10 waiting candidates for maximum fairness & variety.
-  const rankedCandidates = [...available].sort((a, b) => {
-    const restA = a.attendance_status === 'resting' ? 1 : 0;
-    const restB = b.attendance_status === 'resting' ? 1 : 0;
-    if (restA !== restB) return restA - restB;
-    if (a.games_played !== b.games_played) return a.games_played - b.games_played;
-    const ta = a.last_played_at ? Date.parse(a.last_played_at) : 0;
-    const tb = b.last_played_at ? Date.parse(b.last_played_at) : 0;
-    if (ta !== tb) return ta - tb;
-    return (a.queue_position ?? 999) - (b.queue_position ?? 999);
-  });
+  // Rank candidates strictly by fewest games played + wait time + queue position.
+  const rankedCandidates = [...available].sort((a, b) => compareWaitingPriority(a, b, nowMs));
 
+  // Fixed Partners mode: preserve valid fixed-partner pairs as atomic units so multi-court
+  // assignments never split linked partners across different courts.
+  if (rotationMode === 'fixed_partners') {
+    const { pairs, solos } = buildFixedPartnerUnits(rankedCandidates);
+    let teamA: OpenPlayLiveParticipant[] = [];
+    let teamB: OpenPlayLiveParticipant[] = [];
+
+    if (pairs.length >= 2) {
+      teamA = [...pairs[0]];
+      teamB = [...pairs[1]];
+    } else if (pairs.length === 1 && solos.length >= 2) {
+      teamA = [...pairs[0]];
+      teamB = [solos[0], solos[1]];
+    } else {
+      const four = rankedCandidates.slice(0, 4);
+      const fallbackSplit = pickOptimalTeamSplit(four, rotationMode, graphs, maxGamesInPool, maxWaitMs, nowMs);
+      teamA = fallbackSplit.teamA;
+      teamB = fallbackSplit.teamB;
+    }
+
+    const split = pickOptimalTeamSplit(
+      [...teamA, ...teamB],
+      rotationMode,
+      graphs,
+      maxGamesInPool,
+      maxWaitMs,
+      nowMs
+    );
+    const preservesPair =
+      areFixedPartners(teamA[0], teamA[1]) || areFixedPartners(teamB[0], teamB[1]);
+
+    return {
+      courtId: chosenCourt.id,
+      courtName: chosenCourt.name,
+      teamA: preservesPair ? teamA : split.teamA,
+      teamB: preservesPair ? teamB : split.teamB,
+      scoreBreakdown: {
+        ...split,
+        modeApplied: rotationMode,
+        reasonSummary: preservesPair
+          ? 'Fixed partnerships preserved while prioritizing waiting queue and balance.'
+          : 'Balanced teams selected from waiting players (no eligible fixed pairs available).',
+      },
+    };
+  }
+
+  // Anti-starvation guarantee: always anchor the #1 highest-priority waiting player
+  // (fewest games played / longest wait time) into every candidate combination evaluated
+  // so rating outliers can never be skipped indefinitely across rounds.
   const pool = rankedCandidates.slice(0, Math.min(10, rankedCandidates.length));
+  const anchorUserId = rankedCandidates[0]?.user_id;
   let bestCombo: {
     teamA: OpenPlayLiveParticipant[];
     teamB: OpenPlayLiveParticipant[];
@@ -456,8 +595,12 @@ export function suggestNextDoublesMatch(
     for (let j = i + 1; j < pool.length; j++) {
       for (let k = j + 1; k < pool.length; k++) {
         for (let l = k + 1; l < pool.length; l++) {
+          const four = [pool[i], pool[j], pool[k], pool[l]];
+          if (anchorUserId && !four.some((p) => p.user_id === anchorUserId)) {
+            continue;
+          }
           const split = pickOptimalTeamSplit(
-            [pool[i], pool[j], pool[k], pool[l]],
+            four,
             rotationMode,
             graphs,
             maxGamesInPool,
@@ -592,4 +735,316 @@ export function computeAutoNextMatchSuggestion(
     reason: suggestion ? 'suggested' : 'insufficient_players',
   };
 }
+
+export interface CourtManualOverride {
+  teamAIds: [string, string];
+  teamBIds: [string, string];
+}
+
+export interface MultiCourtSuggestionOptions {
+  autoMatchmakingEnabled?: boolean;
+  sessionStatus?: string | null;
+  rotationMode: OpenPlayRotationMode;
+  courts: Array<{ id: string; name: string }>;
+  participants: OpenPlayLiveParticipant[];
+  matches: OpenPlayMatchRecord[];
+  manualOverrides?: Record<string, CourtManualOverride>;
+  targetCourtIds?: string[];
+  prioritizedCourtId?: string | null;
+  winnersStayConsecutiveLimit?: number | null;
+  randomSeed?: number;
+  courtSeeds?: Record<string, number>;
+  preserveSuggestions?: Record<string, MatchSuggestion>;
+}
+
+export interface MultiCourtSuggestionResult {
+  suggestionsByCourt: Record<string, MatchSuggestion>;
+  suggestions: MatchSuggestion[];
+  remainingWaitingQueue: OpenPlayLiveParticipant[];
+  reservedUserIds: Set<string>;
+  freeCourts: Array<{ id: string; name: string }>;
+  eligibleWaitingCount: number;
+  disabledReason: 'disabled' | 'no_free_court' | 'insufficient_players' | null;
+  staleOverrideCourtIds: string[];
+}
+
+function getCourtStayingWinners(
+  courtId: string,
+  matches: OpenPlayMatchRecord[],
+  eligibleById: Map<string, OpenPlayLiveParticipant>,
+  reservedIds: ReadonlySet<string>,
+  winLimit: number
+): OpenPlayLiveParticipant[] {
+  const latestCompletedOnCourt = [...matches]
+    .filter((m) => m.court_id === courtId && m.status === 'completed')
+    .sort((a, b) => b.match_number - a.match_number)[0];
+
+  if (
+    !latestCompletedOnCourt ||
+    !latestCompletedOnCourt.winning_side ||
+    latestCompletedOnCourt.winning_side === 'draw'
+  ) {
+    return [];
+  }
+
+  const winningIds = latestCompletedOnCourt.participants
+    .filter((p) => p.team_side === latestCompletedOnCourt.winning_side)
+    .map((p) => p.user_id);
+
+  if (winningIds.length !== 2) return [];
+
+  const candidates = winningIds
+    .map((id) => (reservedIds.has(id) ? undefined : eligibleById.get(id)))
+    .filter((p): p is OpenPlayLiveParticipant => Boolean(p));
+
+  if (candidates.length === 2 && candidates.every((c) => c.consecutive_wins < winLimit)) {
+    return candidates;
+  }
+  return [];
+}
+
+/**
+ * Generates independent, non-overlapping doubles suggestions for every available court.
+ * Guarantees:
+ * - Zero duplicate players across simultaneous court suggestions and valid manual overrides.
+ * - Strict exclusion of resting, registered-only, withdrawn, no-show, and actively playing players.
+ * - Court-specific Winners Stay / King of the Court holder reservation via a two-pass algorithm.
+ * - Fixed-partner pairs stay together across multi-court assignments in fixed_partners mode.
+ * - Preserves valid unrelated court suggestions during unrelated real-time refreshes.
+ * - Computes the remaining waiting queue after all proposed court assignments.
+ */
+export function suggestMultiCourtMatches(
+  options: MultiCourtSuggestionOptions,
+  nowMs: number = Date.now()
+): MultiCourtSuggestionResult {
+  const {
+    autoMatchmakingEnabled = true,
+    sessionStatus,
+    rotationMode,
+    courts,
+    participants,
+    matches,
+    manualOverrides = {},
+    targetCourtIds,
+    prioritizedCourtId,
+    winnersStayConsecutiveLimit = 2,
+    randomSeed = 42,
+    courtSeeds = {},
+    preserveSuggestions = {},
+  } = options;
+
+  const busyCourts = getBusyCourtIds(matches);
+  const freeCourts = courts.filter((c) => !busyCourts.has(c.id));
+  const freeCourtIdSet = new Set(freeCourts.map((c) => c.id));
+  const waitingEligible = getAutoEligibleWaitingPlayers(participants, matches).sort((a, b) =>
+    compareWaitingPriority(a, b, nowMs)
+  );
+  const eligibleById = new Map(waitingEligible.map((p) => [p.user_id, p]));
+
+  const reservedUserIds = new Set<string>();
+  const staleOverrideCourtIds: string[] = [];
+
+  // Step 1: Reserve players explicitly assigned in valid per-court manual overrides
+  for (const [courtId, override] of Object.entries(manualOverrides)) {
+    if (!override) continue;
+    const selected = [...override.teamAIds, ...override.teamBIds].filter(Boolean);
+    if (!freeCourtIdSet.has(courtId)) {
+      if (selected.length > 0) staleOverrideCourtIds.push(courtId);
+      continue;
+    }
+
+    let isStale = false;
+    const courtSeen = new Set<string>();
+    for (const uid of selected) {
+      if (courtSeen.has(uid) || !eligibleById.has(uid) || reservedUserIds.has(uid)) {
+        isStale = true;
+      } else {
+        courtSeen.add(uid);
+        reservedUserIds.add(uid);
+      }
+    }
+    if (isStale) staleOverrideCourtIds.push(courtId);
+  }
+
+  const isDisabled =
+    autoMatchmakingEnabled === false ||
+    (sessionStatus && sessionStatus !== 'published' && sessionStatus !== 'in_progress');
+
+  if (isDisabled) {
+    return {
+      suggestionsByCourt: {},
+      suggestions: [],
+      remainingWaitingQueue: waitingEligible.filter((p) => !reservedUserIds.has(p.user_id)),
+      reservedUserIds,
+      freeCourts,
+      eligibleWaitingCount: waitingEligible.length,
+      disabledReason: 'disabled',
+      staleOverrideCourtIds,
+    };
+  }
+
+  if (freeCourts.length === 0) {
+    return {
+      suggestionsByCourt: {},
+      suggestions: [],
+      remainingWaitingQueue: waitingEligible.filter((p) => !reservedUserIds.has(p.user_id)),
+      reservedUserIds,
+      freeCourts,
+      eligibleWaitingCount: waitingEligible.length,
+      disabledReason: 'no_free_court',
+      staleOverrideCourtIds,
+    };
+  }
+
+  const targetSet = targetCourtIds ? new Set(targetCourtIds) : null;
+  const suggestionsByCourt: Record<string, MatchSuggestion> = {};
+  const winLimit = Math.max(1, winnersStayConsecutiveLimit ?? 2);
+  const isHoldersMode = rotationMode === 'winners_stay' || rotationMode === 'king_of_the_court';
+
+  // Step 2: Preserve still-valid unrelated court suggestions to avoid churn during realtime updates
+  for (const court of freeCourts) {
+    if (manualOverrides[court.id]) continue;
+    if (targetSet && targetSet.has(court.id)) continue;
+    if (prioritizedCourtId && court.id === prioritizedCourtId) continue;
+    const existing = preserveSuggestions[court.id];
+    if (!existing) continue;
+
+    const existingIds = [...existing.teamA, ...existing.teamB].map((p) => p.user_id);
+    const allDistinctAndAvailable =
+      existingIds.length === 4 &&
+      new Set(existingIds).size === 4 &&
+      existingIds.every((id) => eligibleById.has(id) && !reservedUserIds.has(id));
+
+    if (!allDistinctAndAvailable) continue;
+
+    // Refresh participant references so latest stats/names stay accurate
+    const freshTeamA = existing.teamA.map((p) => eligibleById.get(p.user_id)!);
+    const freshTeamB = existing.teamB.map((p) => eligibleById.get(p.user_id)!);
+    suggestionsByCourt[court.id] = {
+      ...existing,
+      courtName: court.name,
+      teamA: freshTeamA,
+      teamB: freshTeamB,
+    };
+    for (const id of existingIds) reservedUserIds.add(id);
+  }
+
+  // Order courts requiring calculation (prioritized court first, then session order)
+  const courtsToAssign = freeCourts
+    .filter((c) => !manualOverrides[c.id] && !suggestionsByCourt[c.id])
+    .filter((c) => !targetSet || targetSet.has(c.id))
+    .sort((a, b) => {
+      if (prioritizedCourtId) {
+        if (a.id === prioritizedCourtId) return -1;
+        if (b.id === prioritizedCourtId) return 1;
+      }
+      return 0;
+    });
+
+  // Step 3 (Two-pass Winners Stay / King of the Court):
+  // Pass A reserves each court's winning pair to THEIR OWN court before challengers are picked,
+  // preventing Court 1 from accidentally stealing Court 2's staying winners as challengers.
+  const reservedHoldersByCourt = new Map<string, OpenPlayLiveParticipant[]>();
+  if (isHoldersMode) {
+    for (const court of courtsToAssign) {
+      const holders = getCourtStayingWinners(
+        court.id,
+        matches,
+        eligibleById,
+        reservedUserIds,
+        winLimit
+      );
+      if (holders.length === 2) {
+        reservedHoldersByCourt.set(court.id, holders);
+        reservedUserIds.add(holders[0].user_id);
+        reservedUserIds.add(holders[1].user_id);
+      }
+    }
+  }
+
+  // Pass B: Build independent suggestions for each open court without duplicating any player
+  for (const court of courtsToAssign) {
+    const holders = reservedHoldersByCourt.get(court.id);
+
+    if (holders && holders.length === 2) {
+      const challengersPool = waitingEligible.filter((p) => !reservedUserIds.has(p.user_id));
+      if (challengersPool.length >= 2) {
+        const challengers = challengersPool.slice(0, 2);
+        reservedUserIds.add(challengers[0].user_id);
+        reservedUserIds.add(challengers[1].user_id);
+        suggestionsByCourt[court.id] = {
+          courtId: court.id,
+          courtName: court.name,
+          teamA: holders,
+          teamB: challengers,
+          scoreBreakdown: {
+            totalScore: 0.95,
+            skillBalanceScore: 0.85,
+            waitTimeScore: 0.9,
+            partnerVarietyScore: 0.7,
+            opponentVarietyScore: 0.9,
+            gameBalanceScore: 0.8,
+            modeApplied: rotationMode,
+            reasonSummary:
+              rotationMode === 'king_of_the_court'
+                ? 'Court winners hold the court vs top waiting challengers.'
+                : `Winners stay on court (under ${winLimit}-win cap) against next waiting challengers.`,
+          },
+        };
+        continue;
+      } else {
+        // Release holders back into the general pool if fewer than 2 challengers remain
+        reservedUserIds.delete(holders[0].user_id);
+        reservedUserIds.delete(holders[1].user_id);
+      }
+    }
+
+    const courtAvailable = waitingEligible.filter((p) => !reservedUserIds.has(p.user_id));
+    if (courtAvailable.length < 4) continue;
+
+    const sug = suggestNextDoublesMatch(
+      {
+        rotationMode,
+        courts,
+        participants: courtAvailable,
+        matches,
+        targetCourtId: court.id,
+        winnersStayConsecutiveLimit: winLimit,
+        randomSeed: courtSeeds[court.id] ?? randomSeed + courts.indexOf(court) * 17,
+      },
+      nowMs
+    );
+
+    if (sug) {
+      const ids = [...sug.teamA, ...sug.teamB].map((p) => p.user_id);
+      if (ids.length === 4 && new Set(ids).size === 4) {
+        suggestionsByCourt[court.id] = sug;
+        for (const id of ids) reservedUserIds.add(id);
+      }
+    }
+  }
+
+  const orderedSuggestions = freeCourts
+    .map((c) => suggestionsByCourt[c.id])
+    .filter((s): s is MatchSuggestion => Boolean(s));
+
+  const remainingWaitingQueue = waitingEligible.filter((p) => !reservedUserIds.has(p.user_id));
+
+  let disabledReason: MultiCourtSuggestionResult['disabledReason'] = null;
+  if (orderedSuggestions.length === 0 && Object.keys(manualOverrides).length === 0) {
+    disabledReason = waitingEligible.length < 4 ? 'insufficient_players' : null;
+  }
+
+  return {
+    suggestionsByCourt,
+    suggestions: orderedSuggestions,
+    remainingWaitingQueue,
+    reservedUserIds,
+    freeCourts,
+    eligibleWaitingCount: waitingEligible.length,
+    disabledReason,
+    staleOverrideCourtIds,
+  };
+}
+
 

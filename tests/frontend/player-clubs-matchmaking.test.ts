@@ -17,10 +17,12 @@ import {
 } from '../../src/lib/featureFlags';
 import {
   computeAutoNextMatchSuggestion,
+  getAutoEligibleWaitingPlayers,
   getBusyCourtIds,
   getBusyPlayerIds,
   getEligibleAvailablePlayers,
   suggestAutomaticNextMatch,
+  suggestMultiCourtMatches,
   suggestNextDoublesMatch,
 } from '../../src/lib/matchmakingEngine';
 import {
@@ -582,19 +584,404 @@ async function main() {
     assert.equal(noCourt.reason, 'no_free_court');
     assert.equal(noCourt.suggestion, null);
 
-    // 10f. OpenPlayLiveConsole unified wiring contract (initial load + post-match completion)
+    // 10f. OpenPlayLiveConsole unified multi-court wiring contract (initial load + post-match completion)
     const consoleSrc = fs.readFileSync(
       path.join(ROOT_DIR, 'src/components/admin/OpenPlayLiveConsole.tsx'),
       'utf8'
     );
-    assert.equal(consoleSrc.includes('computeAutoNextMatchSuggestion'), true);
-    assert.equal(consoleSrc.includes('sessionStatus: res.board.session.status'), true);
-    assert.equal(consoleSrc.includes('const refreshed = await loadBoard({ completedCourtId: m.court_id });'), true);
-    assert.equal(consoleSrc.includes('hasManualOverride: hasManualOverrideRef.current'), true);
-    assert.equal(consoleSrc.includes('setManualOverride(true)'), true);
-    assert.equal(consoleSrc.includes('setManualOverride(false)'), true);
+    assert.equal(consoleSrc.includes('suggestMultiCourtMatches'), true);
+    assert.equal(consoleSrc.includes('sessionStatus: nextBoard.session.status'), true);
+    assert.equal(consoleSrc.includes('completedCourtId: m.court_id'), true);
+    assert.equal(consoleSrc.includes('manualOverrideCourtsRef.current'), true);
     assert.equal(consoleSrc.includes('manual-override-indicator'), true);
     assert.equal(consoleSrc.includes('Manual lineup override preserved.'), true);
+    assert.equal(consoleSrc.includes('remaining-waiting-queue'), true);
+  });
+
+  await test('11. Multi-court matchmaking: 1 court/4 players, 2 courts/8 players, 3 courts/14 players with zero duplicates', () => {
+    const now = Date.parse('2026-12-10T10:30:00Z');
+
+    // 1 court, 4 eligible players
+    const oneCourt = suggestMultiCourtMatches(
+      {
+        autoMatchmakingEnabled: true,
+        sessionStatus: 'in_progress',
+        rotationMode: 'smart_balanced',
+        courts: [{ id: 'c1', name: 'Court 1' }],
+        participants: ['u1', 'u2', 'u3', 'u4'].map((id, i) =>
+          makeParticipant(id, `P${i + 1}`, { queue_position: i + 1 })
+        ),
+        matches: [],
+      },
+      now
+    );
+    assert.equal(oneCourt.suggestions.length, 1);
+    assert.equal(oneCourt.remainingWaitingQueue.length, 0);
+    const ids1 = oneCourt.suggestions.flatMap((s) => [...s.teamA, ...s.teamB].map((p) => p.user_id));
+    assert.equal(new Set(ids1).size, 4);
+
+    // 2 courts, 8 eligible players
+    const twoCourts = suggestMultiCourtMatches(
+      {
+        autoMatchmakingEnabled: true,
+        sessionStatus: 'in_progress',
+        rotationMode: 'smart_balanced',
+        courts: [
+          { id: 'c1', name: 'Court 1' },
+          { id: 'c2', name: 'Court 2' },
+        ],
+        participants: Array.from({ length: 8 }, (_, i) =>
+          makeParticipant(`u${i + 1}`, `P${i + 1}`, {
+            skill_level: i % 2 === 0 ? 'advanced' : 'beginner',
+            verified_rating: i % 2 === 0 ? 3 : 1,
+            queue_position: i + 1,
+          })
+        ),
+        matches: [],
+      },
+      now
+    );
+    assert.equal(twoCourts.suggestions.length, 2);
+    assert.equal(twoCourts.remainingWaitingQueue.length, 0);
+    const ids2 = twoCourts.suggestions.flatMap((s) => [...s.teamA, ...s.teamB].map((p) => p.user_id));
+    assert.equal(ids2.length, 8);
+    assert.equal(new Set(ids2).size, 8, 'No duplicate players across 2 court suggestions');
+
+    // 3 courts, 14 eligible players -> 3 full suggestions (12 players) + 2 waiting queue
+    const threeCourts = suggestMultiCourtMatches(
+      {
+        autoMatchmakingEnabled: true,
+        sessionStatus: 'in_progress',
+        rotationMode: 'smart_balanced',
+        courts: [
+          { id: 'c1', name: 'Court 1' },
+          { id: 'c2', name: 'Court 2' },
+          { id: 'c3', name: 'Court 3' },
+        ],
+        participants: Array.from({ length: 14 }, (_, i) =>
+          makeParticipant(`u${i + 1}`, `P${i + 1}`, {
+            queue_position: i + 1,
+            games_played: i < 12 ? 0 : 2,
+          })
+        ),
+        matches: [],
+      },
+      now
+    );
+    assert.equal(threeCourts.suggestions.length, 3);
+    const ids3 = threeCourts.suggestions.flatMap((s) => [...s.teamA, ...s.teamB].map((p) => p.user_id));
+    assert.equal(ids3.length, 12);
+    assert.equal(new Set(ids3).size, 12, 'No duplicate players across 3 court suggestions');
+    assert.equal(threeCourts.remainingWaitingQueue.length, 2);
+    assert.deepEqual(
+      threeCourts.remainingWaitingQueue.map((p) => p.user_id).sort(),
+      ['u13', 'u14']
+    );
+  });
+
+  await test('12. Strict eligibility excludes resting, registered, withdrawn, no_show, and active match players', () => {
+    const activeMatch: OpenPlayMatchRecord = {
+      id: 'm-act',
+      session_id: 's1',
+      court_id: 'c1',
+      court_name: 'Court 1',
+      round_number: 1,
+      match_number: 1,
+      rotation_mode: 'smart_balanced',
+      status: 'scheduled',
+      team_a_score: null,
+      team_b_score: null,
+      winning_side: null,
+      version: 1,
+      started_at: '2026-12-10T10:00:00Z',
+      completed_at: null,
+      corrected_at: null,
+      participants: [
+        { user_id: 'u-sched', display_name: 'ScheduledPlayer', team_side: 'team_a', skill_level: 'intermediate' },
+      ],
+    };
+
+    const participants = [
+      makeParticipant('u-w1', 'Wait1', { attendance_status: 'waiting' }),
+      makeParticipant('u-w2', 'Wait2', { attendance_status: 'checked_in' }),
+      makeParticipant('u-w3', 'Wait3', { attendance_status: 'waiting' }),
+      makeParticipant('u-rest', 'Resting', { attendance_status: 'resting' }),
+      makeParticipant('u-reg', 'Registered', { attendance_status: 'registered' }),
+      makeParticipant('u-wd', 'Withdrawn', { attendance_status: 'withdrawn' }),
+      makeParticipant('u-ns', 'NoShow', { attendance_status: 'no_show' }),
+      makeParticipant('u-play', 'Playing', { attendance_status: 'playing' }),
+      makeParticipant('u-sched', 'ScheduledPlayer', { attendance_status: 'waiting' }),
+      makeParticipant('u-w1', 'Wait1Duplicate', { attendance_status: 'waiting' }),
+    ];
+
+    const eligible = getAutoEligibleWaitingPlayers(participants, [activeMatch]);
+    assert.deepEqual(
+      eligible.map((p) => p.user_id),
+      ['u-w1', 'u-w2', 'u-w3']
+    );
+
+    const res = suggestMultiCourtMatches({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'in_progress',
+      rotationMode: 'smart_balanced',
+      courts: [
+        { id: 'c1', name: 'Court 1' },
+        { id: 'c2', name: 'Court 2' },
+      ],
+      participants,
+      matches: [activeMatch],
+    });
+    assert.equal(res.suggestions.length, 0);
+    assert.equal(res.disabledReason, 'insufficient_players');
+    assert.equal(res.remainingWaitingQueue.length, 3);
+  });
+
+  await test('13. Per-court manual overrides reserve players exclusively and detect stale overrides', () => {
+    const participants = Array.from({ length: 8 }, (_, i) =>
+      makeParticipant(`u${i + 1}`, `P${i + 1}`, { queue_position: i + 1 })
+    );
+    const courts = [
+      { id: 'c1', name: 'Court 1' },
+      { id: 'c2', name: 'Court 2' },
+    ];
+
+    const res = suggestMultiCourtMatches({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'in_progress',
+      rotationMode: 'smart_balanced',
+      courts,
+      participants,
+      matches: [],
+      manualOverrides: {
+        c1: { teamAIds: ['u1', 'u2'], teamBIds: ['u3', 'u4'] },
+      },
+    });
+
+    assert.equal(res.suggestionsByCourt['c1'], undefined, 'Overridden court must not be overwritten');
+    assert.ok(res.suggestionsByCourt['c2'], 'Non-overridden court should still auto-suggest');
+    const c2Ids = [...res.suggestionsByCourt['c2'].teamA, ...res.suggestionsByCourt['c2'].teamB].map(
+      (p) => p.user_id
+    );
+    assert.deepEqual(c2Ids.sort(), ['u5', 'u6', 'u7', 'u8']);
+    assert.deepEqual(res.staleOverrideCourtIds, []);
+
+    // If a manually selected player becomes resting, override is flagged stale
+    const withResting = participants.map((p) =>
+      p.user_id === 'u2' ? { ...p, attendance_status: 'resting' as const } : p
+    );
+    const staleRes = suggestMultiCourtMatches({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'in_progress',
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: withResting,
+      matches: [],
+      manualOverrides: {
+        c1: { teamAIds: ['u1', 'u2'], teamBIds: ['u3', 'u4'] },
+      },
+    });
+    assert.deepEqual(staleRes.staleOverrideCourtIds, ['c1']);
+  });
+
+  await test('14. Multi-court Winners Stay keeps each court winners on their own court without cross-stealing', () => {
+    const courts = [
+      { id: 'c1', name: 'Court 1' },
+      { id: 'c2', name: 'Court 2' },
+    ];
+    const matches: OpenPlayMatchRecord[] = [
+      {
+        id: 'm1',
+        session_id: 's1',
+        court_id: 'c1',
+        court_name: 'Court 1',
+        round_number: 1,
+        match_number: 1,
+        rotation_mode: 'winners_stay',
+        status: 'completed',
+        team_a_score: 11,
+        team_b_score: 8,
+        winning_side: 'team_a',
+        version: 2,
+        started_at: '2026-12-10T09:00:00Z',
+        completed_at: '2026-12-10T09:15:00Z',
+        corrected_at: null,
+        participants: [
+          { user_id: 'w1', display_name: 'W1', team_side: 'team_a', skill_level: 'intermediate' },
+          { user_id: 'w2', display_name: 'W2', team_side: 'team_a', skill_level: 'intermediate' },
+          { user_id: 'l1', display_name: 'L1', team_side: 'team_b', skill_level: 'intermediate' },
+          { user_id: 'l2', display_name: 'L2', team_side: 'team_b', skill_level: 'intermediate' },
+        ],
+      },
+      {
+        id: 'm2',
+        session_id: 's1',
+        court_id: 'c2',
+        court_name: 'Court 2',
+        round_number: 1,
+        match_number: 2,
+        rotation_mode: 'winners_stay',
+        status: 'completed',
+        team_a_score: 11,
+        team_b_score: 6,
+        winning_side: 'team_b',
+        version: 2,
+        started_at: '2026-12-10T09:00:00Z',
+        completed_at: '2026-12-10T09:16:00Z',
+        corrected_at: null,
+        participants: [
+          { user_id: 'l3', display_name: 'L3', team_side: 'team_a', skill_level: 'intermediate' },
+          { user_id: 'l4', display_name: 'L4', team_side: 'team_a', skill_level: 'intermediate' },
+          { user_id: 'w3', display_name: 'W3', team_side: 'team_b', skill_level: 'intermediate' },
+          { user_id: 'w4', display_name: 'W4', team_side: 'team_b', skill_level: 'intermediate' },
+        ],
+      },
+    ];
+    const participants: OpenPlayLiveParticipant[] = [
+      makeParticipant('w1', 'W1', { games_played: 1, consecutive_wins: 1 }),
+      makeParticipant('w2', 'W2', { games_played: 1, consecutive_wins: 1 }),
+      makeParticipant('w3', 'W3', { games_played: 1, consecutive_wins: 1 }),
+      makeParticipant('w4', 'W4', { games_played: 1, consecutive_wins: 1 }),
+      makeParticipant('ch1', 'C1', { games_played: 0, queue_position: 1 }),
+      makeParticipant('ch2', 'C2', { games_played: 0, queue_position: 2 }),
+      makeParticipant('ch3', 'C3', { games_played: 0, queue_position: 3 }),
+      makeParticipant('ch4', 'C4', { games_played: 0, queue_position: 4 }),
+    ];
+
+    const res = suggestMultiCourtMatches({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'in_progress',
+      rotationMode: 'winners_stay',
+      courts,
+      participants,
+      matches,
+      winnersStayConsecutiveLimit: 2,
+    });
+
+    assert.equal(res.suggestions.length, 2);
+    assert.deepEqual(
+      res.suggestionsByCourt['c1'].teamA.map((p) => p.user_id).sort(),
+      ['w1', 'w2'],
+      'Court 1 winners must hold Court 1'
+    );
+    assert.deepEqual(
+      res.suggestionsByCourt['c2'].teamA.map((p) => p.user_id).sort(),
+      ['w3', 'w4'],
+      'Court 2 winners must hold Court 2 (not stolen as challengers on Court 1)'
+    );
+    const allAssigned = res.suggestions.flatMap((s) => [...s.teamA, ...s.teamB].map((p) => p.user_id));
+    assert.equal(new Set(allAssigned).size, 8);
+  });
+
+  await test('15. Queue starvation prevention anchors longest-waiting rating outlier & preserves fixed pairs', () => {
+    const now = Date.parse('2026-12-10T11:00:00Z');
+    const participants: OpenPlayLiveParticipant[] = [
+      makeParticipant('outlier', 'CompetitiveOutlier', {
+        skill_level: 'competitive',
+        verified_rating: 4,
+        games_played: 0,
+        checked_in_at: '2026-12-10T09:00:00Z',
+        queue_position: 1,
+      }),
+      ...Array.from({ length: 7 }, (_, i) =>
+        makeParticipant(`mid${i + 1}`, `Mid${i + 1}`, {
+          skill_level: 'intermediate',
+          verified_rating: 2,
+          games_played: 0,
+          checked_in_at: `2026-12-10T09:${10 + i}:00Z`,
+          queue_position: i + 2,
+        })
+      ),
+    ];
+
+    const sug = suggestNextDoublesMatch(
+      {
+        rotationMode: 'skill_based',
+        courts: [{ id: 'c1', name: 'Court 1' }],
+        participants,
+        matches: [],
+      },
+      now
+    );
+    assert.ok(sug);
+    const picked = [...sug.teamA, ...sug.teamB].map((p) => p.user_id);
+    assert.equal(
+      picked.includes('outlier'),
+      true,
+      'Longest-waiting / fewest-games outlier player must not starve indefinitely'
+    );
+
+    // Fixed partners stay paired together across 2 simultaneous courts
+    const fpPlayers: OpenPlayLiveParticipant[] = [
+      makeParticipant('fp1a', 'FP1A', { fixed_partner_user_id: 'fp1b', queue_position: 1 }),
+      makeParticipant('fp2a', 'FP2A', { fixed_partner_user_id: 'fp2b', queue_position: 2 }),
+      makeParticipant('fp3a', 'FP3A', { fixed_partner_user_id: 'fp3b', queue_position: 3 }),
+      makeParticipant('fp4a', 'FP4A', { fixed_partner_user_id: 'fp4b', queue_position: 4 }),
+      makeParticipant('fp1b', 'FP1B', { fixed_partner_user_id: 'fp1a', queue_position: 5 }),
+      makeParticipant('fp2b', 'FP2B', { fixed_partner_user_id: 'fp2a', queue_position: 6 }),
+      makeParticipant('fp3b', 'FP3B', { fixed_partner_user_id: 'fp3a', queue_position: 7 }),
+      makeParticipant('fp4b', 'FP4B', { fixed_partner_user_id: 'fp4a', queue_position: 8 }),
+    ];
+    const fpRes = suggestMultiCourtMatches(
+      {
+        autoMatchmakingEnabled: true,
+        sessionStatus: 'in_progress',
+        rotationMode: 'fixed_partners',
+        courts: [
+          { id: 'c1', name: 'Court 1' },
+          { id: 'c2', name: 'Court 2' },
+        ],
+        participants: fpPlayers,
+        matches: [],
+      },
+      now
+    );
+    assert.equal(fpRes.suggestions.length, 2);
+    for (const s of fpRes.suggestions) {
+      assert.equal(s.teamA[0].fixed_partner_user_id, s.teamA[1].user_id);
+      assert.equal(s.teamB[0].fixed_partner_user_id, s.teamB[1].user_id);
+    }
+  });
+
+  await test('16. Unrelated real-time refresh preserves valid court suggestions without churn', () => {
+    const courts = [
+      { id: 'c1', name: 'Court 1' },
+      { id: 'c2', name: 'Court 2' },
+    ];
+    const initialParticipants = Array.from({ length: 8 }, (_, i) =>
+      makeParticipant(`u${i + 1}`, `P${i + 1}`, { queue_position: i + 1 })
+    );
+    const first = suggestMultiCourtMatches({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'in_progress',
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: initialParticipants,
+      matches: [],
+    });
+    const c1Before = [...first.suggestionsByCourt['c1'].teamA, ...first.suggestionsByCourt['c1'].teamB]
+      .map((p) => p.user_id);
+
+    // Simulate a new player checking in (unrelated update)
+    const afterCheckin = [
+      ...initialParticipants,
+      makeParticipant('u9', 'NewPlayer', { queue_position: 9, checked_in_at: '2026-12-10T09:59:00Z' }),
+    ];
+    const refreshed = suggestMultiCourtMatches({
+      autoMatchmakingEnabled: true,
+      sessionStatus: 'in_progress',
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: afterCheckin,
+      matches: [],
+      preserveSuggestions: first.suggestionsByCourt,
+    });
+    const c1After = [...refreshed.suggestionsByCourt['c1'].teamA, ...refreshed.suggestionsByCourt['c1'].teamB]
+      .map((p) => p.user_id);
+    assert.deepEqual(c1After, c1Before, 'Valid unrelated Court 1 suggestion must stay steady');
+    assert.deepEqual(
+      refreshed.remainingWaitingQueue.map((p) => p.user_id),
+      ['u9']
+    );
   });
 
   console.log(`\n=== Results: ${passed} passed, ${failed} failed ===\n`);

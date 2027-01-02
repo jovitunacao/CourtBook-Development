@@ -10,10 +10,7 @@ const ARTIFACT_SCREENSHOT_DIR = path.resolve(
 );
 const SAVE_SCREENSHOTS = process.env.SAVE_SCREENSHOTS === '1';
 
-async function loadPlaywright(): Promise<any> {
-  const pwPath = '/usr/local/share/bun-global/node_modules/playwright/index.mjs';
-  return await import(/* @vite-ignore */ pwPath);
-}
+import { loadPlaywright } from './loadPlaywright';
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
