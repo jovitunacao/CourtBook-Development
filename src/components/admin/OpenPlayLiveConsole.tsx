@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -24,7 +24,11 @@ import {
   subscribeToOpenPlaySessionRealtime,
   updateOpenPlayAttendanceStatus,
 } from '../../lib/openPlayLiveService';
-import { suggestAutomaticNextMatch, suggestNextDoublesMatch, type MatchSuggestion } from '../../lib/matchmakingEngine';
+import {
+  computeAutoNextMatchSuggestion,
+  suggestNextDoublesMatch,
+  type MatchSuggestion,
+} from '../../lib/matchmakingEngine';
 import { formatManilaDateTime, formatManilaTime } from '../../lib/openPlayService';
 import { getRotationModeLabel } from '../../types/openPlay';
 import type { AttendanceStatus, OpenPlayLiveBoardSnapshot, OpenPlayMatchRecord } from '../../types/ecosystem';
@@ -52,8 +56,19 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
   const [suggestion, setSuggestion] = useState<MatchSuggestion | null>(null);
   const [teamAIds, setTeamAIds] = useState<[string, string]>(['', '']);
   const [teamBIds, setTeamBIds] = useState<[string, string]>(['', '']);
+  const [hasManualOverride, setHasManualOverride] = useState(false);
+  const hasManualOverrideRef = useRef(false);
+  const selectedCourtIdRef = useRef('');
   const [startingMatch, setStartingMatch] = useState(false);
-  const [manualTeams, setManualTeams] = useState(false);
+
+  const setManualOverride = useCallback((value: boolean) => {
+    hasManualOverrideRef.current = value;
+    setHasManualOverride(value);
+  }, []);
+
+  useEffect(() => {
+    selectedCourtIdRef.current = selectedCourtId;
+  }, [selectedCourtId]);
 
   // Live Score Entry Map
   const [scoreInputs, setScoreInputs] = useState<Record<string, { a: string; b: string }>>({});
@@ -73,18 +88,25 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
     setTimeout(() => setNotice((p) => (p?.text === text ? null : p)), 4500);
   }, []);
 
-  const loadBoard = useCallback(async () => {
+  const loadBoard = useCallback(async (): Promise<OpenPlayLiveBoardSnapshot | null> => {
     const res = await fetchOpenPlayLiveBoard(sessionId);
     if (res.error) {
       showMsg('error', res.error);
-    } else if (res.board) {
+      setLoading(false);
+      return null;
+    }
+    if (res.board) {
       setBoard(res.board);
-      if (!selectedCourtId && res.board.courts.length > 0) {
-        setSelectedCourtId(res.board.courts[0].id);
+      const firstCourtId = res.board.courts[0]?.id ?? '';
+      if (firstCourtId) {
+        setSelectedCourtId((prev) => prev || firstCourtId);
       }
+      setLoading(false);
+      return res.board;
     }
     setLoading(false);
-  }, [sessionId, selectedCourtId, showMsg]);
+    return null;
+  }, [sessionId, showMsg]);
 
   useEffect(() => {
     void loadBoard();
@@ -121,27 +143,6 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
     [board]
   );
 
-  const applySuggestion = useCallback((next: MatchSuggestion) => {
-    setSelectedCourtId(next.courtId);
-    setSuggestion(next);
-    setTeamAIds([next.teamA[0]?.user_id || '', next.teamA[1]?.user_id || '']);
-    setTeamBIds([next.teamB[0]?.user_id || '', next.teamB[1]?.user_id || '']);
-  }, []);
-
-  useEffect(() => {
-    // Recalculate after check-in, score completion, or a remote match update.
-    // Explicit team overrides remain with the organizer until a match starts.
-    if (!board?.session.auto_matchmaking_enabled || startingMatch || manualTeams) return;
-    const next = suggestAutomaticNextMatch(board, selectedCourtId);
-    if (next) {
-      applySuggestion(next);
-    } else {
-      setSuggestion(null);
-      setTeamAIds(['', '']);
-      setTeamBIds(['', '']);
-    }
-  }, [board, selectedCourtId, startingMatch, manualTeams, applySuggestion]);
-
   const handleSuggestMatch = () => {
     if (!board) return;
     const courtId = selectedCourtId || board.courts.find((c) => !busyCourtIds.has(c.id))?.id || board.courts[0]?.id;
@@ -162,8 +163,10 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
       showMsg('error', 'Need at least 4 checked-in / waiting players off-court to suggest a doubles match.');
       return;
     }
-    setManualTeams(false);
-    applySuggestion(sug);
+    setManualOverride(false);
+    setSuggestion(sug);
+    setTeamAIds([sug.teamA[0]?.user_id || '', sug.teamA[1]?.user_id || '']);
+    setTeamBIds([sug.teamB[0]?.user_id || '', sug.teamB[1]?.user_id || '']);
   };
 
   const handleStartMatch = async () => {
@@ -185,7 +188,7 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
       if (!res.success) {
         showMsg('error', res.error || 'Could not start match.');
       } else {
-        setManualTeams(false);
+        setManualOverride(false);
         setSuggestion(null);
         setTeamAIds(['', '']);
         setTeamBIds(['', '']);
@@ -211,10 +214,46 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
       teamBScore: b,
       expectedVersion: m.version,
     });
-    if (!res.success) showMsg('error', res.error || 'Could not record match result.');
-    else {
+    if (!res.success) {
+      showMsg('error', res.error || 'Could not record match result.');
+      return;
+    }
+
+    const refreshedBoard = await loadBoard();
+    if (!refreshedBoard) {
       showMsg('success', `Match #${m.match_number} completed (${a}–${b}). Player stats updated.`);
-      await loadBoard();
+      return;
+    }
+
+    const autoResult = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: refreshedBoard.session.auto_matchmaking_enabled,
+      hasManualOverride: hasManualOverrideRef.current,
+      rotationMode: refreshedBoard.session.rotation_mode,
+      courts: refreshedBoard.courts,
+      participants: refreshedBoard.participants,
+      matches: refreshedBoard.matches,
+      completedCourtId: m.court_id,
+      preferredCourtId: selectedCourtIdRef.current,
+      winnersStayConsecutiveLimit: refreshedBoard.session.winners_stay_consecutive_limit ?? 2,
+    });
+
+    if (autoResult.suggestion) {
+      const sug = autoResult.suggestion;
+      setSelectedCourtId(sug.courtId);
+      setSuggestion(sug);
+      setTeamAIds([sug.teamA[0]?.user_id || '', sug.teamA[1]?.user_id || '']);
+      setTeamBIds([sug.teamB[0]?.user_id || '', sug.teamB[1]?.user_id || '']);
+      showMsg(
+        'success',
+        `Match #${m.match_number} completed (${a}–${b}). Next matchup suggested on ${sug.courtName}.`
+      );
+    } else if (autoResult.reason === 'manual_override') {
+      showMsg(
+        'success',
+        `Match #${m.match_number} completed (${a}–${b}). Manual lineup override preserved.`
+      );
+    } else {
+      showMsg('success', `Match #${m.match_number} completed (${a}–${b}). Player stats updated.`);
     }
   };
 
@@ -494,6 +533,15 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
               </div>
             )}
 
+            {hasManualOverride && (
+              <div
+                data-testid="manual-override-indicator"
+                className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 flex items-center justify-between gap-2"
+              >
+                <span>Manual lineup override active — auto-suggestions will not replace your selection.</span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                 <p className="font-extrabold text-[#051332]">Team A</p>
@@ -504,9 +552,9 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
                     onChange={(e) => {
                       const next = [...teamAIds] as [string, string];
                       next[idx] = e.target.value;
-                      setManualTeams(true);
-                      setSuggestion(null);
                       setTeamAIds(next);
+                      setSuggestion(null);
+                      setManualOverride(true);
                     }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
                   >
@@ -530,9 +578,9 @@ export const OpenPlayLiveConsole: React.FC<OpenPlayLiveConsoleProps> = ({
                     onChange={(e) => {
                       const next = [...teamBIds] as [string, string];
                       next[idx] = e.target.value;
-                      setManualTeams(true);
-                      setSuggestion(null);
                       setTeamBIds(next);
+                      setSuggestion(null);
+                      setManualOverride(true);
                     }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
                   >

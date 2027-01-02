@@ -491,3 +491,99 @@ export function suggestNextDoublesMatch(
     },
   };
 }
+
+export type AutoSuggestReason =
+  | 'suggested'
+  | 'manual_override'
+  | 'disabled'
+  | 'no_free_court'
+  | 'insufficient_players';
+
+export interface AutoSuggestAfterCompletionOptions {
+  autoMatchmakingEnabled?: boolean;
+  hasManualOverride?: boolean;
+  rotationMode: OpenPlayRotationMode;
+  courts: Array<{ id: string; name: string }>;
+  participants: OpenPlayLiveParticipant[];
+  matches: OpenPlayMatchRecord[];
+  completedCourtId?: string | null;
+  preferredCourtId?: string | null;
+  winnersStayConsecutiveLimit?: number | null;
+  randomSeed?: number;
+}
+
+export interface AutoSuggestAfterCompletionResult {
+  suggestion: MatchSuggestion | null;
+  reason: AutoSuggestReason;
+}
+
+/**
+ * Computes the next matchup suggestion immediately after a match completes.
+ * Strictly respects manual overrides, the session auto_matchmaking_enabled flag,
+ * court availability, and requires at least 4 eligible waiting/checked-in players.
+ */
+export function computeAutoNextMatchSuggestion(
+  options: AutoSuggestAfterCompletionOptions,
+  nowMs: number = Date.now()
+): AutoSuggestAfterCompletionResult {
+  const {
+    autoMatchmakingEnabled = true,
+    hasManualOverride = false,
+    rotationMode,
+    courts,
+    participants,
+    matches,
+    completedCourtId,
+    preferredCourtId,
+    winnersStayConsecutiveLimit = 2,
+    randomSeed = 42,
+  } = options;
+
+  if (hasManualOverride) {
+    return { suggestion: null, reason: 'manual_override' };
+  }
+
+  if (autoMatchmakingEnabled === false) {
+    return { suggestion: null, reason: 'disabled' };
+  }
+
+  const busyCourts = getBusyCourtIds(matches);
+  const freeCourts = courts.filter((c) => !busyCourts.has(c.id));
+  if (freeCourts.length === 0) {
+    return { suggestion: null, reason: 'no_free_court' };
+  }
+
+  const busyPlayers = getBusyPlayerIds(matches);
+  const waitingEligible = participants.filter(
+    (p) =>
+      (p.attendance_status === 'checked_in' || p.attendance_status === 'waiting') &&
+      !busyPlayers.has(p.user_id)
+  );
+  if (waitingEligible.length < 4) {
+    return { suggestion: null, reason: 'insufficient_players' };
+  }
+
+  const targetCourtId =
+    (completedCourtId && freeCourts.some((c) => c.id === completedCourtId) ? completedCourtId : null) ||
+    (preferredCourtId && freeCourts.some((c) => c.id === preferredCourtId) ? preferredCourtId : null) ||
+    freeCourts[0].id;
+
+  const suggestion = suggestNextDoublesMatch(
+    {
+      rotationMode,
+      courts,
+      participants: waitingEligible,
+      matches,
+      targetCourtId,
+      winnersStayConsecutiveLimit,
+      randomSeed,
+    },
+    nowMs
+  );
+
+  return {
+    suggestion,
+    reason: suggestion ? 'suggested' : 'insufficient_players',
+  };
+}
+

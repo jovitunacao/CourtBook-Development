@@ -16,6 +16,7 @@ import {
   isPlayerAccountsEnabled,
 } from '../../src/lib/featureFlags';
 import {
+  computeAutoNextMatchSuggestion,
   getBusyCourtIds,
   getBusyPlayerIds,
   getEligibleAvailablePlayers,
@@ -435,6 +436,151 @@ async function main() {
     assert.equal(clubsAdminSrc.includes('fetchClubMembershipApplicationDetail'), true);
     assert.equal(clubsAdminSrc.includes('Self-Reported Skill'), true);
     assert.equal(clubsAdminSrc.includes('Verified Rating'), true);
+  });
+
+  await test('10. Match completion auto-suggests next matchup when 4 waiting players & court free, preserving manual overrides', () => {
+    const courts = [
+      { id: 'c1', name: 'Court 1' },
+      { id: 'c2', name: 'Court 2' },
+    ];
+    const completedMatch: OpenPlayMatchRecord = {
+      id: 'm-comp-1',
+      session_id: 's1',
+      court_id: 'c1',
+      court_name: 'Court 1',
+      round_number: 1,
+      match_number: 1,
+      rotation_mode: 'winners_stay',
+      status: 'completed',
+      team_a_score: 11,
+      team_b_score: 7,
+      winning_side: 'team_a',
+      version: 2,
+      started_at: '2026-12-10T10:00:00Z',
+      completed_at: '2026-12-10T10:15:00Z',
+      corrected_at: null,
+      participants: [
+        { user_id: 'u1', display_name: 'Alex', team_side: 'team_a', skill_level: 'intermediate' },
+        { user_id: 'u2', display_name: 'Bea', team_side: 'team_a', skill_level: 'intermediate' },
+        { user_id: 'u3', display_name: 'Carl', team_side: 'team_b', skill_level: 'intermediate' },
+        { user_id: 'u4', display_name: 'Dana', team_side: 'team_b', skill_level: 'intermediate' },
+      ],
+    };
+
+    const participantsAfterCompletion: OpenPlayLiveParticipant[] = [
+      makeParticipant('u1', 'Alex', { attendance_status: 'waiting', games_played: 1, wins_count: 1, consecutive_wins: 1 }),
+      makeParticipant('u2', 'Bea', { attendance_status: 'waiting', games_played: 1, wins_count: 1, consecutive_wins: 1 }),
+      makeParticipant('u3', 'Carl', { attendance_status: 'waiting', games_played: 1, losses_count: 1, consecutive_wins: 0 }),
+      makeParticipant('u4', 'Dana', { attendance_status: 'waiting', games_played: 1, losses_count: 1, consecutive_wins: 0 }),
+      makeParticipant('u5', 'Eli', { attendance_status: 'checked_in', games_played: 0, queue_position: 1 }),
+      makeParticipant('u6', 'Faye', { attendance_status: 'waiting', games_played: 0, queue_position: 2 }),
+    ];
+
+    // 10a. Auto-suggests immediately on the newly freed court with winners staying vs top challengers
+    const suggested = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: true,
+      hasManualOverride: false,
+      rotationMode: 'winners_stay',
+      courts,
+      participants: participantsAfterCompletion,
+      matches: [completedMatch],
+      completedCourtId: 'c1',
+      preferredCourtId: 'c2',
+      winnersStayConsecutiveLimit: 2,
+    });
+    assert.equal(suggested.reason, 'suggested');
+    assert.ok(suggested.suggestion);
+    assert.equal(suggested.suggestion.courtId, 'c1');
+    assert.deepEqual(
+      suggested.suggestion.teamA.map((p) => p.user_id).sort(),
+      ['u1', 'u2']
+    );
+    assert.deepEqual(
+      suggested.suggestion.teamB.map((p) => p.user_id).sort(),
+      ['u5', 'u6']
+    );
+
+    // 10b. Manual override blocks auto-suggestion so organizer's selection is preserved
+    const manualPreserved = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: true,
+      hasManualOverride: true,
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: participantsAfterCompletion,
+      matches: [completedMatch],
+      completedCourtId: 'c1',
+    });
+    assert.equal(manualPreserved.reason, 'manual_override');
+    assert.equal(manualPreserved.suggestion, null);
+
+    // 10c. Session auto_matchmaking_enabled === false disables auto-suggestion
+    const disabled = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: false,
+      hasManualOverride: false,
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: participantsAfterCompletion,
+      matches: [completedMatch],
+      completedCourtId: 'c1',
+    });
+    assert.equal(disabled.reason, 'disabled');
+    assert.equal(disabled.suggestion, null);
+
+    // 10d. Fewer than 4 waiting/checked-in players (resting player is NOT auto-drafted)
+    const threeWaitingOneResting: OpenPlayLiveParticipant[] = [
+      makeParticipant('u1', 'Alex', { attendance_status: 'waiting' }),
+      makeParticipant('u2', 'Bea', { attendance_status: 'checked_in' }),
+      makeParticipant('u3', 'Carl', { attendance_status: 'waiting' }),
+      makeParticipant('u4', 'Dana', { attendance_status: 'resting' }),
+    ];
+    const notEnough = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: true,
+      hasManualOverride: false,
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: threeWaitingOneResting,
+      matches: [completedMatch],
+      completedCourtId: 'c1',
+    });
+    assert.equal(notEnough.reason, 'insufficient_players');
+    assert.equal(notEnough.suggestion, null);
+
+    // 10e. No free court prevents auto-suggestion
+    const allCourtsBusy: OpenPlayMatchRecord[] = [
+      { ...completedMatch, id: 'm-active-1', court_id: 'c1', status: 'in_progress' },
+      {
+        ...completedMatch,
+        id: 'm-active-2',
+        court_id: 'c2',
+        court_name: 'Court 2',
+        status: 'in_progress',
+        participants: [],
+      },
+    ];
+    const noCourt = computeAutoNextMatchSuggestion({
+      autoMatchmakingEnabled: true,
+      hasManualOverride: false,
+      rotationMode: 'smart_balanced',
+      courts,
+      participants: participantsAfterCompletion,
+      matches: allCourtsBusy,
+      completedCourtId: 'c1',
+    });
+    assert.equal(noCourt.reason, 'no_free_court');
+    assert.equal(noCourt.suggestion, null);
+
+    // 10f. OpenPlayLiveConsole wiring contract
+    const consoleSrc = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/components/admin/OpenPlayLiveConsole.tsx'),
+      'utf8'
+    );
+    assert.equal(consoleSrc.includes('computeAutoNextMatchSuggestion'), true);
+    assert.equal(consoleSrc.includes('const refreshedBoard = await loadBoard();'), true);
+    assert.equal(consoleSrc.includes('hasManualOverride: hasManualOverrideRef.current'), true);
+    assert.equal(consoleSrc.includes('setManualOverride(true)'), true);
+    assert.equal(consoleSrc.includes('setManualOverride(false)'), true);
+    assert.equal(consoleSrc.includes('manual-override-indicator'), true);
+    assert.equal(consoleSrc.includes('Manual lineup override preserved.'), true);
   });
 
   console.log(`\n=== Results: ${passed} passed, ${failed} failed ===\n`);
